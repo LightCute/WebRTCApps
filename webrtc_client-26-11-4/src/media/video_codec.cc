@@ -1,5 +1,7 @@
 #include "media/video_codec.h"
 
+#include <atomic>
+
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/enable_media.h"
@@ -19,16 +21,17 @@ class RemoteVideoFrameCounter
     : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
   void OnFrame(const webrtc::VideoFrame& frame) override {
-    count_++;
-    if (count_ == 1 || count_ % 30 == 0) {
-      RTC_LOG(LS_INFO) << "Remote video frame #" << count_ << " "
+    // 该 sink 跨远端轨复用，旧轨/新轨的解码线程可能短暂并发回调。
+    const int count = count_.fetch_add(1) + 1;
+    if (count == 1 || count % 30 == 0) {
+      RTC_LOG(LS_INFO) << "Remote video frame #" << count << " "
                        << frame.width() << "x" << frame.height()
                        << " ntp_ms=" << frame.ntp_time_ms();
     }
   }
 
  private:
-  int count_ = 0;
+  std::atomic<int> count_{0};
 };
 
 }  // namespace

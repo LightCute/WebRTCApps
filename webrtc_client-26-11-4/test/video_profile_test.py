@@ -121,7 +121,7 @@ def read_logs(log_dir):
     return text
 
 
-def wait_remote_resolution(log_dir, expected, timeout=20.0):
+def wait_remote_resolution(log_dir, expected, timeout=30.0):
     """等待远端帧计数日志出现指定分辨率（只看 Remote video frame 行）。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -222,7 +222,9 @@ def main():
         offerer.send("video_on")
         if not answerer.wait("remote_video.started", timeout=20):
             fail("T2 answerer 未收到远端视频轨")
-        if not wait_remote_resolution(LOGDIR_A, "1280x720"):
+        # 720p 初次发送时 QualityScaler 可能先降到 960x540，再回升（约 20s），
+        # 等待窗口留足 40s。
+        if not wait_remote_resolution(LOGDIR_A, "1280x720", timeout=40.0):
             fail("T2 远端未收到 1280x720 画面")
         print("T2 720p 采集传输 OK")
 

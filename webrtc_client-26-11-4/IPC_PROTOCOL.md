@@ -82,6 +82,8 @@
 | `video_params` | `enabled`,`in_call`,`device_id`,`device_name`,`device_synthetic`,`capture_width`,`capture_height`,`capture_fps`,`capture_format`,`width`,`height`,`fps`,`bitrate_kbps`,`degradation` | 完整视频状态回显（`get_video_status`，以及设置档位/切设备/参数变化后自动推送）。`device_*` 当前设备；`capture_*` 采集档位 + 实际生效像素格式；`width/height/fps/bitrate_kbps/degradation` 是**编码**参数 |
 | `remote_video.started` | —— | 收到远端视频轨（对端开始发视频） |
 | `remote_video.stopped` | —— | 远端视频轨移除（对端停止发视频） |
+| `video_render` | `channel`,`name`,`format`,`width`,`height`,`slot_size`,`slots`,`ready` | **SHM 渲染通道**（远端首帧写入共享内存后推送；`channel` 目前固定 `remote`，`name` 是 POSIX SHM 名，`format`=`I420`）。`get_video_render` 回显同一事件 |
+| `video_render_stopped` | `channel` | 远端视频轨移除/挂断，SHM 写入停止；**段仍保留**，再次收到远端视频会复用同名段 |
 | `video_devices` | `current`,`devices[]` | 设备列表（`id`/`name`/`synthetic`/`width`/`height`/`fps`）+ 当前设备 |
 | `video_device` | `id`,`name`,`result` | 设备切换结果（`failed` 时保留原设备继续传） |
 | `video_device_capabilities` | `id`,`formats[]` | 设备采集能力：`formats[].pixel_format` + `formats[].sizes[]{width,height,fps[],selectable}`（含 MJPG / YUYV）。`selectable=true` 表示请求该尺寸时实际会用这个格式（WebRTC 规则：>640x480 优先 MJPG，否则 YUYV），前端应只允许 `selectable=true` 的组合 |
@@ -166,6 +168,7 @@
 | `video_on` / `video_off` | `not_in_call` | `video.state` → 重协商后 `video_switched` | `video_switched`=failed |
 | `set_bitrate <kbps>` / `set_framerate <fps>` / `set_degradation <mode>` | `usage` / `not_in_call` | `video_switched` + `video_params` | `video_switched`=failed |
 | `get_video_status` | 无（纯查询） | `video_params` | 无（总返回） |
+| `get_video_render` | `not_in_call`（SHM 段尚未创建） | `video_render` | 无（段已创建即回显） |
 | `get_video_devices` | 无（纯查询） | `video_devices` | 无（总返回；无摄像头时只有合成设备） |
 | `set_video_device <id>` | `usage` / `device_not_found` | `video_device`（空闲记住 / 通话中立即切换，不重协商） | `video_device`=failed（保留原设备） |
 | `get_video_device_capabilities <id>` | `usage` / `device_not_found` | `video_device_capabilities` | 无（总返回） |
@@ -196,3 +199,9 @@
    - 热插拔策略 A：当前录音设备被拔出 → 关音频轨 + 重协商 + `audio_device_lost`；插回只发 `audio_devices_changed`，不自动切回。
    - 设备名可含空格（Pulse source 描述），`set_audio_device` 取整行剩余内容。
    - 依赖 WebRTC 补丁 `patches/webrtc-1c7365e-pulse-adm-quit-reset.patch`：否则音频开启时 `switch_ice`/PC 重建后音频无法恢复。
+6. **SHM 视频渲染（remote 通道）**：
+   - 段名：`--shm_name` / `WEBRTC_SHM_NAME` 优先；否则由 `--socket_path` 的 FNV1a 派生 `/wc_video_remote_<hash>`，进程内随机名只在前两者都缺省时兜底。段固定在 `/dev/shm`。
+   - 帧格式：紧凑 I420（Y 全幅 + U/V 各半幅），槽 4MB × 8；控制块见 `src/media/shm_video_common.h`（magic `0x57455631`、版本 1）。读取方必须持 `control->mutex` 再读槽，读完 `read_index`/`frame_count` 前移并 `pthread_cond_signal(&can_write)`。
+   - `flags` bit1 (`kShmFlagNtpUnset`)：`ntp_time_ms` 无值（合成源为 -1，已归一化为 0）。
+   - 段生命周期 = 引擎生命周期：`video_off`/`switch_ice`/`reconnect`/`leave`/重呼都复用同一段，只停/启写入；引擎退出才 unlink。**单读者**语义：多个读者会互相抢帧。
+   - 参考读者：`test/shm_probe.cc`（C++）与 `apps/ui/qt_shm_viewer`（Qt）；后端侧一个远端视频轨对应一个 `video_render` 通道。

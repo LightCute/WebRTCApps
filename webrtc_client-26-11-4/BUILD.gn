@@ -46,13 +46,24 @@ config("media_include_config") {
   include_dirs = [ "src" ]
 }
 
+# POSIX shm_open/shm_unlink 在 sysroot glibc 2.31 需要 -lrt。
+config("shm_rt_link") {
+  libs = [ "rt" ]
+}
+
 # 媒体层：编解码配置 + 设备枚举 + 视频源（含 VideoBroadcaster 路由）。
 # 单独编译单元（无 RTTI），因为 VideoTrackSource/VideoEncoderFactory 等
 # WebRTC 内部类是 -fno-rtti 编的，派生它们的代码开 RTTI 会引 typeinfo 未定义。
 rtc_static_library("media_video") {
   testonly = true
   configs += [ ":media_include_config" ]
+  all_dependent_configs = [ ":shm_rt_link" ]
   sources = [
+    "src/media/shm_video_common.h",
+    "src/media/shm_video_sink.cc",
+    "src/media/shm_video_sink.h",
+    "src/media/shm_video_writer.cc",
+    "src/media/shm_video_writer.h",
     "src/media/video_codec.cc",
     "src/media/video_codec.h",
     "src/media/video_device.cc",
@@ -201,6 +212,15 @@ rtc_static_library("rtc_log_sink_lib") {
 
 # ===== C++ 测试可执行（源码在 test/） =====
 
+# SHM 视频环读取探针（测试用；不依赖 WebRTC/Qt）。
+rtc_executable("shm_probe") {
+  testonly = true
+  sources = [ "test/shm_probe.cc" ]
+  configs += [ ":media_include_config" ]
+  deps = []
+  libs = [ "pthread", "rt" ]
+}
+
 rtc_executable("webrtc_engine_smoke") {
   testonly = true
   sources = [ "test/smoke_main.cc" ]
@@ -268,5 +288,6 @@ group("webrtc_client") {
     ":webrtc_engine_validation_test",
     ":webrtc_engine_stun_test",
     ":webrtc_engine_main",
+    ":shm_probe",
   ]
 }

@@ -42,6 +42,7 @@ const char* const kCommands[] = {
     "get_audio_status",             "set_audio_processing <aec|ns|agc> <on|off>",
     "get_audio_config",             "set_audio_config <key> <value>",
     "set_audio_stats <on|off> [interval_ms]",
+    "get_video_render",
 };
 
 // 单行紧凑 JSON（indentation 置空），保证不破坏 unix socket 的行分帧。
@@ -643,6 +644,23 @@ void EngineController::OnRemoteAudioStopped() {
   Send(SerializeJson(Event("remote_audio.stopped")));
 }
 
+void EngineController::OnVideoRender(const VideoRenderInfo& info) {
+  Json::Value v = Event("video_render");
+  v["channel"] = info.channel;
+  v["name"] = info.name;
+  v["format"] = info.format;
+  v["width"] = static_cast<Json::UInt>(info.width);
+  v["height"] = static_cast<Json::UInt>(info.height);
+  v["slot_size"] = static_cast<Json::UInt>(info.slot_size);
+  v["slots"] = static_cast<Json::UInt>(info.slots);
+  v["ready"] = info.ready;
+  Send(SerializeJson(v));
+}
+
+void EngineController::OnVideoRenderStopped() {
+  Send(SerializeJson(Event("video_render_stopped")));
+}
+
 void EngineController::OnAudioDeviceChanged(const std::string& id,
                                             const std::string& name,
                                             bool success) {
@@ -1164,6 +1182,10 @@ void EngineController::HandleCommand(const std::string& line) {
     int interval_ms = 0;
     ss >> interval_ms;
     engine_->SetAudioStats(mode == "on", interval_ms);
+  } else if (cmd == "get_video_render") {
+    if (!engine_->GetVideoRender()) {
+      SendError("not_in_call", "no remote video render");
+    }
   } else if (cmd == "get_audio_config") {
     engine_->GetAudioConfig();
   } else if (cmd == "set_audio_config") {

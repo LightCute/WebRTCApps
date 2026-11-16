@@ -172,13 +172,46 @@ python3 test/audio_mute_volume_test.py # 软件静音 + 扬声器音量/静音
 python3 test/audio_device_switch_test.py  # 空闲/通话中切录音设备
 SUDO_PASS=<密码> python3 test/audio_hotplug_test.py  # 热插拔（USB unbind/bind）
 python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事件
+
+# SHM 视频渲染（后端写 /dev/shm，前端读帧渲染）
+python3 test/shm_render_test.py        # T1-T10：ABI/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke
 ```
 
 全部通过即可确认编译产物可用。测试明细见 [webrtc_client-26-11-4/TEST.md](webrtc_client-26-11-4/TEST.md)。
 
 ---
 
-## 9. 版本锁定与关键信息
+## 9. 编译 Qt SHM viewer（可选）
+
+后端把远端视频帧写入 POSIX 共享内存（`/dev/shm/wc_video_remote_*`，紧凑 I420，8 槽 × 4MB），
+最小 Qt viewer 读取并渲染，用于验证“后端解码 → 前端渲染”链路。
+
+```bash
+cd src/apps/ui/qt_shm_viewer
+mkdir -p build && cd build
+qmake ../qt_shm_viewer.pro && make -j
+# 源码：../src/；产物：build/qt_shm_viewer
+```
+
+依赖：Qt5 core/gui/widgets + `libyuv_x64.a`（x64）/ `libyuv_arm64.a`（arm64，见 `qt_shm_viewer.pro`）。
+帧格式/控制块定义直接复用后端 `webrtc_client-26-11-4/src/media/shm_video_common.h`。
+
+```bash
+# 后端（接收端）启动时指定段名，或由 --socket_path 的 FNV1a 自动派生
+out/webrtc_client_x64/webrtc_engine_main --socket_path=/tmp/wc.sock --shm_name=/wc_video_remote_demo
+
+# 前端
+./build/qt_shm_viewer --shm-name /wc_video_remote_demo
+# 无头自检（读 30 帧、dump 首帧 PPM、退出码 0）
+QT_QPA_PLATFORM=offscreen ./build/qt_shm_viewer --shm-name /wc_video_remote_demo \
+    --frames 30 --timeout 12 --dump-ppm /tmp/frame.ppm
+```
+
+也可用 `out/webrtc_client_x64/shm_probe --shm-name <name> --frames 30 --timeout 10` 独立验证后端写帧（输出 JSON：frames/width/height/fps/drops/checksum）。
+
+---
+
+## 10. 版本锁定与关键信息
 
 | 项 | 值 |
 |----|----|
@@ -194,7 +227,7 @@ python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事
 
 ---
 
-## 10. 常见问题
+## 11. 常见问题
 
 - **`gn`/`ninja` 找不到**：depot_tools 未加进 `PATH`，重新 `export PATH="$PWD/depot_tools:$PATH"`。
 - **`gclient sync` 报错**：确认 `git checkout 1c7365...` 已执行成功（`git rev-parse HEAD` 应等于该 hash）。

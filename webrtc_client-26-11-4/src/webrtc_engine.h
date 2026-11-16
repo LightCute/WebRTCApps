@@ -37,6 +37,11 @@
 #include "signaling/ws_signaling_client.h"
 
 namespace webrtc_media {
+class ShmVideoChannel;
+class ShmVideoSink;
+}  // namespace webrtc_media
+
+namespace webrtc_media {
 class VideoDeviceMonitor;
 }  // namespace webrtc_media
 
@@ -116,6 +121,10 @@ class webrtc_engine : public SignalingClientObserver,
   void SetAudioStats(bool enabled, int interval_ms);
   // 强制请求一个关键帧（I 帧）；false = 当前没有视频发送者。
   bool RequestKeyFrame();
+  // SHM 视频渲染：段名由 main 传入；为空时引擎用随机名。
+  void SetShmName(const std::string& name);
+  // 查询远端 SHM 渲染信息；段尚未创建返回 false。
+  bool GetVideoRender();
   bool video_enabled() const { return video_enabled_; }
   // 当前 ICE 配置（供前端回显）。
   const IceConfig& ice_config() const { return ice_config_; }
@@ -332,6 +341,15 @@ class webrtc_engine : public SignalingClientObserver,
   void CollectAudioStats();
   void ScheduleAudioStats();
   void MaybeRunPendingSwitch();  // 当前重协商结束后执行延迟的 switch_ice
+  // SHM 视频渲染（remote 通道）
+  void EnsureShmChannel();
+  void StartShmSink(webrtc::VideoTrackInterface* track);
+  // detach=false 用于 track/PC 正在销毁的路径（不再调 RemoveSink，避免
+  // 对已分离的 video source 操作导致崩溃）。
+  void StopShmRendering(bool detach, bool emit_event);
+  void OnShmFirstFrame(uint32_t width, uint32_t height);
+  bool GetVideoRenderImpl();
+  VideoRenderInfo BuildVideoRenderInfo() const;
   void CreateAudioTrack();          // 用当前 AudioOptions 建 source + track
   bool AddAudioTrackToPc();         // 应用录音设备 + AddTrack
   bool RemoveAudioTrackFromPc();
@@ -366,6 +384,19 @@ class webrtc_engine : public SignalingClientObserver,
   webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track_;
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> video_sender_;
   std::unique_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> remote_video_sink_;
+  // SHM 视频渲染（第一版 remote）：段生命周期 = 引擎生命周期。
+  std::string shm_name_hint_;
+  std::string shm_name_;
+  std::unique_ptr<webrtc_media::ShmVideoChannel> shm_channel_;
+  std::unique_ptr<webrtc_media::ShmVideoSink> shm_sink_;
+  // 停用后但 track 可能还在的 sink：等 PC/factory 销毁后再清，避免
+  // 与视频线程 OnFrame 的 use-after-free。
+  std::vector<std::unique_ptr<webrtc_media::ShmVideoSink>> retired_shm_sinks_;
+  webrtc::scoped_refptr<webrtc::VideoTrackInterface> remote_video_track_;
+  bool shm_sink_active_ = false;
+  bool shm_ready_ = false;
+  uint32_t shm_width_ = 0;
+  uint32_t shm_height_ = 0;
   // 当前视频参数（供 get_video_status 回显 + SetParameters 应用）
   int video_width_ = 640;
   int video_height_ = 480;

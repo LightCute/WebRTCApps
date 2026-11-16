@@ -15,6 +15,8 @@
 #include "api/rtp_parameters.h"
 #include "api/stats/rtcstats_objects.h"
 #include "media/audio_mute.h"
+#include "media/shm_video_sink.h"
+#include "media/shm_video_writer.h"
 #include "modules/audio_device/audio_device_impl.h"
 #include "media/video_codec.h"
 #include "media/video_device.h"
@@ -150,6 +152,16 @@ void webrtc_engine::Stop() {
   } else {
     ClosePeerConnection();
   }
+  // 引擎生命周期结束：销毁 SHM 段（join writer + munmap + shm_unlink）。
+  if (shm_channel_) {
+    shm_channel_->Destroy();
+    shm_channel_.reset();
+  }
+  shm_sink_.reset();
+  retired_shm_sinks_.clear();
+  remote_video_sink_.reset();  // 此处 PC/factory 已销毁，解码线程已停
+  remote_video_track_ = nullptr;
+  shm_ready_ = false;
 
   if (network_thread_) {
     network_thread_->Stop();
@@ -1558,6 +1570,142 @@ bool webrtc_engine::RequestKeyFrameImpl() {
   return ok;
 }
 
+// ============================================================================
+//  SHM 视频渲染（第一版 remote 通道）
+// ============================================================================
+
+void webrtc_engine::SetShmName(const std::string& name) {
+  shm_name_hint_ = name;
+}
+
+void webrtc_engine::EnsureShmChannel() {
+  if (shm_channel_) {
+    return;
+  }
+  std::string name = shm_name_hint_;
+  if (name.empty()) {
+    static std::atomic<uint32_t> counter{0};
+    std::random_device rd;
+    name = "/wc_video_remote_" +
+           std::to_string(static_cast<uint64_t>(rd()) ^
+                          counter.fetch_add(1, std::memory_order_relaxed));
+  }
+  if (name[0] != '/') {
+    name = "/" + name;
+  }
+  auto channel = std::make_unique<webrtc_media::ShmVideoChannel>();
+  if (!channel->Start(name)) {
+    RTC_LOG(LS_ERROR) << "EnsureShmChannel: start failed: " << name;
+    return;
+  }
+  channel->SetFirstFrameCallback([this](uint32_t width, uint32_t height) {
+    if (!signaling_thread_) {
+      return;
+    }
+    signaling_thread_->PostTask(
+        [this, width, height] { OnShmFirstFrame(width, height); });
+  });
+  shm_name_ = name;
+  shm_channel_ = std::move(channel);
+  RTC_LOG(LS_INFO) << "SHM video channel created: " << shm_name_;
+}
+
+void webrtc_engine::StartShmSink(webrtc::VideoTrackInterface* track) {
+  if (track == nullptr) {
+    return;
+  }
+  EnsureShmChannel();
+  if (!shm_channel_) {
+    return;
+  }
+  if (shm_sink_) {
+    shm_sink_->Stop();
+    if (remote_video_track_) {
+      remote_video_track_->RemoveSink(shm_sink_.get());
+      shm_sink_.reset();
+    } else {
+      retired_shm_sinks_.push_back(std::move(shm_sink_));
+    }
+  }
+  remote_video_track_ = track;
+  shm_sink_ = std::make_unique<webrtc_media::ShmVideoSink>(shm_channel_.get());
+  track->AddOrUpdateSink(shm_sink_.get(), VideoSinkWants());
+  shm_channel_->StartWriting();
+  shm_sink_active_ = true;
+  if (shm_ready_ && engine_observer_) {
+    engine_observer_->OnVideoRender(BuildVideoRenderInfo());
+  }
+}
+
+void webrtc_engine::StopShmRendering(bool detach, bool emit_event) {
+  if (shm_sink_) {
+    shm_sink_->Stop();
+    if (detach && remote_video_track_) {
+      remote_video_track_->RemoveSink(shm_sink_.get());
+      shm_sink_.reset();
+    } else {
+      // track/PC 正在销毁：只停用 sink，对象留到引擎 Stop 再释放，
+      // 避免与视频线程 OnFrame 的 use-after-free。
+      retired_shm_sinks_.push_back(std::move(shm_sink_));
+    }
+  }
+  remote_video_track_ = nullptr;
+  // 注意：不在这里 join writer 线程。重协商/轨移除期间在 signaling 线程
+  // join 曾导致偶发 SIGSEGV；writer 在无帧时只是空闲等待，统一在
+  // ShmVideoChannel::Destroy()（引擎 Stop）里 join。
+  const bool was_active = shm_sink_active_;
+  shm_sink_active_ = false;
+  if (emit_event && was_active && engine_observer_) {
+    engine_observer_->OnVideoRenderStopped();
+  }
+}
+
+void webrtc_engine::OnShmFirstFrame(uint32_t width, uint32_t height) {
+  shm_ready_ = true;
+  shm_width_ = width;
+  shm_height_ = height;
+  RTC_LOG(LS_INFO) << "SHM video first frame " << width << "x" << height;
+  if (engine_observer_) {
+    engine_observer_->OnVideoRender(BuildVideoRenderInfo());
+  }
+}
+
+VideoRenderInfo webrtc_engine::BuildVideoRenderInfo() const {
+  VideoRenderInfo info;
+  info.channel = "remote";
+  info.name = shm_channel_ ? shm_channel_->name() : shm_name_;
+  info.format = "I420";
+  // 以最新帧为准（设备/档位切换后尺寸会变）。
+  info.width = shm_channel_ ? shm_channel_->last_width() : shm_width_;
+  info.height = shm_channel_ ? shm_channel_->last_height() : shm_height_;
+  info.slot_size = shm_channel_ ? shm_channel_->slot_data_bytes() : 0;
+  info.slots = shm_channel_ ? shm_channel_->slot_count() : 0;
+  info.ready = shm_ready_;
+  return info;
+}
+
+bool webrtc_engine::GetVideoRender() {
+  if (!signaling_thread_) {
+    return false;
+  }
+  if (signaling_thread_->IsCurrent()) {
+    return GetVideoRenderImpl();
+  }
+  bool ok = false;
+  signaling_thread_->BlockingCall([&] { ok = GetVideoRenderImpl(); });
+  return ok;
+}
+
+bool webrtc_engine::GetVideoRenderImpl() {
+  if (!shm_channel_) {
+    return false;
+  }
+  if (engine_observer_) {
+    engine_observer_->OnVideoRender(BuildVideoRenderInfo());
+  }
+  return true;
+}
+
 // 热插拔：设备集合变化（在 signaling 线程执行）。
 void webrtc_engine::OnVideoDevicesChangedImpl(
     const std::vector<webrtc_media::VideoDeviceInfo>& devices) {
@@ -2008,6 +2156,7 @@ void webrtc_engine::AddRemoteCandidate(const std::string& candidate,
 
 void webrtc_engine::ClosePeerConnection() {
   pending_switch_mode_.reset();
+  StopShmRendering(false, true);  // PC 将要销毁：不 RemoveSink，停 writer、段保留
   data_channel_ = nullptr;
   if (peer_connection_) {
     peer_connection_->Close();
@@ -2016,7 +2165,8 @@ void webrtc_engine::ClosePeerConnection() {
   video_source_ = nullptr;   // 全拆：视频源也释放（frame generator 停）
   video_track_ = nullptr;
   video_sender_ = nullptr;
-  remote_video_sink_.reset();
+  // remote_video_sink_ 不在这里释放：它可能仍挂在刚销毁的远端轨 source 的
+  // sink 列表里，等引擎 Stop（PC/factory 全部销毁后）再统一释放。
   // 音频对象都属于旧 factory/media engine；工厂销毁后必须全部释放，
   // 否则下一次 call 会复用已失效的 source/track/ADM 导致崩溃。
   audio_track_ = nullptr;
@@ -2051,6 +2201,7 @@ void webrtc_engine::ClosePeerConnection() {
 
 // 只拆 PC/DC，保留 factory 与 peer_id_/is_offerer_（切换 mode 时重建用）。
 void webrtc_engine::ReleasePeerConnection() {
+  StopShmRendering(false, true);  // PC 将要销毁：不 RemoveSink，停 writer、段保留
   data_channel_ = nullptr;
   if (peer_connection_) {
     peer_connection_->Close();
@@ -2060,7 +2211,7 @@ void webrtc_engine::ReleasePeerConnection() {
   video_sender_ = nullptr;
   audio_track_ = nullptr;   // 同上：音频轨也随 PC 走，source 复用
   audio_sender_ = nullptr;
-  remote_video_sink_.reset();
+  // remote_video_sink_ 留到引擎 Stop 释放（见 ClosePeerConnection 注释）。
   is_connected_ = false;
   data_channel_open_ = false;
 }
@@ -2307,8 +2458,12 @@ void webrtc_engine::OnAddTrack(
   }
   RTC_LOG(LS_INFO) << "OnAddTrack: remote video";
   auto* video_track = static_cast<VideoTrackInterface*>(track.get());
-  remote_video_sink_ = webrtc_media::CreateRemoteVideoFrameCounter();
+  // 计数器对象跨轨复用（PC 销毁时才释放），避免旧轨仍在投帧时析构。
+  if (!remote_video_sink_) {
+    remote_video_sink_ = webrtc_media::CreateRemoteVideoFrameCounter();
+  }
   video_track->AddOrUpdateSink(remote_video_sink_.get(), VideoSinkWants());
+  StartShmSink(video_track);
   if (engine_observer_) {
     engine_observer_->OnRemoteVideoStarted();
   }
@@ -2328,7 +2483,10 @@ void webrtc_engine::OnRemoveTrack(scoped_refptr<RtpReceiverInterface> receiver) 
   }
   if (track->kind() == MediaStreamTrackInterface::kVideoKind) {
     RTC_LOG(LS_INFO) << "OnRemoveTrack: remote video";
-    remote_video_sink_.reset();
+    StopShmRendering(false, true);
+    // 注意：这里不能 reset remote_video_sink_。轨移除时远端解码线可能仍在
+    // 投递 OnFrame，提前析构是 use-after-free。计数器对象留到
+    // ClosePeerConnection()/ReleasePeerConnection()（PC 已销毁）再释放。
     if (engine_observer_) {
       engine_observer_->OnRemoteVideoStopped();
     }

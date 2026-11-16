@@ -198,6 +198,18 @@ struct AudioStats {
   double delay_median_ms = 0.0;
 };
 
+// 远端视频 SHM 渲染信息（video_render 事件）。
+struct VideoRenderInfo {
+  std::string channel = "remote";
+  std::string name;         // POSIX shm 名（带前导 '/'）
+  std::string format = "I420";
+  uint32_t width = 0;       // 首帧前为 0
+  uint32_t height = 0;
+  uint32_t slot_size = 0;
+  uint32_t slots = 0;
+  bool ready = false;       // 已收到首帧
+};
+
 // 音频完整配置快照（get_audio_config / set_audio_config 回显）。
 struct AudioConfigSnapshot {
   webrtc::AudioProcessing::Config processing;      // APM 全量配置（pipeline 除外）
@@ -332,6 +344,12 @@ struct EngineObserver {
   // 收到远端音频轨 / 远端停止发音频。
   virtual void OnRemoteAudioStarted() {}
   virtual void OnRemoteAudioStopped() {}
+
+  // SHM 视频渲染（第一版 remote 通道）
+  // 远端视频渲染信息（首帧后 / get_video_render）。
+  virtual void OnVideoRender(const VideoRenderInfo& info) {}
+  // 远端视频轨移除，SHM 写入停止（段保留）。
+  virtual void OnVideoRenderStopped() {}
 };
 
 #endif  // APPS_PEERCONNECTION_WEBRTC_CLIENT_ENGINE_OBSERVER_H_

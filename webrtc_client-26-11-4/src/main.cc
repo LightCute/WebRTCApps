@@ -70,6 +70,26 @@ int main(int argc, char* argv[]) {
   std::string log_dir =
       ParseStrFlag(argc, argv, "log_dir", "/tmp/webrtc_engine");
 
+  // SHM 渲染段名：--shm_name / WEBRTC_SHM_NAME；否则由 socket_path 派生。
+  std::string shm_name = ParseStrFlag(argc, argv, "shm_name", "");
+  if (shm_name.empty()) {
+    auto it = env.find("WEBRTC_SHM_NAME");
+    if (it != env.end()) {
+      shm_name = it->second;
+    }
+  }
+  if (shm_name.empty()) {
+    uint32_t hash = 2166136261u;
+    for (const unsigned char c : socket_path) {
+      hash ^= c;
+      hash *= 16777619u;
+    }
+    shm_name = "/wc_video_remote_" + std::to_string(hash);
+  }
+  if (shm_name[0] != '/') {
+    shm_name = "/" + shm_name;
+  }
+
   IceConfig ice_cfg;
   ice_cfg.stun_uri =
       Get("WEBRTC_STUN", ParseStrFlag(argc, argv, "stun", ""), "");
@@ -93,6 +113,7 @@ int main(int argc, char* argv[]) {
   LogMessage::AddLogToStream(&log_sink, LS_INFO);
 
   webrtc_engine engine;
+  engine.SetShmName(shm_name);
   if (!engine.Start()) {
     RTC_LOG(LS_ERROR) << "engine Start failed";
     return 1;
