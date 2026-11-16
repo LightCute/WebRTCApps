@@ -347,7 +347,7 @@ python3 test/video_profile_test.py
 | 覆盖内容 | 结果 |
 |---|---|
 | `get_video_device_capabilities` 返回 MJPG/YUYV + 各尺寸/帧率；`selectable` 标记（HD→MJPG、SD→YUYV） | 通过 |
-| 空闲 `set_video_profile 1280 720 30` → 通话后远端收 1280x720 | 通过 |
+| 空闲 `set_video_profile 1280 720 30` → 通话后远端收 1280x720 | 通过（初次发 720p 时 QualityScaler 可能先降到 960x540 再回升，测试等待窗口已放到 40s） |
 | 通话中切 `640x480@30`（**无重协商**），远端分辨率跟着变 | 通过 |
 | `set_video_profile 640 480 60` → `unsupported_profile` | 通过 |
 | `get_video_status` 回显 device_id/device_name/capture_format | 通过 |
@@ -582,6 +582,71 @@ python3 test/audio_stats_test.py
 | `set_audio_stats off` 停止推送；非法参数 → `usage` | 通过 |
 
 输出：`audio stats test ok`。
+
+## 35. SHM 视频渲染 `shm_render_test.py`
+
+```bash
+python3 test/shm_render_test.py
+# 云端 coturn 残留 allocation 导致 relay 437、连不上时，可用本地 coturn 隔离验证：
+WC_TEST_ENV=/tmp/wc_local_turn.env python3 test/shm_render_test.py
+```
+
+两个本地 daemon + 云端信令：offerer 用合成源发视频，answerer 把远端帧写入 POSIX SHM
+（`/dev/shm/wc_video_remote_*`，紧凑 I420，8 槽 × 4MB，ABI v2 多读者广播环）。测试用
+`shm_probe`（C++、每槽 robust mutex + trylock）读环，并用 ctypes 直接解析控制块校验 ABI。
+
+| 覆盖内容 | 结果 |
+|---|---|
+| T1 `video_render` 事件（段名/format/slot_size）+ ABI v2（magic/version/槽布局）+ probe 帧头/`frame_len` | 通过 |
+| T2 probe 消费 30 帧：FPS、640x480、checksum 非全黑 | 通过 |
+| T3 慢读者（`--slow-ms 80`）→ 本地 `skipped` > 0，后端不崩 | 通过 |
+| T4 `video_off` → `video_render_stopped`、环清空不出帧；`video_on` → **同一段**恢复 | 通过 |
+| T5 `switch_ice relay` 重建 PC → 同一段继续出帧 | 通过 |
+| T6 `leave` + 重呼 → 同一段恢复（重呼前 drain，避免陈旧事件） | 通过 |
+| T7 `get_video_render` 回显 | 通过 |
+| T8 Qt viewer 无头读 30 帧、退出码 0、PPM 640x480 非全黑 | 通过 |
+| T9 魔数/版本不匹配的段 → probe 拒绝（rc=4） | 通过 |
+| T10 通话中切 720p → 帧头 1280x720，`get_video_render` 尺寸更新 | 通过 |
+| T11 `video_off`/`video_on` × 8（慢读者并发）→ 两进程存活、恢复出帧 | 通过 |
+| T12 Qt viewer 与 probe 同时读同一段（双读者）→ 两者都正常收帧 | 通过 |
+
+输出：`shm render test ok`。
+
+**背景（T11 的由来）**：曾出现 answerer 偶发 `SIGSEGV`（约 1/14 次）。core 显示崩溃在
+`VideoBroadcaster::OnFrame` 的 sink 分发处，被调用的 sink 内存已被释放——`OnRemoveTrack`
+里提前析构了帧计数 sink，但解码线程仍可能投递帧（use-after-free）。修复：所有挂在远端轨
+上的 sink 在轨移除时只停用、不析构；帧计数 sink 跨轨复用；统一在引擎 `Stop()`
+（PC/factory 销毁后）释放。同一场景专项压测 20/20 通过。
+
+手动入口：
+- 后端写帧验证：`out/webrtc_client_x64/shm_probe --shm-name <name> --frames 30 --timeout 10`（输出 JSON）。
+- 前端渲染：`apps/ui/qt_shm_viewer/build/qt_shm_viewer --shm-name <name>`（构建见 `apps/README.md`）。
+- 事件/ABI 字段见 [IPC_PROTOCOL.md](IPC_PROTOCOL.md) §2.7/§5。
+
+## 36. SHM 多读者广播环 `shm_multi_reader_test.py`
+
+```bash
+python3 test/shm_multi_reader_test.py
+# 调整并发读者数（默认 4）
+SHM_TEST_READERS=8 python3 test/shm_multi_reader_test.py
+```
+
+两个本地 daemon + 云端信令，ABI v2 广播环（每槽 robust mutex + `latest_seq/latest_slot`）。
+本套件只依赖 `shm_probe`，不依赖 Qt；验证任意数量读者可同时 attach、慢/卡住/崩溃读者
+不拖累写端和其他读者。`SHM_TEST_READERS` 只是测试规模参数，不是协议上限。
+
+| 覆盖内容 | 结果 |
+|---|---|
+| T1 单读者：ABI v2、640x480、`frame_len`、首读者 `skipped==0` | 通过 |
+| T2 多读者并发（默认 4，`SHM_TEST_READERS` 可调）：各自都能收帧 | 通过 |
+| T3 慢读者 + 快读者：慢读者 `skipped>0`，快读者不受影响 | 通过 |
+| T4 卡住读者持槽锁 300ms：写端 `write_frames` 继续增长，快读者正常收帧且 `max_gap_ms<150` | 通过 |
+| T5 读者持锁时被 SIGKILL ×3：写端/其他读者通过 robust mutex 恢复 | 通过 |
+| T6 中途 attach：首帧交付，`skipped==0`（primed） | 通过 |
+| T7 无读者 2s：写端持续写入、`dropped_frames` 不增长，之后 attach 正常收帧 | 通过 |
+| T8 4/8 读者 ×3 轮并发压测：所有读者都能独立收帧 | 通过 |
+
+输出：`shm multi reader test ok`。
 
 ## 说明
 

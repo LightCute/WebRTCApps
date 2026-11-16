@@ -31,6 +31,9 @@ class ShmVideoChannel {
 
   void StartWriting();
   void StopWriting();
+  // 停止发布（不 join writer 线程）：清空 latest_seq，让新读者等待新帧。
+  // 用于 video_off/PC 重建等不能 join 的路径。
+  void Unpublish();
   bool writing() const;
 
   // 由 sink（OnFrame 线程）调用：只更新“最新帧”邮箱，不碰 SHM。
@@ -51,8 +54,6 @@ class ShmVideoChannel {
   };
 
   void WriterLoop();
-  bool LockShm();
-  void UnlockShm();
   void WriteFrame(const Frame& frame);
 
   int fd_ = -1;
@@ -65,8 +66,12 @@ class ShmVideoChannel {
   std::condition_variable mailbox_cv_;
   std::optional<Frame> pending_;
   bool writing_ = false;
+  bool publish_enabled_ = true;  // 由 mailbox_mutex_ 保护
   bool stop_thread_ = false;
   std::thread writer_thread_;
+  // writer 线程私有：下一个待写槽 / 下一个帧序号。
+  uint32_t next_slot_ = 0;
+  uint64_t next_seq_ = 0;
 
   std::function<void(uint32_t, uint32_t)> first_frame_cb_;
   bool first_frame_sent_ = false;

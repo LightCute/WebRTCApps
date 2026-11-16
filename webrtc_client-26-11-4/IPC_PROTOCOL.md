@@ -201,7 +201,9 @@
    - 依赖 WebRTC 补丁 `patches/webrtc-1c7365e-pulse-adm-quit-reset.patch`：否则音频开启时 `switch_ice`/PC 重建后音频无法恢复。
 6. **SHM 视频渲染（remote 通道）**：
    - 段名：`--shm_name` / `WEBRTC_SHM_NAME` 优先；否则由 `--socket_path` 的 FNV1a 派生 `/wc_video_remote_<hash>`，进程内随机名只在前两者都缺省时兜底。段固定在 `/dev/shm`。
-   - 帧格式：紧凑 I420（Y 全幅 + U/V 各半幅），槽 4MB × 8；控制块见 `src/media/shm_video_common.h`（magic `0x57455631`、版本 1）。读取方必须持 `control->mutex` 再读槽，读完 `read_index`/`frame_count` 前移并 `pthread_cond_signal(&can_write)`。
+   - 帧格式：紧凑 I420（Y 全幅 + U/V 各半幅），槽 4MB × 8；控制块见 `src/media/shm_video_common.h`（magic `0x57455631`、**版本 2**；v1 读者不支持）。
+   - **多读者广播（v2）**：每槽一个进程共享 robust mutex + `seq`。写端 round-robin `trylock` 写槽并在锁内发布 `latest_seq/latest_slot`；所有槽忙则丢帧（`dropped_frames++`），**永不因读者阻塞**。读者不写共享状态，本地记录 `last_seq`，始终取最新帧、落后跳过（本地 `skipped`）；读者用 `trylock`，卡住/暂停的读者不会拖累其他读者。槽偏移 = `control_size + i * (slot_header_size + slot_data_bytes)`；`control_size`/`slot_header_size` 是运行时字段，不跨架构复用段。
+   - `latest_seq == 0` 表示当前没有可读帧（段刚建、`video_off`/PC 重建后停止发布）；停止渲染时写端调用 `Unpublish()` 清空发布指针而**不 join writer**（避免与解码线程竞争）。
    - `flags` bit1 (`kShmFlagNtpUnset`)：`ntp_time_ms` 无值（合成源为 -1，已归一化为 0）。
-   - 段生命周期 = 引擎生命周期：`video_off`/`switch_ice`/`reconnect`/`leave`/重呼都复用同一段，只停/启写入；引擎退出才 unlink。**单读者**语义：多个读者会互相抢帧。
+   - 段生命周期 = 引擎生命周期：`video_off`/`switch_ice`/`reconnect`/`leave`/重呼都复用同一段，只停/启写入；引擎退出才 unlink。多个读者可同时 attach（v2 广播环），各自独立取最新帧。
    - 参考读者：`test/shm_probe.cc`（C++）与 `apps/ui/qt_shm_viewer`（Qt）；后端侧一个远端视频轨对应一个 `video_render` 通道。

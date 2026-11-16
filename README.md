@@ -174,7 +174,8 @@ SUDO_PASS=<密码> python3 test/audio_hotplug_test.py  # 热插拔（USB unbind/
 python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事件
 
 # SHM 视频渲染（后端写 /dev/shm，前端读帧渲染）
-python3 test/shm_render_test.py        # T1-T10：ABI/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke
+python3 test/shm_render_test.py        # T1-T12：ABI v2/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke/双读者
+python3 test/shm_multi_reader_test.py  # 多读者广播环：默认 4 读者（SHM_TEST_READERS 可调）+ 4/8 读者压测
 ```
 
 全部通过即可确认编译产物可用。测试明细见 [webrtc_client-26-11-4/TEST.md](webrtc_client-26-11-4/TEST.md)。
@@ -207,7 +208,7 @@ QT_QPA_PLATFORM=offscreen ./build/qt_shm_viewer --shm-name /wc_video_remote_demo
     --frames 30 --timeout 12 --dump-ppm /tmp/frame.ppm
 ```
 
-也可用 `out/webrtc_client_x64/shm_probe --shm-name <name> --frames 30 --timeout 10` 独立验证后端写帧（输出 JSON：frames/width/height/fps/drops/checksum）。
+也可用 `out/webrtc_client_x64/shm_probe --shm-name <name> --frames 30 --timeout 10` 独立验证后端写帧（输出 JSON：frames/width/height/fps/drops/skipped/checksum）。
 
 ---
 

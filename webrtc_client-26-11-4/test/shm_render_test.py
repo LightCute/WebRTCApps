@@ -26,6 +26,8 @@ if os.environ.get("WC_TEST_ENV"):
     audio_config_test.ENV = os.environ["WC_TEST_ENV"]
 
 PROBE = "/home/light/webrtc/checkout/src/out/webrtc_client_x64/shm_probe"
+VIEWER = ("/home/light/webrtc/checkout/src/apps/ui/qt_shm_viewer/"
+          "build/qt_shm_viewer")
 
 
 class ShmCtl(ctypes.Structure):
@@ -35,11 +37,13 @@ class ShmCtl(ctypes.Structure):
         ("control_size", ctypes.c_uint32),
         ("slot_data_bytes", ctypes.c_uint32),
         ("slot_count", ctypes.c_uint32),
-        ("write_index", ctypes.c_uint32),
-        ("read_index", ctypes.c_uint32),
-        ("frame_count", ctypes.c_uint32),
+        ("slot_header_size", ctypes.c_uint32),
+        ("reserved0", ctypes.c_uint32),
+        ("reserved1", ctypes.c_uint32),
+        ("latest_seq", ctypes.c_uint64),
+        ("latest_slot", ctypes.c_uint32),
+        ("reserved2", ctypes.c_uint32),
         ("write_frames", ctypes.c_uint64),
-        ("read_frames", ctypes.c_uint64),
         ("dropped_frames", ctypes.c_uint64),
     ]
 
@@ -57,16 +61,27 @@ class ShmFrameHeader(ctypes.Structure):
     ]
 
 
+class ShmSlotHeader(ctypes.Structure):
+    _fields_ = [
+        ("head", ShmFrameHeader),
+        ("seq", ctypes.c_uint64),
+    ]
+
+
+def parse_probe(stdout):
+    lines = [l for l in stdout.splitlines() if l.strip().startswith("{")]
+    if not lines:
+        fail(f"shm_probe 无输出: {stdout[-300:]}")
+    return json.loads(lines[-1])
+
+
 def run_probe(name, frames=30, timeout=10, slow_ms=0):
     cmd = [PROBE, "--shm-name", name, "--frames", str(frames),
            "--timeout", str(timeout)]
     if slow_ms:
         cmd += ["--slow-ms", str(slow_ms)]
     r = subprocess.run(cmd, capture_output=True, text=True)
-    lines = [l for l in r.stdout.splitlines() if l.strip().startswith("{")]
-    if not lines:
-        fail(f"shm_probe 无输出: rc={r.returncode} stderr={r.stderr[:300]}")
-    return json.loads(lines[-1]), r.returncode
+    return parse_probe(r.stdout), r.returncode
 
 
 def check_abi(name):
@@ -77,26 +92,20 @@ def check_abi(name):
         mm = mmap.mmap(fd, size, prot=mmap.PROT_READ)
         try:
             ctl = ShmCtl.from_buffer_copy(mm[:ctypes.sizeof(ShmCtl)])
-            if ctl.magic != 0x57455631 or ctl.version != 1:
+            if ctl.magic != 0x57455631 or ctl.version != 2:
                 fail(f"ABI magic/version 错误: {ctl.magic}/{ctl.version}")
             if ctl.slot_data_bytes != 4 * 1024 * 1024:
                 fail(f"slot_data_bytes 错误: {ctl.slot_data_bytes}")
             if ctl.slot_count != 8:
                 fail(f"slot_count 错误: {ctl.slot_count}")
-            if ctl.control_size <= ctypes.sizeof(ShmCtl):
+            if ctl.slot_header_size != ctypes.sizeof(ShmSlotHeader):
+                fail(f"slot_header_size 错误: {ctl.slot_header_size}")
+            if ctl.control_size < ctypes.sizeof(ShmCtl):
                 fail(f"control_size 异常: {ctl.control_size}")
-            hdr_size = ctypes.sizeof(ShmFrameHeader)
-            off = ctl.control_size + ctl.read_index * (
-                hdr_size + ctl.slot_data_bytes)
-            hdr = ShmFrameHeader.from_buffer_copy(mm[off:off + hdr_size])
-            if hdr.width == 0 or hdr.height == 0:
-                fail(f"帧头尺寸为 0: {hdr.width}x{hdr.height}")
-            if hdr.format != 0:
-                fail(f"format 不是 I420: {hdr.format}")
-            expect = hdr.width * hdr.height * 3 // 2
-            if hdr.frame_len != expect:
-                fail(f"frame_len {hdr.frame_len} != {expect}")
-            return ctl, hdr
+            if ctl.latest_seq == 0 or ctl.latest_slot >= ctl.slot_count:
+                fail(f"latest 状态异常: seq={ctl.latest_seq} "
+                     f"slot={ctl.latest_slot}")
+            return ctl
         finally:
             mm.close()
     finally:
@@ -162,7 +171,7 @@ def main():
                           lambda e: e.get("state") == "connected", 20):
                 fail(f"{d.role}: 未 connected")
 
-        # 1) 首帧 -> video_render + ABI/帧头
+        # 1) 首帧 -> video_render + ABI v2 + 帧头（probe 加锁读取）
         ev = wait_video_render(answerer, 20)
         name = ev["name"]
         if not name.startswith("/wc_video_remote_"):
@@ -170,9 +179,16 @@ def main():
         if ev.get("format") != "I420" or ev.get("slot_size") != 4 * 1024 * 1024:
             fail(f"video_render 字段异常: {ev}")
         time.sleep(0.5)
-        ctl, hdr = check_abi(name)
-        print(f"T1 video_render {name} {hdr.width}x{hdr.height} "
-              f"frame_len={hdr.frame_len}")
+        check_abi(name)
+        res_hdr, rc_hdr = run_probe(name, frames=5, timeout=10)
+        if rc_hdr != 0 or res_hdr["frames"] < 1:
+            fail(f"probe 首帧读取失败: {res_hdr} rc={rc_hdr}")
+        expect_len = res_hdr["width"] * res_hdr["height"] * 3 // 2
+        if (res_hdr["width"] != 640 or res_hdr["height"] != 480 or
+                res_hdr["format"] != 0 or res_hdr["frame_len"] != expect_len):
+            fail(f"帧头异常: {res_hdr}")
+        print(f"T1 video_render {name} {res_hdr['width']}x{res_hdr['height']} "
+              f"frame_len={res_hdr['frame_len']}")
 
         # 2) probe 消费：FPS/内容
         res, rc = run_probe(name, frames=30, timeout=10)
@@ -187,9 +203,9 @@ def main():
 
         # 3) 慢读者 -> 丢帧；后端不崩
         res_slow, _ = run_probe(name, frames=15, timeout=10, slow_ms=80)
-        if res_slow["drops"] <= 0:
-            fail(f"慢读者未产生丢帧: {res_slow}")
-        print(f"T3 慢读者 drops={res_slow['drops']}")
+        if res_slow["skipped"] <= 0:
+            fail(f"慢读者未产生跳过: {res_slow}")
+        print(f"T3 慢读者 skipped={res_slow['skipped']}")
 
         # 4) video_off -> 停止；video_on -> 同一段恢复
         offerer.send("video_off")
@@ -261,8 +277,7 @@ def main():
         print("T7 get_video_render 回显 OK")
 
         # 8) 最小 Qt viewer 无头 smoke：读 30 帧、退出 0、PPM 非全黑
-        viewer = ("/home/light/webrtc/checkout/src/apps/ui/qt_shm_viewer/"
-                  "build/qt_shm_viewer")
+        viewer = VIEWER
         ppm = "/tmp/shm_viewer_test.ppm"
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
@@ -362,6 +377,33 @@ def main():
         if rc_loop != 0 or res_loop["frames"] < 10:
             fail(f"T11 抖动后 probe 无帧: {res_loop}")
         print("T11 video_off/on×8（慢读者活跃）稳定 OK")
+
+        # 12) Qt viewer 与 probe 同时读同一段（双读者）
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        v = subprocess.Popen(
+            [VIEWER, "--shm-name", name, "--frames", "30",
+             "--timeout", "12"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        p = subprocess.Popen(
+            [PROBE, "--shm-name", name, "--frames", "20", "--timeout", "10"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            vrc = v.wait(timeout=20)
+            pout, perr = p.communicate(timeout=20)
+        finally:
+            for proc in (v, p):
+                if proc.poll() is None:
+                    proc.kill()
+        if vrc != 0:
+            fail(f"T12 Qt viewer 失败 rc={vrc}")
+        if p.returncode != 0:
+            fail(f"T12 probe 失败 rc={p.returncode}: {perr[-300:]}")
+        res_t12 = parse_probe(pout)
+        if res_t12["frames"] < 10:
+            fail(f"T12 probe 帧数不足: {res_t12}")
+        print(f"T12 Qt viewer + probe 同时读 OK "
+              f"probe={res_t12['frames']}")
 
         print("shm render test ok")
     finally:

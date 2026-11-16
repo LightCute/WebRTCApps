@@ -1649,6 +1649,10 @@ void webrtc_engine::StopShmRendering(bool detach, bool emit_event) {
       retired_shm_sinks_.push_back(std::move(shm_sink_));
     }
   }
+  if (shm_channel_) {
+    // 停止发布但不 join writer（join 会与视频线程竞争，见下方注释）。
+    shm_channel_->Unpublish();
+  }
   remote_video_track_ = nullptr;
   // 注意：不在这里 join writer 线程。重协商/轨移除期间在 signaling 线程
   // join 曾导致偶发 SIGSEGV；writer 在无帧时只是空闲等待，统一在

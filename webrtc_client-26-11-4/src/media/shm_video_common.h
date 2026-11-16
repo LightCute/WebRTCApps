@@ -8,15 +8,16 @@
 
 namespace webrtc_media {
 
-// SHM ABI v1。改动布局/尺寸必须提升 kShmVersion。
-inline constexpr uint32_t kShmMagic = 0x57455631;  // "WEV1"
-inline constexpr uint32_t kShmVersion = 1;
+// SHM ABI v2：单写者、多读者、最新帧语义。
+// 改动布局/尺寸必须提升 kShmVersion。
+inline constexpr uint32_t kShmMagic = 0x57455631;  // "WEV1"（魔数沿用）
+inline constexpr uint32_t kShmVersion = 2;
 inline constexpr uint32_t kShmSlots = 8;
 inline constexpr uint32_t kShmSlotDataBytes = 4 * 1024 * 1024;  // 覆盖 1080p I420
 
 enum class ShmPixelFormat : uint8_t {
   kI420 = 0,
-  kRgba = 1,  // 预留，v1 不使用
+  kRgba = 1,  // 预留，v2 不使用
 };
 
 enum ShmFrameFlags : uint8_t {
@@ -35,38 +36,59 @@ struct ShmFrameHeader {
   uint8_t reserved;
 };
 
+// 每个槽的头部：定宽字段（Python ctypes 可直接解析），后接 I420 数据。
+// seq == 0 表示该槽尚未写入；每次成功写入 +1。
+struct ShmSlotHeader {
+  ShmFrameHeader head;
+  std::atomic<uint64_t> seq;
+};
+
+static_assert(std::atomic<uint64_t>::is_always_lock_free,
+              "SHM slot seq must be lock-free");
+static_assert(std::atomic<uint32_t>::is_always_lock_free,
+              "SHM control atomics must be lock-free");
+
 // 定宽字段在前（Python ctypes/探针不用猜 pthread 结构大小）；
-// 同步对象在后；control_size 由写者填，用于计算槽偏移。
+// 每槽一个进程共享 robust mutex；control_size 由写者填。
 struct ShmControl {
   uint32_t magic;
   uint32_t version;
-  uint32_t control_size;  // = sizeof(ShmControl)
+  uint32_t control_size;      // = sizeof(ShmControl)
   uint32_t slot_data_bytes;
   uint32_t slot_count;
+  uint32_t slot_header_size;  // = sizeof(ShmSlotHeader)
+  uint32_t reserved0;
+  uint32_t reserved1;
 
-  std::atomic<uint32_t> write_index;   // 下一个写槽
-  std::atomic<uint32_t> read_index;    // 下一个读槽
-  std::atomic<uint32_t> frame_count;   // 当前未读帧数（available）
-  std::atomic<uint64_t> write_frames;  // 累计写入帧数（FPS 用）
-  std::atomic<uint64_t> read_frames;   // 累计读取帧数
-  std::atomic<uint64_t> dropped_frames;  // 累计丢弃（环满/超槽）
+  std::atomic<uint64_t> latest_seq;   // 最新已发布帧序号（0 = 尚无帧）
+  std::atomic<uint32_t> latest_slot;  // latest_seq 所在槽
+  uint32_t reserved2;
+  std::atomic<uint64_t> write_frames;    // 成功写入帧数
+  std::atomic<uint64_t> dropped_frames;  // 写端找不到空闲槽/超槽而丢弃
 
-  pthread_mutex_t mutex;  // PTHREAD_PROCESS_SHARED | PTHREAD_MUTEX_ROBUST
-  pthread_cond_t can_read;
-  pthread_cond_t can_write;
+  pthread_mutex_t slot_mutexes[kShmSlots];  // PTHREAD_PROCESS_SHARED|ROBUST
 };
 
-inline size_t ShmTotalSize(uint32_t slot_data_bytes,
-                           uint32_t slot_count) {
-  return sizeof(ShmControl) +
-         static_cast<size_t>(slot_count) *
-             (sizeof(ShmFrameHeader) + slot_data_bytes);
+inline size_t ShmSlotStride(uint32_t slot_data_bytes) {
+  return sizeof(ShmSlotHeader) + slot_data_bytes;
 }
 
 inline size_t ShmSlotOffset(uint32_t control_size, uint32_t slot_data_bytes,
                             uint32_t index) {
   return control_size + static_cast<size_t>(index) *
-                            (sizeof(ShmFrameHeader) + slot_data_bytes);
+                            ShmSlotStride(slot_data_bytes);
+}
+
+inline size_t ShmSlotDataOffset(uint32_t control_size,
+                                uint32_t slot_data_bytes, uint32_t index) {
+  return ShmSlotOffset(control_size, slot_data_bytes, index) +
+         sizeof(ShmSlotHeader);
+}
+
+inline size_t ShmTotalSize(uint32_t slot_data_bytes,
+                           uint32_t slot_count) {
+  return sizeof(ShmControl) +
+         static_cast<size_t>(slot_count) * ShmSlotStride(slot_data_bytes);
 }
 
 }  // namespace webrtc_media
