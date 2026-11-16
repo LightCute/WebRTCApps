@@ -14,13 +14,27 @@ void VideoWidget::setFrame(const QImage& frame) {
   update();
 }
 
-void VideoWidget::setStats(int width, int height, double fps, uint64_t drops,
-                           int frames) {
+void VideoWidget::setStats(int width, int height, double source_fps,
+                           double display_fps, uint64_t skipped,
+                           uint64_t drops, uint64_t frames) {
   width_ = width;
   height_ = height;
-  fps_ = fps;
+  source_fps_ = source_fps;
+  display_fps_ = display_fps;
+  skipped_ = skipped;
   drops_ = drops;
   frames_ = frames;
+  update();
+}
+
+void VideoWidget::setStale(bool stale, int stale_ms) {
+  const int tick = stale ? stale_ms / 100 : 0;
+  if (stale == stale_ && tick == stale_tick_) {
+    return;
+  }
+  stale_ = stale;
+  stale_ms_ = stale ? stale_ms : 0;
+  stale_tick_ = tick;
   update();
 }
 
@@ -39,16 +53,30 @@ void VideoWidget::paintEvent(QPaintEvent* /*event*/) {
     painter.setPen(Qt::gray);
     painter.drawText(rect(), Qt::AlignCenter, "waiting for video...");
   }
+
+  if (stale_) {
+    painter.fillRect(rect(), QColor(0, 0, 0, 170));
+    QFont big = painter.font();
+    big.setPointSize(22);
+    painter.setFont(big);
+    painter.setPen(Qt::white);
+    painter.drawText(rect(), Qt::AlignCenter,
+                     QString("NO SIGNAL\n%1 s")
+                         .arg(stale_ms_ / 1000.0, 0, 'f', 1));
+  }
+
   painter.setPen(Qt::white);
   QFont font = painter.font();
   font.setPointSize(11);
   painter.setFont(font);
   const QString info =
-      QString("%1x%2  fps %3  frames %4  drops %5")
+      QString("%1x%2  src %3 / disp %4 fps  skip %5  drop %6  frames %7")
           .arg(width_)
           .arg(height_)
-          .arg(fps_, 0, 'f', 1)
-          .arg(frames_)
-          .arg(static_cast<qulonglong>(drops_));
+          .arg(source_fps_, 0, 'f', 1)
+          .arg(display_fps_, 0, 'f', 1)
+          .arg(static_cast<qulonglong>(skipped_))
+          .arg(static_cast<qulonglong>(drops_))
+          .arg(static_cast<qulonglong>(frames_));
   painter.drawText(12, 24, info);
 }

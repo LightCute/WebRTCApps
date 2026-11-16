@@ -2,8 +2,10 @@
 #include <QImage>
 #include <QTimer>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 
 #include "shm_video_source.h"
@@ -43,19 +45,47 @@ bool SavePpm(const QImage& image, const std::string& path) {
   return true;
 }
 
+void WriteStats(const std::string& path, const ShmVideoSource::Stats& st) {
+  if (path.empty()) return;
+  char buf[512];
+  std::snprintf(buf, sizeof(buf),
+                "{\"width\":%d,\"height\":%d,\"source_fps\":%.2f,"
+                "\"display_fps\":%.2f,\"skipped\":%llu,\"drops\":%llu,"
+                "\"frames\":%llu,\"stale\":%s,\"stale_ms\":%d}\n",
+                st.width, st.height, st.source_fps, st.display_fps,
+                static_cast<unsigned long long>(st.skipped),
+                static_cast<unsigned long long>(st.writer_drops),
+                static_cast<unsigned long long>(st.displayed_frames),
+                st.stale ? "true" : "false", st.stale_ms);
+  std::ofstream f(path, std::ios::app);
+  if (f) f << buf;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
   const std::string shm_name = ParseStr(argc, argv, "shm-name", "");
-  const int target_frames = std::atoi(ParseStr(argc, argv, "frames", "0").c_str());
-  const double timeout_s = std::atof(ParseStr(argc, argv, "timeout", "15").c_str());
+  const int target_frames =
+      std::atoi(ParseStr(argc, argv, "frames", "0").c_str());
+  const double timeout_s =
+      std::atof(ParseStr(argc, argv, "timeout", "15").c_str());
   const std::string dump_path = ParseStr(argc, argv, "dump-ppm", "");
   const std::string title =
       ParseStr(argc, argv, "title", "SHM Video Viewer");
+  const int render_fps = std::clamp(
+      std::atoi(ParseStr(argc, argv, "render-fps", "60").c_str()), 1, 240);
+  const int stale_ms = std::max(
+      0, std::atoi(ParseStr(argc, argv, "stale-ms", "1000").c_str()));
+  const std::string stats_json = ParseStr(argc, argv, "stats-json", "");
+  const int stats_interval_ms = std::max(
+      100, std::atoi(
+               ParseStr(argc, argv, "stats-interval-ms", "1000").c_str()));
   if (shm_name.empty()) {
     std::fprintf(stderr,
                  "usage: qt_shm_viewer --shm-name /wc_video_remote_x "
-                 "[--frames N] [--timeout S] [--dump-ppm path] [--title T]\n");
+                 "[--frames N] [--timeout S] [--dump-ppm path] [--title T] "
+                 "[--render-fps 1-240] [--stale-ms MS] [--stats-json path] "
+                 "[--stats-interval-ms MS]\n");
     return 2;
   }
 
@@ -66,39 +96,67 @@ int main(int argc, char* argv[]) {
   widget.show();
 
   ShmVideoSource source;
-  source.set_target_frames(target_frames);
+  source.set_stale_ms(stale_ms);
+  source.Start(QString::fromStdString(shm_name));
 
-  QImage first_frame;
+  int displayed = 0;
   bool have_first = false;
-  QObject::connect(&source, &ShmVideoSource::frameReady, &widget,
-                   [&](const QImage& image) {
-                     if (!have_first) {
-                       have_first = true;
-                       first_frame = image;
-                       if (!dump_path.empty()) {
-                         SavePpm(image, dump_path);
-                       }
-                     }
-                     widget.setFrame(image);
-                     widget.setStats(source.last_width(), source.last_height(),
-                                     source.fps(), source.drops(),
-                                     source.frame_count());
-                   });
-  QObject::connect(&source, &ShmVideoSource::finishedFrames, &app,
-                   [&] { app.exit(0); });
+  QTimer display_timer;
+  display_timer.setInterval(std::max(1, 1000 / render_fps));
+  QObject::connect(&display_timer, &QTimer::timeout, &app, [&] {
+    QImage image;
+    ShmVideoSource::Stats st;
+    const bool got = source.TakeLatest(&image, &st);
+    if (got) {
+      if (!have_first) {
+        have_first = true;
+        if (!dump_path.empty()) {
+          SavePpm(image, dump_path);
+        }
+      }
+      widget.setFrame(image);
+      widget.setStats(st.width, st.height, st.source_fps, st.display_fps,
+                      st.skipped, st.writer_drops, st.displayed_frames);
+      ++displayed;
+    }
+    widget.setStale(st.stale, st.stale_ms);
+    if (target_frames > 0 && displayed >= target_frames) {
+      app.exit(0);
+    }
+  });
+  display_timer.start();
+
+  QTimer stats_timer;
+  if (!stats_json.empty()) {
+    stats_timer.setInterval(stats_interval_ms);
+    QObject::connect(&stats_timer, &QTimer::timeout, &app, [&] {
+      ShmVideoSource::Stats st;
+      source.SnapshotStats(&st);
+      WriteStats(stats_json, st);
+    });
+    stats_timer.start();
+  }
 
   QTimer::singleShot(static_cast<int>(timeout_s * 1000), &app, [&] {
-    const int got = source.frame_count();
+    ShmVideoSource::Stats st;
+    source.SnapshotStats(&st);
+    WriteStats(stats_json, st);
     const bool ok =
-        target_frames > 0 ? got >= target_frames : got > 0;
-    std::fprintf(stderr, "qt_shm_viewer: frames=%d fps=%.1f drops=%llu\n", got,
-                 source.fps(),
-                 static_cast<unsigned long long>(source.drops()));
+        target_frames > 0 ? displayed >= target_frames : displayed > 0;
+    std::fprintf(stderr,
+                 "qt_shm_viewer: frames=%llu source_fps=%.1f "
+                 "display_fps=%.1f skipped=%llu drops=%llu stale=%d\n",
+                 static_cast<unsigned long long>(st.displayed_frames),
+                 st.source_fps, st.display_fps,
+                 static_cast<unsigned long long>(st.skipped),
+                 static_cast<unsigned long long>(st.writer_drops),
+                 st.stale ? 1 : 0);
     app.exit(ok ? 0 : 1);
   });
 
-  source.Start(QString::fromStdString(shm_name));
   const int rc = app.exec();
+  display_timer.stop();
+  stats_timer.stop();
   source.Stop();
   return rc;
 }

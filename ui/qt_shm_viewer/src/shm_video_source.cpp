@@ -4,8 +4,19 @@
 
 #include <QTransform>
 
+#include <algorithm>
 #include <chrono>
-#include <vector>
+#include <utility>
+
+namespace {
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+}  // namespace
 
 ShmVideoSource::ShmVideoSource(QObject* parent) : QThread(parent) {}
 
@@ -23,12 +34,83 @@ void ShmVideoSource::Stop() {
   if (!running_.exchange(false)) {
     return;
   }
+  cv_.notify_all();
   wait(3000);
   reader_.Close();
 }
 
+bool ShmVideoSource::TakeLatest(QImage* image, Stats* stats) {
+  bool got = false;
+  const int64_t now = NowMs();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    got = has_new_;
+    if (got) {
+      if (image != nullptr) {
+        *image = std::move(latest_);
+      }
+      has_new_ = false;
+      ++displayed_frames_;
+      display_meter_.Add(now, displayed_frames_);
+    }
+    if (stats != nullptr) {
+      *stats = BuildStatsLocked(now);
+    }
+  }
+  cv_.notify_all();
+  return got;
+}
+
+void ShmVideoSource::SnapshotStats(Stats* stats) const {
+  if (stats == nullptr) {
+    return;
+  }
+  const int64_t now = NowMs();
+  std::lock_guard<std::mutex> lock(mutex_);
+  *stats = BuildStatsLocked(now);
+}
+
+int ShmVideoSource::frame_count() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return static_cast<int>(displayed_frames_);
+}
+
+void ShmVideoSource::SampleSourceProgressLocked(int64_t now_ms,
+                                                uint64_t writes) {
+  if (writes > last_write_frames_) {
+    last_write_frames_ = writes;
+    last_source_activity_ms_ = now_ms;
+    source_meter_.Add(now_ms, writes);
+  }
+}
+
+ShmVideoSource::Stats ShmVideoSource::BuildStatsLocked(int64_t now_ms) const {
+  Stats s = stats_;
+  s.displayed_frames = displayed_frames_;
+  s.display_fps = display_meter_.Rate(now_ms);
+  s.source_fps = source_meter_.Rate(now_ms);
+  const int64_t age =
+      std::max<int64_t>(0, now_ms - last_source_activity_ms_);
+  s.stale_ms = static_cast<int>(age);
+  s.stale = stale_ms_ > 0 && age > stale_ms_;
+  return s;
+}
+
 void ShmVideoSource::run() {
-  const auto start_time = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stats_ = Stats{};
+    displayed_frames_ = 0;
+    last_write_frames_ = 0;
+    last_source_activity_ms_ = NowMs();
+    display_meter_.Reset();
+    source_meter_.Reset();
+    latest_ = QImage();
+    has_new_ = false;
+  }
+  buf_w_ = 0;
+  buf_h_ = 0;
+
   int timeouts = 0;
   while (running_) {
     if (!reader_.opened()) {
@@ -37,10 +119,38 @@ void ShmVideoSource::run() {
         continue;
       }
       timeouts = 0;
+      const uint64_t writes = reader_.write_frames();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // 注意：不要在这里重置 last_source_activity_ms_。video_off 后
+        // 读者会每 1s 关闭/重开段；重置活动时间会让 stale 永远到不了阈值。
+        last_write_frames_ = writes;
+        source_meter_.Reset();
+      }
     }
+
+    // 采样写端进度：即使 GUI 还没取走上一张，也要知道源是否还活着。
+    {
+      const uint64_t writes = reader_.write_frames();
+      const int64_t now = NowMs();
+      std::lock_guard<std::mutex> lock(mutex_);
+      SampleSourceProgressLocked(now, writes);
+    }
+
+    // 显示节拍驱动：上一张没被 GUI 取走就不读下一帧。
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (!cv_.wait_for(lock, std::chrono::milliseconds(100),
+                        [this] { return !running_.load() || !has_new_; })) {
+        continue;  // 超时：回到循环继续采样源进度
+      }
+      if (!running_) {
+        break;
+      }
+    }
+
     webrtc_media::ShmFrameHeader head{};
-    std::vector<uint8_t> data;
-    if (!reader_.ReadFrame(&head, &data, 100)) {
+    if (!reader_.ReadFrame(&head, &data_, 100)) {
       if (!running_) {
         break;
       }
@@ -52,6 +162,7 @@ void ShmVideoSource::run() {
       continue;
     }
     timeouts = 0;
+
     const int width = head.width;
     const int height = head.height;
     const int half_w = (width + 1) / 2;
@@ -59,36 +170,39 @@ void ShmVideoSource::run() {
     const size_t y_size = static_cast<size_t>(width) * height;
     const size_t uv_size = static_cast<size_t>(half_w) * half_h;
     if (width <= 0 || height <= 0 ||
-        data.size() < y_size + 2 * uv_size) {
+        data_.size() < y_size + 2 * uv_size) {
       continue;
     }
-    std::vector<uint8_t> argb(static_cast<size_t>(width) * height * 4);
-    const uint8_t* y = data.data();
+    if (width != buf_w_ || height != buf_h_) {
+      argb_.resize(static_cast<size_t>(width) * height * 4);
+      buf_w_ = width;
+      buf_h_ = height;
+    }
+    const uint8_t* y = data_.data();
     const uint8_t* u = y + y_size;
     const uint8_t* v = u + uv_size;
-    if (libyuv::I420ToARGB(y, width, u, half_w, v, half_w, argb.data(),
+    if (libyuv::I420ToARGB(y, width, u, half_w, v, half_w, argb_.data(),
                            width * 4, width, height) != 0) {
       continue;
     }
-    QImage image(argb.data(), width, height, QImage::Format_ARGB32);
-    image = image.copy();  // 深拷贝，argb 离开作用域后仍有效
+    QImage image(argb_.data(), width, height, width * 4,
+                 QImage::Format_ARGB32);
     if (head.rotation % 360 != 0) {
       image = image.transformed(QTransform().rotate(head.rotation % 360));
     }
-    width_.store(image.width());
-    height_.store(image.height());
-    const int count = frames_.fetch_add(1) + 1;
-    const double elapsed =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                      start_time)
-            .count();
-    fps_.store(elapsed > 0 ? count / elapsed : 0.0);
-    drops_.store(reader_.dropped_frames());
-    emit frameReady(image);
-    if (target_frames_ > 0 && count >= target_frames_) {
-      emit finishedFrames();
-      break;
+    const int64_t now = NowMs();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      // 安全版：每个“显示帧”一次深拷贝；源帧不会在这里分配。
+      latest_ = image.copy();
+      has_new_ = true;
+      stats_.width = latest_.width();
+      stats_.height = latest_.height();
+      stats_.skipped = reader_.skipped_frames();
+      stats_.writer_drops = reader_.dropped_frames();
+      last_source_activity_ms_ = now;
     }
+    cv_.notify_all();
   }
   reader_.Close();
 }

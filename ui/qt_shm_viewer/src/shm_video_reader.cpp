@@ -171,4 +171,11 @@ uint64_t ShmVideoReader::dropped_frames() const {
   return control_->dropped_frames.load();
 }
 
+uint64_t ShmVideoReader::write_frames() const {
+  if (control_ == nullptr) {
+    return 0;
+  }
+  return control_->write_frames.load();
+}
+
 #pragma GCC diagnostic pop

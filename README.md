@@ -176,6 +176,7 @@ python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事
 # SHM 视频渲染（后端写 /dev/shm，前端读帧渲染）
 python3 test/shm_render_test.py        # T1-T12：ABI v2/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke/双读者
 python3 test/shm_multi_reader_test.py  # 多读者广播环：默认 4 读者（SHM_TEST_READERS 可调）+ 4/8 读者压测
+python3 test/shm_viewer_adapt_test.py  # viewer 自适应：显示节拍/帧率变化/分辨率变化/NO SIGNAL
 ```
 
 全部通过即可确认编译产物可用。测试明细见 [webrtc_client-26-11-4/TEST.md](webrtc_client-26-11-4/TEST.md)。
@@ -203,9 +204,12 @@ out/webrtc_client_x64/webrtc_engine_main --socket_path=/tmp/wc.sock --shm_name=/
 
 # 前端
 ./build/qt_shm_viewer --shm-name /wc_video_remote_demo
-# 无头自检（读 30 帧、dump 首帧 PPM、退出码 0）
+# 无头自检（显示 30 帧、dump 首帧 PPM、退出码 0）
 QT_QPA_PLATFORM=offscreen ./build/qt_shm_viewer --shm-name /wc_video_remote_demo \
     --frames 30 --timeout 12 --dump-ppm /tmp/frame.ppm
+# 自适应参数：显示节拍 / NO SIGNAL 阈值 / 统计快照
+./build/qt_shm_viewer --shm-name /wc_video_remote_demo \
+    --render-fps 30 --stale-ms 1000 --stats-json /tmp/viewer_stats.json
 ```
 
 也可用 `out/webrtc_client_x64/shm_probe --shm-name <name> --frames 30 --timeout 10` 独立验证后端写帧（输出 JSON：frames/width/height/fps/drops/skipped/checksum）。

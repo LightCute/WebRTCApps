@@ -10,10 +10,10 @@
 qt_shm_viewer/
 ├── qt_shm_viewer.pro     # qmake 工程（保持在本目录，供 shadow build 引用）
 ├── src/                  # 全部手写源码
-│   ├── main.cpp
-│   ├── shm_video_reader.{h,cc}   # 读 SHM 环（加锁、索引、丢帧计数）
-│   ├── shm_video_source.{h,cc}   # 独立线程读帧 + I420→ARGB，抛 QImage
-│   └── video_widget.{h,cc}       # 显示 + 分辨率/FPS 叠加
+│   ├── main.cpp                  # GUI 显示节拍（QTimer）+ 新参数
+│   ├── shm_video_reader.{h,cc}   # 读 SHM 环（trylock、本地游标、跳过计数）
+│   ├── shm_video_source.{h,cc}   # 独立线程：latest-image + 缓冲复用 + 滑动窗口统计
+│   └── video_widget.{h,cc}       # 显示 + src/disp fps + NO SIGNAL 覆盖层
 └── build/                # qmake/moc/编译产物（可整个删除后重建）
 ```
 
@@ -38,7 +38,26 @@ QT_QPA_PLATFORM=offscreen ./build/qt_shm_viewer \
     --dump-ppm /tmp/frame.ppm
 ```
 
-参数：`--shm-name`（必填）、`--frames`（读到 N 帧退出，0=一直显示）、
-`--timeout`（秒）、`--dump-ppm`、`--title`。
+参数：
 
-注意：当前设计为**单读者**，多个 viewer 同时读同一段会互相抢帧。
+| 参数 | 说明 |
+|---|---|
+| `--shm-name` | 必填，POSIX SHM 名 |
+| `--frames N` | 显示 N 帧后退出；0 = 一直显示 |
+| `--timeout S` | 总运行时间（秒） |
+| `--render-fps R` | 显示节拍 1–240，默认 60；与源帧率解耦 |
+| `--stale-ms MS` | 写端超过 MS 毫秒无新帧显示 NO SIGNAL，默认 1000；0=关闭 |
+| `--stats-json PATH` | 周期写 JSON 快照（source_fps/display_fps/skipped/drops/frames/stale） |
+| `--stats-interval-ms MS` | 快照间隔，默认 1000 |
+| `--dump-ppm PATH` | 第一张**显示**帧写 PPM |
+| `--title T` | 窗口标题 |
+
+行为：
+
+- 读者线程**显示节拍驱动**：GUI 取走上一张后才读下一帧；只保留一张最新图，
+  不会积压 queued QImage。
+- 源 30fps + `--render-fps 5`：只显示 5fps，中间帧计入 `skipped`，延迟有界。
+- `fps` 是 1 秒滑动窗口：`src` 是写端发布帧率，`disp` 是本 viewer 实际显示帧率；
+  `skip` 是本读者跳过的帧，`drop` 是写端 `dropped_frames`。
+- `video_off`/断流/daemon 退出：1 秒后画面变暗并显示 `NO SIGNAL`；恢复后自动清除。
+- 支持**多读者**（ABI v2 广播环），多个 viewer 可同时读同一段，各自独立跳帧。

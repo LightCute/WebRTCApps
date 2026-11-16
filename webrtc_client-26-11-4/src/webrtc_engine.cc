@@ -1571,7 +1571,7 @@ bool webrtc_engine::RequestKeyFrameImpl() {
 }
 
 // ============================================================================
-//  SHM 视频渲染（第一版 remote 通道）
+//  SHM 视频渲染（remote 通道）
 // ============================================================================
 
 void webrtc_engine::SetShmName(const std::string& name) {

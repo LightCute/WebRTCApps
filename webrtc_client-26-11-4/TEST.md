@@ -648,6 +648,24 @@ SHM_TEST_READERS=8 python3 test/shm_multi_reader_test.py
 
 输出：`shm multi reader test ok`。
 
+## 37. Viewer 自适应渲染 `shm_viewer_adapt_test.py`
+
+```bash
+python3 test/shm_viewer_adapt_test.py
+```
+
+viewer 以 `QT_QPA_PLATFORM=offscreen` 运行，`--stats-json` 每 200ms 写快照；测试据此断言
+显示节拍、滑动窗口 fps、分辨率变化和 NO SIGNAL。
+
+| 覆盖内容 | 结果 |
+|---|---|
+| T1 `--render-fps 5`（源 30fps）→ `display_fps≈5`、`source_fps≈30`、`skipped>0`、不 stale | 通过 |
+| T2 `set_framerate 10` → 1.5s 内 `source_fps≈10`；恢复 30 → `≈30` | 通过 |
+| T3 切 `synthetic_hd` → stats 1280x720；切回 `synthetic` → 640x480 | 通过 |
+| T4 `video_off` → 1.5s 内 `stale=true`；`video_on` → `stale=false` 且显示帧继续增长 | 通过 |
+
+输出：`shm viewer adapt test ok`。
+
 ## 说明
 
 - 集成测试均依赖真 `signal_server_26_11_3/build/signaling_server`，各测试使用独立端口（9799/9899/9898/9897/9896/9895/9893/9892/9891/9890），避免互扰。

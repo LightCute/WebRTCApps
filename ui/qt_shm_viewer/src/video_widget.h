@@ -6,14 +6,15 @@
 
 #include <cstdint>
 
-// 最小渲染控件：黑色背景 + 等比缩放画面 + 左上角统计叠加。
+// 最小渲染控件：黑色背景 + 等比缩放画面 + 左上角统计叠加 + 无信号覆盖层。
 class VideoWidget : public QWidget {
  public:
   explicit VideoWidget(QWidget* parent = nullptr);
 
   void setFrame(const QImage& frame);
-  void setStats(int width, int height, double fps, uint64_t drops,
-                int frames);
+  void setStats(int width, int height, double source_fps, double display_fps,
+                uint64_t skipped, uint64_t drops, uint64_t frames);
+  void setStale(bool stale, int stale_ms);
 
   QSize sizeHint() const override { return QSize(960, 540); }
 
@@ -24,9 +25,14 @@ class VideoWidget : public QWidget {
   QImage frame_;
   int width_ = 0;
   int height_ = 0;
-  double fps_ = 0.0;
+  double source_fps_ = 0.0;
+  double display_fps_ = 0.0;
+  uint64_t skipped_ = 0;
   uint64_t drops_ = 0;
-  int frames_ = 0;
+  uint64_t frames_ = 0;
+  bool stale_ = false;
+  int stale_ms_ = 0;
+  int stale_tick_ = -1;  // stale_ms / 100，用于限制覆盖层重绘频率
 };
 
 #endif  // APPS_UI_QT_SHM_VIEWER_VIDEO_WIDGET_H_

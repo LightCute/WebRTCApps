@@ -216,8 +216,7 @@ def main():
         check_alive(offerer, answerer)
         if not answerer.wait("video_render_stopped", timeout=15):
             fail("未收到 video_render_stopped")
-        # 先排空环里残留的帧，再确认不再出帧。
-        run_probe(name, frames=100, timeout=1)
+        # v2 在 video_off 时把 latest_seq 清零，新读者直接读不到帧。
         res_off, rc_off = run_probe(name, frames=1, timeout=2)
         if rc_off == 0:
             fail(f"video_off 后仍读到帧: {res_off}")

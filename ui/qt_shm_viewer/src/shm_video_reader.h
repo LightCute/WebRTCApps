@@ -26,6 +26,7 @@ class ShmVideoReader {
                  std::vector<uint8_t>* data, int timeout_ms);
 
   uint64_t dropped_frames() const;                       // 写端累计丢帧
+  uint64_t write_frames() const;                         // 写端累计写入帧数
   uint64_t skipped_frames() const { return skipped_; }   // 本读者跳过
   const std::string& name() const { return name_; }
 
