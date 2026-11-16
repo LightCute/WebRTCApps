@@ -51,14 +51,26 @@ void WriteStats(const std::string& path, const ShmVideoSource::Stats& st) {
   std::snprintf(buf, sizeof(buf),
                 "{\"width\":%d,\"height\":%d,\"source_fps\":%.2f,"
                 "\"display_fps\":%.2f,\"skipped\":%llu,\"drops\":%llu,"
-                "\"frames\":%llu,\"stale\":%s,\"stale_ms\":%d}\n",
+                "\"frames\":%llu,\"pending\":%d,\"stale\":%s,"
+                "\"stale_ms\":%d}\n",
                 st.width, st.height, st.source_fps, st.display_fps,
                 static_cast<unsigned long long>(st.skipped),
                 static_cast<unsigned long long>(st.writer_drops),
                 static_cast<unsigned long long>(st.displayed_frames),
-                st.stale ? "true" : "false", st.stale_ms);
+                st.pending, st.stale ? "true" : "false", st.stale_ms);
   std::ofstream f(path, std::ios::app);
   if (f) f << buf;
+}
+
+void PrintFinal(const ShmVideoSource::Stats& st) {
+  std::fprintf(stderr,
+               "qt_shm_viewer: frames=%llu source_fps=%.1f display_fps=%.1f "
+               "skipped=%llu drops=%llu pending=%d stale=%d\n",
+               static_cast<unsigned long long>(st.displayed_frames),
+               st.source_fps, st.display_fps,
+               static_cast<unsigned long long>(st.skipped),
+               static_cast<unsigned long long>(st.writer_drops), st.pending,
+               st.stale ? 1 : 0);
 }
 
 }  // namespace
@@ -99,7 +111,6 @@ int main(int argc, char* argv[]) {
   source.set_stale_ms(stale_ms);
   source.Start(QString::fromStdString(shm_name));
 
-  int displayed = 0;
   bool have_first = false;
   QTimer display_timer;
   display_timer.setInterval(std::max(1, 1000 / render_fps));
@@ -117,10 +128,13 @@ int main(int argc, char* argv[]) {
       widget.setFrame(image);
       widget.setStats(st.width, st.height, st.source_fps, st.display_fps,
                       st.skipped, st.writer_drops, st.displayed_frames);
-      ++displayed;
     }
     widget.setStale(st.stale, st.stale_ms);
-    if (target_frames > 0 && displayed >= target_frames) {
+    if (target_frames > 0 &&
+        static_cast<int>(st.displayed_frames) >= target_frames) {
+      // 达标退出也写一次最终统计（两条退出路径一致）。
+      WriteStats(stats_json, st);
+      PrintFinal(st);
       app.exit(0);
     }
   });
@@ -141,16 +155,10 @@ int main(int argc, char* argv[]) {
     ShmVideoSource::Stats st;
     source.SnapshotStats(&st);
     WriteStats(stats_json, st);
-    const bool ok =
-        target_frames > 0 ? displayed >= target_frames : displayed > 0;
-    std::fprintf(stderr,
-                 "qt_shm_viewer: frames=%llu source_fps=%.1f "
-                 "display_fps=%.1f skipped=%llu drops=%llu stale=%d\n",
-                 static_cast<unsigned long long>(st.displayed_frames),
-                 st.source_fps, st.display_fps,
-                 static_cast<unsigned long long>(st.skipped),
-                 static_cast<unsigned long long>(st.writer_drops),
-                 st.stale ? 1 : 0);
+    PrintFinal(st);
+    const bool ok = target_frames > 0
+                        ? static_cast<int>(st.displayed_frames) >= target_frames
+                        : st.displayed_frames > 0;
     app.exit(ok ? 0 : 1);
   });
 

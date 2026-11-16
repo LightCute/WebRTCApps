@@ -143,10 +143,10 @@ def setup_call(offerer, answerer):
     if not offerer.wait("video_device",
                         lambda e: e.get("result") == "success", 5):
         fail("set_video_device synthetic 失败")
-    offerer.send("start_video")
+    offerer.send("video_on")
     if not offerer.wait("video.state",
                         lambda e: e.get("enabled") is True, 5):
-        fail("start_video 失败")
+        fail("video_on 失败")
 
     aid = None
     for _ in range(10):
@@ -168,9 +168,10 @@ def setup_call(offerer, answerer):
                       lambda e: e.get("state") == "connected", 20):
             fail(f"{d.role}: 未 connected")
     ev = answerer.wait("video_render",
-                       lambda e: e.get("ready") is True, timeout=20)
+                       lambda e: e.get("channel") == "remote"
+                       and e.get("ready") is True, timeout=20)
     if ev is None:
-        fail("answerer 未收到 video_render(ready)")
+        fail("answerer 未收到 remote video_render(ready)")
     return ev["name"]
 
 

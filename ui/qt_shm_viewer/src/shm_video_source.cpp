@@ -18,7 +18,9 @@ int64_t NowMs() {
 
 }  // namespace
 
-ShmVideoSource::ShmVideoSource(QObject* parent) : QThread(parent) {}
+ShmVideoSource::ShmVideoSource(QObject* parent) : QThread(parent) {
+  last_source_activity_ms_ = NowMs();
+}
 
 ShmVideoSource::~ShmVideoSource() { Stop(); }
 
@@ -35,7 +37,10 @@ void ShmVideoSource::Stop() {
     return;
   }
   cv_.notify_all();
-  wait(3000);
+  // 超时说明 reader 线程仍在使用 reader_；此时不能再 Close（UAF）。
+  if (!wait(3000)) {
+    return;
+  }
   reader_.Close();
 }
 
@@ -70,11 +75,6 @@ void ShmVideoSource::SnapshotStats(Stats* stats) const {
   *stats = BuildStatsLocked(now);
 }
 
-int ShmVideoSource::frame_count() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return static_cast<int>(displayed_frames_);
-}
-
 void ShmVideoSource::SampleSourceProgressLocked(int64_t now_ms,
                                                 uint64_t writes) {
   if (writes > last_write_frames_) {
@@ -87,11 +87,12 @@ void ShmVideoSource::SampleSourceProgressLocked(int64_t now_ms,
 ShmVideoSource::Stats ShmVideoSource::BuildStatsLocked(int64_t now_ms) const {
   Stats s = stats_;
   s.displayed_frames = displayed_frames_;
+  s.pending = has_new_ ? 1 : 0;
   s.display_fps = display_meter_.Rate(now_ms);
   s.source_fps = source_meter_.Rate(now_ms);
   const int64_t age =
       std::max<int64_t>(0, now_ms - last_source_activity_ms_);
-  s.stale_ms = static_cast<int>(age);
+  s.stale_ms = static_cast<int>(std::min<int64_t>(age, 2000000000LL));
   s.stale = stale_ms_ > 0 && age > stale_ms_;
   return s;
 }
@@ -101,6 +102,7 @@ void ShmVideoSource::run() {
     std::lock_guard<std::mutex> lock(mutex_);
     stats_ = Stats{};
     displayed_frames_ = 0;
+    total_skipped_ = 0;
     last_write_frames_ = 0;
     last_source_activity_ms_ = NowMs();
     display_meter_.Reset();
@@ -119,6 +121,7 @@ void ShmVideoSource::run() {
         continue;
       }
       timeouts = 0;
+      const int64_t now = NowMs();
       const uint64_t writes = reader_.write_frames();
       {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -126,6 +129,7 @@ void ShmVideoSource::run() {
         // 读者会每 1s 关闭/重开段；重置活动时间会让 stale 永远到不了阈值。
         last_write_frames_ = writes;
         source_meter_.Reset();
+        source_meter_.Add(now, writes);  // 重开后的基线，避免恢复瞬间的假尖峰
       }
     }
 
@@ -156,6 +160,7 @@ void ShmVideoSource::run() {
       }
       // 1s 无帧：可能是 daemon 重启换了 inode，关闭后重新 open。
       if (++timeouts >= 10) {
+        total_skipped_ += reader_.skipped_frames();
         reader_.Close();
         timeouts = 0;
       }
@@ -198,7 +203,7 @@ void ShmVideoSource::run() {
       has_new_ = true;
       stats_.width = latest_.width();
       stats_.height = latest_.height();
-      stats_.skipped = reader_.skipped_frames();
+      stats_.skipped = total_skipped_ + reader_.skipped_frames();
       stats_.writer_drops = reader_.dropped_frames();
       last_source_activity_ms_ = now;
     }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""视频传输冒烟测试：合成测试图（VP8）+ start_video/stop_video。
+"""视频传输冒烟测试：合成测试图（VP8）+ video_on/video_off。
 
 两个本地 daemon + 云端信令 120.79.210.6:8888。
-验证：start_video/stop_video 命令、call 后双方收到远端视频轨（remote_video.started）、
-远端帧计数 sink 有帧流入（日志 "Remote video frame"）。
+验证：空闲 video_on/video_off（采集+预览/停止）、call 后双方收到远端视频轨
+（remote_video.started）、远端帧计数 sink 有帧流入（日志 "Remote video frame"）。
 """
 
 import json
@@ -110,13 +110,13 @@ def main():
         answerer.send("set_video_device synthetic")
         answerer.wait("video_device", timeout=5)
 
-        # T1: start_video 事件
-        offerer.send("start_video")
+        # T1: 空闲 video_on（采集+本地预览，设定下次 call 带视频）
+        offerer.send("video_on")
         ev = offerer.wait("video.state")
-        print("T1 offerer start_video:", ev.get("enabled") if ev else None)
-        answerer.send("start_video")
+        print("T1 offerer video_on:", ev.get("enabled") if ev else None)
+        answerer.send("video_on")
         ev = answerer.wait("video.state")
-        print("T1 answerer start_video:", ev.get("enabled") if ev else None)
+        print("T1 answerer video_on:", ev.get("enabled") if ev else None)
 
         # T2: call 后双方收到远端视频轨（OnAddTrack 在 SetRemoteDescription 时触发，早于 connected）
         offerer.send("get_roster")
@@ -144,13 +144,13 @@ def main():
             fail("日志未见远端视频帧计数")
         print("T3 远端视频帧计数日志 OK")
 
-        # T4: stop_video 事件
+        # T4: 空闲 video_off（停止采集+预览）
         offerer.send("leave")
         offerer.wait("signal_client.call_ended", timeout=10)
         answerer.wait("signal_client.call_ended", timeout=10)
-        offerer.send("stop_video")
+        offerer.send("video_off")
         ev = offerer.wait("video.state")
-        print("T4 offerer stop_video:", ev.get("enabled") if ev else None)
+        print("T4 offerer video_off:", ev.get("enabled") if ev else None)
 
         print("video test ok")
     finally:

@@ -253,7 +253,7 @@ python3 test/video_test.py          # 两个本地 daemon（合成设备）+ 云
 
 | 覆盖内容 | 结果 |
 |---|---|
-| `start_video`/`stop_video` → `video.state` | 通过 |
+| 空闲 `video_on`/`video_off` → `video.state`（开/关采集 + local 预览） | 通过 |
 | `call` 后双方 `remote_video.started` + `connected` | 通过 |
 | 远端帧计数日志（`Remote video frame #N WxH`）持续增长 | 通过 |
 
@@ -659,12 +659,35 @@ viewer 以 `QT_QPA_PLATFORM=offscreen` 运行，`--stats-json` 每 200ms 写快�
 
 | 覆盖内容 | 结果 |
 |---|---|
-| T1 `--render-fps 5`（源 30fps）→ `display_fps≈5`、`source_fps≈30`、`skipped>0`、不 stale | 通过 |
-| T2 `set_framerate 10` → 1.5s 内 `source_fps≈10`；恢复 30 → `≈30` | 通过 |
+| T0 `RateMeter` 纯逻辑单测：1s 窗口、长间隔恢复、稀疏 5fps、停流归零 | 通过 |
+| T1 `--render-fps 5`（源 30fps）→ `display_fps≈5`、`source_fps≈30`、`skipped>0`、`pending≤1`、不 stale | 通过 |
+| T2 `set_framerate 10` → 1s 窗口内 `source_fps≈10`；恢复 30 → `≈30` | 通过 |
 | T3 切 `synthetic_hd` → stats 1280x720；切回 `synthetic` → 640x480 | 通过 |
-| T4 `video_off` → 1.5s 内 `stale=true`；`video_on` → `stale=false` 且显示帧继续增长 | 通过 |
+| T4 `video_off` → stale 门限 1s（测试留 3s 余量），`source_fps`/`display_fps` 归零；`video_on` → `stale=false`、帧继续增长、`source_fps` 恢复 ≥20 | 通过 |
 
 输出：`shm viewer adapt test ok`。
+
+## 38. 本地视频渲染 `shm_local_render_test.py`
+
+```bash
+python3 test/shm_local_render_test.py
+```
+
+两个本地 daemon + 云端信令。只保留 `video_on`/`video_off`：空闲=开/关采集+local 预览并
+设定下次通话开关；通话中=采集/预览 + AddTrack/RemoveTrack + 重协商。local 段名默认
+`/wc_video_local_<socket FNV1a>`（`--shm_name_local`/`WEBRTC_SHM_LOCAL_NAME` 可覆盖）。
+
+| 覆盖内容 | 结果 |
+|---|---|
+| T1 空闲 `video_on` → `video.state` + `video_render{local}`；probe 640x480；`get_video_render local` | 通过 |
+| T2 空闲 `video_off` → `video.state` + `video_render_stopped{local}`；无帧；日志 `Video source released` | 通过 |
+| T3 预览 + call → local 继续、remote 开始；两段同时 probe | 通过 |
+| T4 通话中 `video_off`/`video_on` → local+remote 停/恢复；local 同名段复用 | 通过 |
+| T5 挂断 → local 停止；空闲 `video_on` 复用同名段恢复 | 通过 |
+| T6 预览中切 `synthetic_hd` → local 帧头 1280x720 | 通过 |
+| T7 viewer 读 local 段 30 帧、PPM 640x480 非黑 | 通过 |
+
+输出：`shm local render test ok`。
 
 ## 说明
 

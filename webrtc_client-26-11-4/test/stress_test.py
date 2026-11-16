@@ -400,9 +400,8 @@ def interface_coverage(offerer, answerer, spare=None):
     c.expect_error(offerer, "set_audio_device nonsense", "device_not_found")
 
     # ---- 视频类命令在空闲/未通话时的错误 ----
+    # 注意：video_on/video_off 空闲是合法的（开/关采集+本地预览）。
     print("-- 视频命令 not_in_call --", flush=True)
-    c.expect_error(offerer, "video_on", "not_in_call")
-    c.expect_error(offerer, "video_off", "not_in_call")
     c.expect_error(offerer, "request_keyframe", "not_in_call")
     c.expect_error(offerer, "set_bitrate 500", "not_in_call")
     c.expect_error(offerer, "set_framerate 15", "not_in_call")
@@ -536,12 +535,12 @@ def interface_coverage(offerer, answerer, spare=None):
             ev is not None and ev.get("device_id") == "synthetic" and
             ev.get("capture_width") == 640 and ev.get("enabled") is False,
             str(ev)[:160])
-    offerer.send("start_video")
+    offerer.send("video_on")
     ev = offerer.wait_event("video.state", timeout=5)
-    c.check("start_video", ev is not None and ev.get("enabled") is True)
-    offerer.send("stop_video")
+    c.check("video_on (idle)", ev is not None and ev.get("enabled") is True)
+    offerer.send("video_off")
     ev = offerer.wait_event("video.state", timeout=5)
-    c.check("stop_video", ev is not None and ev.get("enabled") is False)
+    c.check("video_off (idle)", ev is not None and ev.get("enabled") is False)
 
     # ---- 呼叫错误（已登录、空闲态） ----
     print("-- 呼叫错误 --", flush=True)
@@ -655,9 +654,6 @@ def interface_coverage(offerer, answerer, spare=None):
             sw is not None and sw.get("result") == "success", str(sw))
     c.check("answerer remote_video.started",
             answerer.wait_event("remote_video.started", timeout=20) is not None)
-    # 通话中 start/stop_video 应被拒
-    c.expect_error(offerer, "start_video", "already_in_call")
-    c.expect_error(offerer, "stop_video", "already_in_call")
 
     # ---- 视频统计 ----
     print("-- 视频统计 happy --", flush=True)

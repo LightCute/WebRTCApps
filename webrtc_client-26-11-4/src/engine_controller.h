@@ -84,7 +84,7 @@ class EngineController : public UnixSocketObserver, public EngineObserver {
   void OnRemoteAudioStarted() override;
   void OnRemoteAudioStopped() override;
   void OnVideoRender(const VideoRenderInfo& info) override;
-  void OnVideoRenderStopped() override;
+  void OnVideoRenderStopped(const std::string& channel) override;
 
  private:
   void HandleCommand(const std::string& line);  // signaling 线程执行

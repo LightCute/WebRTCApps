@@ -70,7 +70,16 @@ int main(int argc, char* argv[]) {
   std::string log_dir =
       ParseStrFlag(argc, argv, "log_dir", "/tmp/webrtc_engine");
 
-  // SHM 渲染段名：--shm_name / WEBRTC_SHM_NAME；否则由 socket_path 派生。
+  // SHM 渲染段名：
+  //   remote --shm_name / WEBRTC_SHM_NAME
+  //   local  --shm_name_local / WEBRTC_SHM_LOCAL_NAME
+  // 缺省都由 socket_path 的 FNV1a 派生，前缀区分。
+  uint32_t name_hash = 2166136261u;
+  for (const unsigned char c : socket_path) {
+    name_hash ^= c;
+    name_hash *= 16777619u;
+  }
+
   std::string shm_name = ParseStrFlag(argc, argv, "shm_name", "");
   if (shm_name.empty()) {
     auto it = env.find("WEBRTC_SHM_NAME");
@@ -79,15 +88,25 @@ int main(int argc, char* argv[]) {
     }
   }
   if (shm_name.empty()) {
-    uint32_t hash = 2166136261u;
-    for (const unsigned char c : socket_path) {
-      hash ^= c;
-      hash *= 16777619u;
-    }
-    shm_name = "/wc_video_remote_" + std::to_string(hash);
+    shm_name = "/wc_video_remote_" + std::to_string(name_hash);
   }
   if (shm_name[0] != '/') {
     shm_name = "/" + shm_name;
+  }
+
+  std::string shm_name_local =
+      ParseStrFlag(argc, argv, "shm_name_local", "");
+  if (shm_name_local.empty()) {
+    auto it = env.find("WEBRTC_SHM_LOCAL_NAME");
+    if (it != env.end()) {
+      shm_name_local = it->second;
+    }
+  }
+  if (shm_name_local.empty()) {
+    shm_name_local = "/wc_video_local_" + std::to_string(name_hash);
+  }
+  if (shm_name_local[0] != '/') {
+    shm_name_local = "/" + shm_name_local;
   }
 
   IceConfig ice_cfg;
@@ -114,6 +133,7 @@ int main(int argc, char* argv[]) {
 
   webrtc_engine engine;
   engine.SetShmName(shm_name);
+  engine.SetLocalShmName(shm_name_local);
   if (!engine.Start()) {
     RTC_LOG(LS_ERROR) << "engine Start failed";
     return 1;

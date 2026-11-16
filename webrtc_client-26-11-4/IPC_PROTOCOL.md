@@ -77,13 +77,13 @@
 
 | 事件 | 字段 | 含义 |
 |---|---|---|
-| `video.state` | `enabled`（bool） | 本端视频期望状态（`start_video`/`stop_video`/`video_on`/`video_off` 受理即发） |
-| `video_switched` | `enabled`,`result` | 视频操作完成/失败（`video_on`/`video_off` 重协商完成，或参数设置结果） |
+| `video.state` | `enabled`（bool） | 本端视频状态（`video_on`/`video_off` 空闲受理即发；通话中也会发，随后 `video_switched` 表示重协商结果） |
+| `video_switched` | `enabled`,`result` | 通话中 `video_on`/`video_off` 重协商完成/失败，或参数设置结果 |
 | `video_params` | `enabled`,`in_call`,`device_id`,`device_name`,`device_synthetic`,`capture_width`,`capture_height`,`capture_fps`,`capture_format`,`width`,`height`,`fps`,`bitrate_kbps`,`degradation` | 完整视频状态回显（`get_video_status`，以及设置档位/切设备/参数变化后自动推送）。`device_*` 当前设备；`capture_*` 采集档位 + 实际生效像素格式；`width/height/fps/bitrate_kbps/degradation` 是**编码**参数 |
 | `remote_video.started` | —— | 收到远端视频轨（对端开始发视频） |
 | `remote_video.stopped` | —— | 远端视频轨移除（对端停止发视频） |
-| `video_render` | `channel`,`name`,`format`,`width`,`height`,`slot_size`,`slots`,`ready` | **SHM 渲染通道**（远端首帧写入共享内存后推送；`channel` 目前固定 `remote`，`name` 是 POSIX SHM 名，`format`=`I420`）。`get_video_render` 回显同一事件 |
-| `video_render_stopped` | `channel` | 远端视频轨移除/挂断，SHM 写入停止；**段仍保留**，再次收到远端视频会复用同名段 |
+| `video_render` | `channel`,`name`,`format`,`width`,`height`,`slot_size`,`slots`,`ready` | **SHM 渲染通道**：`channel=remote`（远端解码帧首帧）或 `local`（本端采集预览首帧）；`name` 是 POSIX SHM 名，`format`=`I420`。`get_video_render [remote\|local]` 回显同一事件 |
+| `video_render_stopped` | `channel` | 该通道停止写入（远端轨移除/挂断，或本端 `video_off` 停止采集）；**段仍保留**，再次开启会复用同名段 |
 | `video_devices` | `current`,`devices[]` | 设备列表（`id`/`name`/`synthetic`/`width`/`height`/`fps`）+ 当前设备 |
 | `video_device` | `id`,`name`,`result` | 设备切换结果（`failed` 时保留原设备继续传） |
 | `video_device_capabilities` | `id`,`formats[]` | 设备采集能力：`formats[].pixel_format` + `formats[].sizes[]{width,height,fps[],selectable}`（含 MJPG / YUYV）。`selectable=true` 表示请求该尺寸时实际会用这个格式（WebRTC 规则：>640x480 优先 MJPG，否则 YUYV），前端应只允许 `selectable=true` 的组合 |
@@ -164,11 +164,10 @@
 | `switch_ice <mode>` | `usage` / `not_in_call` | `ice_config` → 重建后 `ice_switched`（success/failed）；对端收 `signal_client.switch_ice` | `ice_switched`=failed |
 | `reconnect` | `not_in_call` | 协商后 `reconnected`（success/failed）；对端收 `signal_client.reconnect` | `reconnected`=failed |
 | `get_ice_config` | 无（纯查询） | `ice_config` | 无（总返回） |
-| `start_video` / `stop_video` | `already_in_call` | `video.state` | 无（只设下次 call 的开关） |
-| `video_on` / `video_off` | `not_in_call` | `video.state` → 重协商后 `video_switched` | `video_switched`=failed |
+| `video_on` / `video_off` | 无（空闲/通话中都允许） | 空闲：`video.state` + local `video_render`/`video_render_stopped`；通话中：重协商后 `video_switched` + local/remote 事件 | `video_switched`=failed |
 | `set_bitrate <kbps>` / `set_framerate <fps>` / `set_degradation <mode>` | `usage` / `not_in_call` | `video_switched` + `video_params` | `video_switched`=failed |
 | `get_video_status` | 无（纯查询） | `video_params` | 无（总返回） |
-| `get_video_render` | `not_in_call`（SHM 段尚未创建） | `video_render` | 无（段已创建即回显） |
+| `get_video_render [remote\|local]` | `usage`（未知 channel）/ `not_in_call`（该段尚未创建） | `video_render`（对应 channel） | 无（段已创建即回显） |
 | `get_video_devices` | 无（纯查询） | `video_devices` | 无（总返回；无摄像头时只有合成设备） |
 | `set_video_device <id>` | `usage` / `device_not_found` | `video_device`（空闲记住 / 通话中立即切换，不重协商） | `video_device`=failed（保留原设备） |
 | `get_video_device_capabilities <id>` | `usage` / `device_not_found` | `video_device_capabilities` | 无（总返回） |
@@ -207,3 +206,9 @@
    - `flags` bit1 (`kShmFlagNtpUnset`)：`ntp_time_ms` 无值（合成源为 -1，已归一化为 0）。
    - 段生命周期 = 引擎生命周期：`video_off`/`switch_ice`/`reconnect`/`leave`/重呼都复用同一段，只停/启写入；引擎退出才 unlink。多个读者可同时 attach（v2 广播环），各自独立取最新帧。
    - 参考读者：`test/shm_probe.cc`（C++）与 `apps/ui/qt_shm_viewer`（Qt）；后端侧一个远端视频轨对应一个 `video_render` 通道。
+7. **本地视频渲染（local 通道）**：
+   - 挂载点：`video_source_`（`MediaVideoSource` 的 broadcaster）。`video_on` 在空闲/通话中都会创建采集源 + local 段；不依赖 PeerConnection。
+   - 段名：`--shm_name_local` / `WEBRTC_SHM_LOCAL_NAME`；默认 `/wc_video_local_<socket_path FNV1a>`。
+   - 语义：空闲 `video_on` = 开采集 + local 预览 + 设定下次 call 带视频；空闲 `video_off` = 关采集/预览 + 清开关。通话中 `video_on/off` 额外 AddTrack/RemoveTrack + 重协商。
+   - `video_off` 会释放 `video_source_`（capturer 停止/销毁，满足“停止采集”），local 段保留；再次 `video_on` 复用同名段。
+   - 挂断（`leave`/断连）停止 local 预览并释放 source；需要预览时再发 `video_on`。

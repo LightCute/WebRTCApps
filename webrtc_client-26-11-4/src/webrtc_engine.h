@@ -81,10 +81,10 @@ class webrtc_engine : public SignalingClientObserver,
   void SwitchIce(const std::string& mode);
   // 通话中手动触发 ICE 重启（复用旧候选，不重建 PC、不改 mode）。
   void Reconnect();
-  // 视频开关（第一阶段：合成测试图源，空闲时用，通话中暂不支持）。
-  void StartVideo();
-  void StopVideo();
-  // 通话中开/关本端视频轨（AddTrack/RemoveTrack + 重新 offer/answer）。
+  // 开/关本地视频（唯一入口）：
+  // - 空闲：开/关摄像头采集 + local 预览，并设定下次通话是否带视频；
+  // - 通话中：开/关采集/预览 + AddTrack/RemoveTrack + 重新 offer/answer。
+  // video_off 一定释放 video_source_（停止采集）。
   void VideoOn();
   void VideoOff();
   // 视频参数控制（通话中，SetParameters 动态改，不重协商）。
@@ -122,9 +122,11 @@ class webrtc_engine : public SignalingClientObserver,
   // 强制请求一个关键帧（I 帧）；false = 当前没有视频发送者。
   bool RequestKeyFrame();
   // SHM 视频渲染：段名由 main 传入；为空时引擎用随机名。
-  void SetShmName(const std::string& name);
-  // 查询远端 SHM 渲染信息；段尚未创建返回 false。
-  bool GetVideoRender();
+  void SetShmName(const std::string& name);       // remote 通道
+  void SetLocalShmName(const std::string& name);  // local 通道
+  // 查询 SHM 渲染信息（channel = "remote"（默认）或 "local"）；
+  // 段尚未创建返回 false。
+  bool GetVideoRender(const std::string& channel = "remote");
   bool video_enabled() const { return video_enabled_; }
   // 当前 ICE 配置（供前端回显）。
   const IceConfig& ice_config() const { return ice_config_; }
@@ -296,9 +298,12 @@ class webrtc_engine : public SignalingClientObserver,
   void ClosePeerConnection();
   void RequestStatsImpl();
   void CollectDataChannelStatsImpl(EngineStats::DataChannelInfo* out);
-  // 视频（第一阶段：合成测试图源）
-  void StartVideoImpl();
-  void StopVideoImpl();
+  // 视频：摄像头生命周期 + SHM 预览。
+  bool EnsureEnvironment();   // 只创建 Environment（不需要 PC factory）
+  bool EnsureVideoSource();   // 按 pending 设备/档位创建 video_source_
+  bool StartCamera();         // EnsureEnvironment + EnsureVideoSource + local 预览
+  void StopCamera();          // 停 local 预览 + 释放 video_source_（停止采集）
+  void EnsureLocalPreview();  // 创建 local channel/sink 并挂到 video_source_
   void VideoOnImpl();
   void VideoOffImpl();
   void SetBitrateImpl(int max_kbps);
@@ -341,15 +346,31 @@ class webrtc_engine : public SignalingClientObserver,
   void CollectAudioStats();
   void ScheduleAudioStats();
   void MaybeRunPendingSwitch();  // 当前重协商结束后执行延迟的 switch_ice
-  // SHM 视频渲染（remote 通道）
-  void EnsureShmChannel();
-  void StartShmSink(webrtc::VideoTrackInterface* track);
-  // detach=false 用于 track/PC 正在销毁的路径（不再调 RemoveSink，避免
-  // 对已分离的 video source 操作导致崩溃）。
-  void StopShmRendering(bool detach, bool emit_event);
-  void OnShmFirstFrame(uint32_t width, uint32_t height);
-  bool GetVideoRenderImpl();
-  VideoRenderInfo BuildVideoRenderInfo() const;
+  // SHM 视频渲染（remote + local 两个通道）
+  struct ShmRenderState {
+    std::string name_hint;
+    std::string name;
+    std::unique_ptr<webrtc_media::ShmVideoChannel> channel;
+    std::unique_ptr<webrtc_media::ShmVideoSink> sink;
+    std::vector<std::unique_ptr<webrtc_media::ShmVideoSink>> retired_sinks;
+    bool sink_active = false;
+    bool ready = false;
+    uint32_t width = 0;
+    uint32_t height = 0;
+  };
+  ShmRenderState remote_shm_;
+  ShmRenderState local_shm_;
+  void EnsureShmChannel(ShmRenderState* state, const std::string& channel);
+  void StartRemoteShmSink(webrtc::VideoTrackInterface* track);
+  void StartLocalShmSink();
+  // detach=false 用于 track/PC 正在销毁的路径（不 RemoveSink，退休 sink）。
+  void StopRemoteShmRendering(bool detach, bool emit_event);
+  void StopLocalShmRendering(bool emit_event);
+  void OnShmFirstFrame(const std::string& channel, uint32_t width,
+                       uint32_t height);
+  bool GetVideoRenderImpl(const std::string& channel);
+  VideoRenderInfo BuildVideoRenderInfo(const ShmRenderState& state,
+                                       const std::string& channel) const;
   void CreateAudioTrack();          // 用当前 AudioOptions 建 source + track
   bool AddAudioTrackToPc();         // 应用录音设备 + AddTrack
   bool RemoveAudioTrackFromPc();
@@ -384,19 +405,9 @@ class webrtc_engine : public SignalingClientObserver,
   webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track_;
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> video_sender_;
   std::unique_ptr<webrtc::VideoSinkInterface<webrtc::VideoFrame>> remote_video_sink_;
-  // SHM 视频渲染（第一版 remote）：段生命周期 = 引擎生命周期。
-  std::string shm_name_hint_;
-  std::string shm_name_;
-  std::unique_ptr<webrtc_media::ShmVideoChannel> shm_channel_;
-  std::unique_ptr<webrtc_media::ShmVideoSink> shm_sink_;
-  // 停用后但 track 可能还在的 sink：等 PC/factory 销毁后再清，避免
-  // 与视频线程 OnFrame 的 use-after-free。
-  std::vector<std::unique_ptr<webrtc_media::ShmVideoSink>> retired_shm_sinks_;
+  // SHM 视频渲染（remote + local）：段生命周期 = 引擎生命周期。
+  // remote_shm_ / local_shm_ 见上方定义。
   webrtc::scoped_refptr<webrtc::VideoTrackInterface> remote_video_track_;
-  bool shm_sink_active_ = false;
-  bool shm_ready_ = false;
-  uint32_t shm_width_ = 0;
-  uint32_t shm_height_ = 0;
   // 当前视频参数（供 get_video_status 回显 + SetParameters 应用）
   int video_width_ = 640;
   int video_height_ = 480;

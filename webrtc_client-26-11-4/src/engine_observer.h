@@ -348,8 +348,8 @@ struct EngineObserver {
   // SHM 视频渲染（第一版 remote 通道）
   // 远端视频渲染信息（首帧后 / get_video_render）。
   virtual void OnVideoRender(const VideoRenderInfo& info) {}
-  // 远端视频轨移除，SHM 写入停止（段保留）。
-  virtual void OnVideoRenderStopped() {}
+  // 视频轨移除/停止采集，SHM 写入停止（段保留）。channel = remote/local。
+  virtual void OnVideoRenderStopped(const std::string& channel) {}
 };
 
 #endif  // APPS_PEERCONNECTION_WEBRTC_CLIENT_ENGINE_OBSERVER_H_

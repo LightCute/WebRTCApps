@@ -177,6 +177,7 @@ python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事
 python3 test/shm_render_test.py        # T1-T12：ABI v2/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke/双读者
 python3 test/shm_multi_reader_test.py  # 多读者广播环：默认 4 读者（SHM_TEST_READERS 可调）+ 4/8 读者压测
 python3 test/shm_viewer_adapt_test.py  # viewer 自适应：显示节拍/帧率变化/分辨率变化/NO SIGNAL
+python3 test/shm_local_render_test.py  # 本端采集 local 通道 + video_on/off 空闲/通话中语义
 ```
 
 全部通过即可确认编译产物可用。测试明细见 [webrtc_client-26-11-4/TEST.md](webrtc_client-26-11-4/TEST.md)。
@@ -202,8 +203,9 @@ qmake ../qt_shm_viewer.pro && make -j
 # 后端（接收端）启动时指定段名，或由 --socket_path 的 FNV1a 自动派生
 out/webrtc_client_x64/webrtc_engine_main --socket_path=/tmp/wc.sock --shm_name=/wc_video_remote_demo
 
-# 前端
+# 前端（remote 远端画面；local 预览用 /wc_video_local_*，video_on 空闲时创建）
 ./build/qt_shm_viewer --shm-name /wc_video_remote_demo
+./build/qt_shm_viewer --shm-name /wc_video_local_demo
 # 无头自检（显示 30 帧、dump 首帧 PPM、退出码 0）
 QT_QPA_PLATFORM=offscreen ./build/qt_shm_viewer --shm-name /wc_video_remote_demo \
     --frames 30 --timeout 12 --dump-ppm /tmp/frame.ppm

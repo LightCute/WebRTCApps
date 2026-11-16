@@ -121,7 +121,8 @@ def check_alive(*ds):
 
 def wait_video_render(d, timeout=20):
     ev = d.wait("video_render",
-                lambda e: e.get("ready") is True, timeout=timeout)
+                lambda e: e.get("channel") == "remote"
+                and e.get("ready") is True, timeout=timeout)
     if ev is None:
         fail(f"{d.role}: 未收到 video_render(ready)")
     return ev
@@ -147,10 +148,10 @@ def main():
         if not offerer.wait("video_device",
                             lambda e: e.get("result") == "success", 5):
             fail("set_video_device synthetic 失败")
-        offerer.send("start_video")
+        offerer.send("video_on")
         if not offerer.wait("video.state",
                             lambda e: e.get("enabled") is True, 5):
-            fail("start_video 失败")
+            fail("video_on 失败")
 
         aid = None
         for _ in range(10):
@@ -214,8 +215,10 @@ def main():
                             and e.get("enabled") is False, 20):
             fail("video_off 失败")
         check_alive(offerer, answerer)
-        if not answerer.wait("video_render_stopped", timeout=15):
-            fail("未收到 video_render_stopped")
+        if not answerer.wait("video_render_stopped",
+                             lambda e: e.get("channel") == "remote",
+                             timeout=15):
+            fail("未收到 remote video_render_stopped")
         # v2 在 video_off 时把 latest_seq 清零，新读者直接读不到帧。
         res_off, rc_off = run_probe(name, frames=1, timeout=2)
         if rc_off == 0:
@@ -248,8 +251,10 @@ def main():
         offerer.send("leave")
         offerer.wait("signal_client.call_ended", timeout=10)
         answerer.wait("signal_client.call_ended", timeout=10)
-        if not answerer.wait("video_render_stopped", timeout=10):
-            fail("leave 后未收到 video_render_stopped")
+        if not answerer.wait("video_render_stopped",
+                             lambda e: e.get("channel") == "remote",
+                             timeout=10):
+            fail("leave 后未收到 remote video_render_stopped")
         time.sleep(1)
         # 丢弃上一轮遗留的 peer_connection.state / video_render，否则重呼的
         # wait 会命中陈旧事件，在新 PC 连通前就去跑 probe。
@@ -270,7 +275,8 @@ def main():
 
         # 7) get_video_render 查询
         answerer.send("get_video_render")
-        ev4 = answerer.wait("video_render", timeout=5)
+        ev4 = answerer.wait("video_render",
+                            lambda e: e.get("channel") == "remote", timeout=5)
         if ev4 is None or ev4.get("name") != name:
             fail(f"get_video_render 回显错误: {ev4}")
         print("T7 get_video_render 回显 OK")
@@ -335,7 +341,8 @@ def main():
         while answerer.wait("video_render", timeout=0.05) is not None:
             pass
         answerer.send("get_video_render")
-        ev = answerer.wait("video_render", timeout=5)
+        ev = answerer.wait("video_render",
+                           lambda e: e.get("channel") == "remote", timeout=5)
         if ev is None or ev.get("width") != 1280 or ev.get("height") != 720:
             fail(f"get_video_render 尺寸未更新: {ev}")
         offerer.send("set_video_device synthetic")
@@ -355,16 +362,19 @@ def main():
                                     lambda e: e.get("result") == "success"
                                     and e.get("enabled") is False, 20):
                     fail(f"T11 第 {i+1} 轮 video_off 失败")
-                if not answerer.wait("video_render_stopped", timeout=15):
-                    fail(f"T11 第 {i+1} 轮未收到 video_render_stopped")
+                if not answerer.wait("video_render_stopped",
+                                     lambda e: e.get("channel") == "remote",
+                                     timeout=15):
+                    fail(f"T11 第 {i+1} 轮未收到 remote video_render_stopped")
                 offerer.send("video_on")
                 if not offerer.wait("video_switched",
                                     lambda e: e.get("result") == "success"
                                     and e.get("enabled") is True, 20):
                     fail(f"T11 第 {i+1} 轮 video_on 失败")
                 if not answerer.wait("video_render",
-                                     lambda e: e.get("ready") is True, 20):
-                    fail(f"T11 第 {i+1} 轮未收到 video_render")
+                                     lambda e: e.get("channel") == "remote"
+                                     and e.get("ready") is True, 20):
+                    fail(f"T11 第 {i+1} 轮未收到 remote video_render")
                 check_alive(offerer, answerer)
         finally:
             try:

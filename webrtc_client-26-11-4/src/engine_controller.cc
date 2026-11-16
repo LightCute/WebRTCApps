@@ -29,7 +29,6 @@ const char* const kCommands[] = {
     "set_ice_transports <mode>",   "switch_ice <mode>",
     "reconnect",
     "get_ice_config",
-    "start_video",                  "stop_video",
     "video_on",                     "video_off",
     "set_bitrate <kbps>",           "set_framerate <fps>",
     "set_degradation <mode>",       "get_video_status",
@@ -42,7 +41,7 @@ const char* const kCommands[] = {
     "get_audio_status",             "set_audio_processing <aec|ns|agc> <on|off>",
     "get_audio_config",             "set_audio_config <key> <value>",
     "set_audio_stats <on|off> [interval_ms]",
-    "get_video_render",
+    "get_video_render [remote|local]",
 };
 
 // 单行紧凑 JSON（indentation 置空），保证不破坏 unix socket 的行分帧。
@@ -657,8 +656,10 @@ void EngineController::OnVideoRender(const VideoRenderInfo& info) {
   Send(SerializeJson(v));
 }
 
-void EngineController::OnVideoRenderStopped() {
-  Send(SerializeJson(Event("video_render_stopped")));
+void EngineController::OnVideoRenderStopped(const std::string& channel) {
+  Json::Value v = Event("video_render_stopped");
+  v["channel"] = channel;
+  Send(SerializeJson(v));
 }
 
 void EngineController::OnAudioDeviceChanged(const std::string& id,
@@ -1024,29 +1025,12 @@ void EngineController::HandleCommand(const std::string& line) {
       return;
     }
     engine_->Reconnect();
-  } else if (cmd == "start_video") {
-    if (engine_->is_connected() || engine_->peer_id() > 0) {
-      SendError("already_in_call", "already in a call");
-      return;
-    }
-    engine_->StartVideo();
-  } else if (cmd == "stop_video") {
-    if (engine_->is_connected() || engine_->peer_id() > 0) {
-      SendError("already_in_call", "already in a call");
-      return;
-    }
-    engine_->StopVideo();
   } else if (cmd == "video_on") {
-    if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
-      return;
-    }
+    // 空闲：开采集 + local 预览并设定下次 call 带视频；
+    // 通话中：开采集/预览 + AddTrack + 重协商。
     engine_->VideoOn();
   } else if (cmd == "video_off") {
-    if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
-      return;
-    }
+    // 空闲：关采集/预览；通话中：RemoveTrack + 关采集/预览 + 重协商。
     engine_->VideoOff();
   } else if (cmd == "set_bitrate") {
     int kbps = 0;
@@ -1183,8 +1167,14 @@ void EngineController::HandleCommand(const std::string& line) {
     ss >> interval_ms;
     engine_->SetAudioStats(mode == "on", interval_ms);
   } else if (cmd == "get_video_render") {
-    if (!engine_->GetVideoRender()) {
-      SendError("not_in_call", "no remote video render");
+    std::string channel = "remote";
+    ss >> channel;
+    if (channel != "remote" && channel != "local") {
+      SendError("usage", "usage: get_video_render [remote|local]");
+      return;
+    }
+    if (!engine_->GetVideoRender(channel)) {
+      SendError("not_in_call", "no " + channel + " video render");
     }
   } else if (cmd == "get_audio_config") {
     engine_->GetAudioConfig();
