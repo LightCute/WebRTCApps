@@ -60,6 +60,8 @@ class WebSocketSignalingClient {
 
   bool is_connected() const;
   int id() const;
+  // 最近一次 Connect() 使用的注册名（未注册时为空）。
+  const std::string& client_name() const { return client_name_; }
 
   bool Call(int peer_id, const std::string& sdp);
   bool Answer(int peer_id, const std::string& sdp);

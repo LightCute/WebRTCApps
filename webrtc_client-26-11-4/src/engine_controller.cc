@@ -7,6 +7,7 @@
 
 #include "api/data_channel_interface.h"
 #include "api/peer_connection_interface.h"
+#include "ipc/command_spec.h"
 #include "rtc_base/thread.h"
 #include "webrtc_engine.h"
 
@@ -219,6 +220,8 @@ void EngineController::OnClientConnected(int client_id) {
     cmds.append(c);
   }
   v["commands"] = cmds;
+  v["json"] = true;
+  v["protocol"] = 2;
   server_->SendToClient(client_id, SerializeJson(v));
 }
 
@@ -227,7 +230,9 @@ void EngineController::OnLineReceived(int client_id, const std::string& line) {
   webrtc::Thread* st = engine_->signaling_thread();
   if (st) {
     // 命令在 io 线程，投递到 signaling 线程执行，避免阻塞 io 线程。
-    std::function<void()> fn = [this, line] { HandleCommand(line); };
+    std::function<void()> fn = [this, line, client_id] {
+      HandleLine(line, client_id);
+    };
     st->PostTask(std::move(fn));
   }
 }
@@ -932,55 +937,257 @@ void EngineController::OnRemoteVideoStopped() {
   Send(SerializeJson(Event("remote_video.stopped")));
 }
 
-// ===== 命令处理（signaling 线程）=====
+// ===== 行解析与命令分发（signaling 线程）=====
 
-void EngineController::HandleCommand(const std::string& line) {
+void EngineController::HandleLine(const std::string& line, int client_id) {
+  RequestContext ctx;
+  ctx.client_id = client_id;
+  std::vector<std::string> args;
+  const size_t first = line.find_first_not_of(" \t\r\n");
+  const bool is_json = (first != std::string::npos && line[first] == '{');
+  if (is_json) {
+    ctx.json = true;
+    if (!ParseJsonRequest(line, &ctx, &args)) {
+      Reply(ctx);
+      return;
+    }
+    ctx.cmd = args.empty() ? std::string() : args[0];
+  } else {
+    ParseTextArgs(line, &args);
+    if (!args.empty()) ctx.cmd = args[0];
+  }
+  Dispatch(args, ctx);
+  Reply(ctx);
+  if (ctx.quit) {
+    // 回执先发，再让 main 停引擎（当前在 signaling 线程，不能直接 Stop）。
+    server_->RequestShutdown();
+  }
+}
+
+bool EngineController::ParseJsonRequest(const std::string& line,
+                                        RequestContext* ctx,
+                                        std::vector<std::string>* args) {
+  Json::CharReaderBuilder builder;
+  std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
+  Json::Value root;
+  std::string errors;
+  if (!reader->parse(line.data(), line.data() + line.size(), &root, &errors)) {
+    ctx->Reject("bad_json", "invalid json");
+    return false;
+  }
+  if (!root.isObject()) {
+    ctx->Reject("bad_request", "request must be a JSON object");
+    return false;
+  }
+  if (root.isMember("id")) ctx->id = root["id"];
+  if (!root["cmd"].isString() || root["cmd"].asString().empty()) {
+    ctx->Reject("bad_request", "cmd must be a non-empty string");
+    return false;
+  }
+  ctx->cmd = root["cmd"].asString();
+
+  const CommandSpec* spec = nullptr;
+  for (const auto& s : CommandTable()) {
+    if (ctx->cmd == s.name) {
+      spec = &s;
+      break;
+    }
+  }
+  if (spec == nullptr) {
+    ctx->Reject("unknown_command", "unknown command: " + ctx->cmd);
+    return false;
+  }
+
+  Json::Value params = root["params"];
+  if (!params.isNull() && !params.isObject()) {
+    ctx->Reject("bad_request", "params must be an object");
+    return false;
+  }
+  if (params.isNull()) params = Json::Value(Json::objectValue);
+
+  args->clear();
+  args->push_back(ctx->cmd);
+  std::string error;
+  if (!BuildArgs(*spec, params, args, &error)) {
+    ctx->Reject("bad_request", error);
+    return false;
+  }
+  return true;
+}
+
+bool EngineController::BuildArgs(const CommandSpec& spec,
+                                 const Json::Value& params,
+                                 std::vector<std::string>* args,
+                                 std::string* error) {
+  for (const auto& p : spec.params) {
+    const std::string key = p.key;
+    if (!params.isMember(key)) {
+      if (p.required) {
+        *error = "missing param: " + key;
+        return false;
+      }
+      continue;
+    }
+    const Json::Value& v = params[key];
+    switch (p.type) {
+      case ParamType::kString:
+        if (!v.isString()) {
+          *error = "param '" + key + "' must be a string";
+          return false;
+        }
+        args->push_back(v.asString());
+        break;
+      case ParamType::kInt:
+        if (!v.isInt()) {
+          *error = "param '" + key + "' must be an integer";
+          return false;
+        }
+        args->push_back(std::to_string(v.asInt()));
+        break;
+      case ParamType::kOnOff:
+        if (v.isBool()) {
+          args->push_back(v.asBool() ? "on" : "off");
+        } else if (v.isString() &&
+                   (v.asString() == "on" || v.asString() == "off")) {
+          args->push_back(v.asString());
+        } else {
+          *error = "param '" + key + "' must be bool or \"on\"/\"off\"";
+          return false;
+        }
+        break;
+      case ParamType::kEnum: {
+        if (!v.isString()) {
+          *error = "param '" + key + "' must be a string";
+          return false;
+        }
+        bool matched = false;
+        for (const char* const* e = p.enum_values; e != nullptr && *e != nullptr;
+             ++e) {
+          if (v.asString() == *e) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          *error = "param '" + key + "' has invalid value";
+          return false;
+        }
+        args->push_back(v.asString());
+        break;
+      }
+    }
+  }
+
+  for (const auto& key : params.getMemberNames()) {
+    bool known = false;
+    for (const auto& p : spec.params) {
+      if (key == p.key) {
+        known = true;
+        break;
+      }
+    }
+    if (!known) {
+      *error = "unknown param: " + key;
+      return false;
+    }
+  }
+
+  // register.port 依赖 register.server，避免可选参数错位。
+  if (std::string(spec.name) == "register" && params.isMember("port") &&
+      !params.isMember("server")) {
+    *error = "param 'port' requires 'server'";
+    return false;
+  }
+  return true;
+}
+
+void EngineController::ParseTextArgs(const std::string& line,
+                                     std::vector<std::string>* args) {
+  args->clear();
   std::istringstream ss(line);
   std::string cmd;
-  ss >> cmd;
+  if (!(ss >> cmd)) return;
+  args->push_back(cmd);
+
+  if (cmd == "data_channel_msg") {
+    std::string text;
+    std::getline(ss, text);
+    if (!text.empty() && text[0] == ' ') text = text.substr(1);
+    args->push_back(text);
+  } else if (cmd == "signal_msg") {
+    std::string peer;
+    ss >> peer;
+    args->push_back(peer);
+    std::string text;
+    std::getline(ss, text);
+    if (!text.empty() && text[0] == ' ') text = text.substr(1);
+    args->push_back(text);
+  } else if (cmd == "set_audio_device" || cmd == "set_audio_output_device") {
+    // PulseAudio 设备名含空格（如 "USB MIC Mono"），取整行并 trim 首尾。
+    std::string id;
+    std::getline(ss, id);
+    const size_t first = id.find_first_not_of(' ');
+    if (first == std::string::npos) {
+      args->push_back("");
+    } else {
+      const size_t last = id.find_last_not_of(' ');
+      args->push_back(id.substr(first, last - first + 1));
+    }
+  } else {
+    std::string token;
+    while (ss >> token) args->push_back(token);
+  }
+}
+
+void EngineController::Dispatch(const std::vector<std::string>& args,
+                                RequestContext& ctx) {
+  const std::string cmd = args.empty() ? std::string() : args[0];
+  auto arg = [&args](size_t i) -> std::string {
+    return i < args.size() ? args[i] : std::string();
+  };
+  auto arg_int = [&arg](size_t i) -> int {
+    int v = 0;
+    std::istringstream(arg(i)) >> v;
+    return v;
+  };
 
   if (cmd == "register") {
-    std::string name;
-    ss >> name;
+    const std::string name = arg(1);
     if (name.empty()) {
-      SendError("usage", "usage: register <name> [ip] [port]");
+      ctx.Reject("usage", "usage: register <name> [ip] [port]");
       return;
     }
     std::string server = signal_server_;
     int port = signal_port_;
-    std::string ip;
-    if (ss >> ip) {
-      server = ip;
+    if (!arg(2).empty()) {
+      server = arg(2);
       int p = 0;
-      if (ss >> p) {
-        port = p;
-      }
+      if (std::istringstream(arg(3)) >> p) port = p;
     }
     engine_->ConnectToServer(server, port, name);
   } else if (cmd == "signal_disconnect") {
     if (!engine_->is_signed_in()) {
-      SendError("not_signed_in", "not signed in");
+      ctx.Reject("not_signed_in", "not signed in");
       return;
     }
     engine_->DisconnectSignal();
   } else if (cmd == "call") {
-    int peer = 0;
-    ss >> peer;
+    const int peer = arg_int(1);
     if (peer <= 0) {
-      SendError("usage", "usage: call <peer_id>");
+      ctx.Reject("usage", "usage: call <peer_id>");
       return;
     }
     if (!engine_->is_signed_in()) {
-      SendError("not_signed_in", "not signed in");
+      ctx.Reject("not_signed_in", "not signed in");
       return;
     }
     if (engine_->is_connected() || engine_->peer_id() > 0) {
-      SendError("already_in_call", "already in a call");
+      ctx.Reject("already_in_call", "already in a call");
       return;
     }
     // Layer 1：自呼校验（呼叫自己的 id，不建 PC/SDP）。
     if (peer == engine_->my_id()) {
-      SendError("self_call", "cannot call yourself");
+      ctx.Reject("self_call", "cannot call yourself");
       return;
     }
     // Layer 1：roster 预校验（peers_ 由服务器每次广播刷新），离线和忙线分开。
@@ -994,51 +1201,42 @@ void EngineController::HandleCommand(const std::string& line) {
       }
     }
     if (!found) {
-      SendError("peer_offline", "peer is offline");
+      ctx.Reject("peer_offline", "peer is offline");
       return;
     }
     if (!idle) {
-      SendError("peer_busy", "peer is busy");
+      ctx.Reject("peer_busy", "peer is busy");
       return;
     }
     engine_->StartCall(peer);
   } else if (cmd == "data_channel_msg") {
-    std::string text;
-    std::getline(ss, text);
-    if (!text.empty() && text[0] == ' ') {
-      text = text.substr(1);
-    }
-    if (!engine_->SendDataChannelMessage(text)) {
-      SendError("data_channel_not_open", "data channel not open");
+    // 事件 data_channel_msg（带 text）是对端消息上报，与命令方向相反。
+    if (!engine_->SendDataChannelMessage(arg(1))) {
+      ctx.Reject("data_channel_not_open", "data channel not open");
     }
   } else if (cmd == "signal_msg") {
-    int peer = 0;
-    ss >> peer;
-    std::string text;
-    std::getline(ss, text);
-    if (!text.empty() && text[0] == ' ') {
-      text = text.substr(1);
-    }
+    const int peer = arg_int(1);
+    const std::string text = arg(2);
     if (peer <= 0) {
-      SendError("usage", "usage: signal_msg <peer_id> <text>");
+      ctx.Reject("usage", "usage: signal_msg <peer_id> <text>");
       return;
     }
     if (!engine_->SendSignalMessage(peer, text)) {
-      SendError("signal_send_failed", "failed to send signal message");
+      ctx.Reject("signal_send_failed", "failed to send signal message");
     }
   } else if (cmd == "leave") {
     if (!engine_->is_signed_in()) {
-      SendError("not_signed_in", "not signed in");
+      ctx.Reject("not_signed_in", "not signed in");
       return;
     }
     if (engine_->peer_id() <= 0 && !engine_->is_connected()) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->Leave();
   } else if (cmd == "get_roster") {
     if (!engine_->is_signed_in()) {
-      SendError("not_signed_in", "not signed in");
+      ctx.Reject("not_signed_in", "not signed in");
       return;
     }
     engine_->GetRoster();
@@ -1048,39 +1246,38 @@ void EngineController::HandleCommand(const std::string& line) {
     Json::Value v = Event("peer_connection_status");
     v["signed_in"] = engine_->is_signed_in();
     v["my_id"] = engine_->my_id();
+    v["name"] = engine_->client_name();
     v["connected"] = engine_->is_connected();
     v["data_channel_open"] = engine_->is_data_channel_open();
     v["peer_id"] = engine_->peer_id();
     Send(SerializeJson(v));
   } else if (cmd == "set_ice_transports") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode.empty()) {
-      SendError("usage", "usage: set_ice_transports <mode>");
+      ctx.Reject("usage", "usage: set_ice_transports <mode>");
       return;
     }
     if (engine_->is_connected() || engine_->peer_id() > 0) {
-      SendError("already_in_call", "already in a call");
+      ctx.Reject("already_in_call", "already in a call");
       return;
     }
     engine_->SetIceTransports(mode);
     SendIceConfig();
   } else if (cmd == "switch_ice") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode.empty()) {
-      SendError("usage", "usage: switch_ice <mode>");
+      ctx.Reject("usage", "usage: switch_ice <mode>");
       return;
     }
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->SwitchIce(mode);
     SendIceConfig();
   } else if (cmd == "reconnect") {
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->Reconnect();
@@ -1092,38 +1289,35 @@ void EngineController::HandleCommand(const std::string& line) {
     // 空闲：关采集/预览；通话中：RemoveTrack + 关采集/预览 + 重协商。
     engine_->VideoOff();
   } else if (cmd == "set_bitrate") {
-    int kbps = 0;
-    ss >> kbps;
+    const int kbps = arg_int(1);
     if (kbps <= 0) {
-      SendError("usage", "usage: set_bitrate <kbps>");
+      ctx.Reject("usage", "usage: set_bitrate <kbps>");
       return;
     }
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->SetBitrate(kbps);
   } else if (cmd == "set_framerate") {
-    int fps = 0;
-    ss >> fps;
+    const int fps = arg_int(1);
     if (fps <= 0) {
-      SendError("usage", "usage: set_framerate <fps>");
+      ctx.Reject("usage", "usage: set_framerate <fps>");
       return;
     }
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->SetFramerate(fps);
   } else if (cmd == "set_degradation") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode.empty()) {
-      SendError("usage", "usage: set_degradation <mode>");
+      ctx.Reject("usage", "usage: set_degradation <mode>");
       return;
     }
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->SetDegradation(mode);
@@ -1132,99 +1326,79 @@ void EngineController::HandleCommand(const std::string& line) {
   } else if (cmd == "get_video_devices") {
     engine_->GetVideoDevices();
   } else if (cmd == "set_video_device") {
-    std::string id;
-    ss >> id;
+    const std::string id = arg(1);
     if (id.empty()) {
-      SendError("usage", "usage: set_video_device <id>");
+      ctx.Reject("usage", "usage: set_video_device <id>");
       return;
     }
     if (!engine_->SetVideoDevice(id)) {
-      SendError("device_not_found", "video device not found: " + id);
+      ctx.Reject("device_not_found", "video device not found: " + id);
     }
   } else if (cmd == "get_video_device_capabilities") {
-    std::string id;
-    ss >> id;
+    const std::string id = arg(1);
     if (id.empty()) {
-      SendError("usage", "usage: get_video_device_capabilities <id>");
+      ctx.Reject("usage", "usage: get_video_device_capabilities <id>");
       return;
     }
     if (!engine_->GetVideoDeviceCapabilities(id)) {
-      SendError("device_not_found", "video device not found: " + id);
+      ctx.Reject("device_not_found", "video device not found: " + id);
     }
   } else if (cmd == "set_video_profile") {
-    int w = 0, h = 0, fps = 0;
-    ss >> w >> h >> fps;
+    const int w = arg_int(1);
+    const int h = arg_int(2);
+    const int fps = arg_int(3);
     if (w <= 0 || h <= 0 || fps <= 0) {
-      SendError("usage", "usage: set_video_profile <w> <h> <fps>");
+      ctx.Reject("usage", "usage: set_video_profile <w> <h> <fps>");
       return;
     }
     if (!engine_->SetVideoProfile(w, h, fps)) {
-      SendError("unsupported_profile",
-                "video device does not support " + std::to_string(w) + "x" +
-                    std::to_string(h) + "@" + std::to_string(fps));
+      ctx.Reject("unsupported_profile",
+                 "video device does not support " + std::to_string(w) + "x" +
+                     std::to_string(h) + "@" + std::to_string(fps));
     }
   } else if (cmd == "set_video_stats") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode != "on" && mode != "off") {
-      SendError("usage", "usage: set_video_stats <on|off> [interval_ms]");
+      ctx.Reject("usage", "usage: set_video_stats <on|off> [interval_ms]");
       return;
     }
-    int interval_ms = 0;
-    ss >> interval_ms;
-    engine_->SetVideoStats(mode == "on", interval_ms);
+    engine_->SetVideoStats(mode == "on", arg_int(2));
   } else if (cmd == "request_keyframe") {
     if (!engine_->is_connected() && engine_->peer_id() <= 0) {
-      SendError("not_in_call", "not in a call");
+      ctx.Reject("not_in_call", "not in a call");
       return;
     }
     engine_->RequestKeyFrame();
   } else if (cmd == "get_audio_devices") {
     engine_->GetAudioDevices();
   } else if (cmd == "set_audio_device") {
-    // PulseAudio 设备名含空格（如 "USB MIC Mono"），取整行剩余部分。
-    std::string id;
-    std::getline(ss, id);
-    const size_t first = id.find_first_not_of(' ');
-    if (first == std::string::npos) {
-      SendError("usage", "usage: set_audio_device <id>");
+    const std::string id = arg(1);
+    if (id.empty()) {
+      ctx.Reject("usage", "usage: set_audio_device <id>");
       return;
     }
-    id = id.substr(first);
-    const size_t last = id.find_last_not_of(' ');
-    if (last != std::string::npos) {
-      id = id.substr(0, last + 1);
-    }
     if (!engine_->SetAudioDevice(id)) {
-      SendError("device_not_found", "audio device not found: " + id);
+      ctx.Reject("device_not_found", "audio device not found: " + id);
     }
   } else if (cmd == "get_audio_output_devices") {
     engine_->GetAudioOutputDevices();
   } else if (cmd == "set_audio_output_device") {
-    std::string id;
-    std::getline(ss, id);
-    const size_t first = id.find_first_not_of(' ');
-    if (first == std::string::npos) {
-      SendError("usage", "usage: set_audio_output_device <id|default>");
+    const std::string id = arg(1);
+    if (id.empty()) {
+      ctx.Reject("usage", "usage: set_audio_output_device <id|default>");
       return;
     }
-    id = id.substr(first);
-    const size_t last = id.find_last_not_of(' ');
-    if (last != std::string::npos) {
-      id = id.substr(0, last + 1);
-    }
     if (!engine_->SetAudioOutputDevice(id)) {
-      SendError("device_not_found", "audio output device not found: " + id);
+      ctx.Reject("device_not_found", "audio output device not found: " + id);
     }
   } else if (cmd == "speaker_on") {
     engine_->SetSpeakerEnabled(true);
   } else if (cmd == "speaker_off") {
     engine_->SetSpeakerEnabled(false);
   } else if (cmd == "speaker_mute") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode != "on" && mode != "off") {
-      SendError("usage", "usage: speaker_mute <on|off>");
+      ctx.Reject("usage", "usage: speaker_mute <on|off>");
       return;
     }
     engine_->SetSpeakerMute(mode == "on");
@@ -1235,58 +1409,71 @@ void EngineController::HandleCommand(const std::string& line) {
   } else if (cmd == "get_audio_status") {
     engine_->GetAudioStatus();
   } else if (cmd == "set_audio_processing") {
-    std::string flag;
-    std::string value;
-    ss >> flag >> value;
+    const std::string flag = arg(1);
+    const std::string value = arg(2);
     if ((flag != "aec" && flag != "ns" && flag != "agc") ||
         (value != "on" && value != "off")) {
-      SendError("usage",
-                "usage: set_audio_processing <aec|ns|agc> <on|off>");
+      ctx.Reject("usage",
+                 "usage: set_audio_processing <aec|ns|agc> <on|off>");
       return;
     }
     engine_->SetAudioProcessing(flag, value == "on");
   } else if (cmd == "set_audio_stats") {
-    std::string mode;
-    ss >> mode;
+    const std::string mode = arg(1);
     if (mode != "on" && mode != "off") {
-      SendError("usage", "usage: set_audio_stats <on|off> [interval_ms]");
+      ctx.Reject("usage", "usage: set_audio_stats <on|off> [interval_ms]");
       return;
     }
-    int interval_ms = 0;
-    ss >> interval_ms;
-    engine_->SetAudioStats(mode == "on", interval_ms);
+    engine_->SetAudioStats(mode == "on", arg_int(2));
   } else if (cmd == "get_video_render") {
-    std::string channel = "remote";
-    ss >> channel;
+    const std::string channel = arg(1).empty() ? "remote" : arg(1);
     if (channel != "remote" && channel != "local") {
-      SendError("usage", "usage: get_video_render [remote|local]");
+      ctx.Reject("usage", "usage: get_video_render [remote|local]");
       return;
     }
     if (!engine_->GetVideoRender(channel)) {
-      SendError("not_in_call", "no " + channel + " video render");
+      ctx.Reject("not_in_call", "no " + channel + " video render");
     }
   } else if (cmd == "get_audio_config") {
     engine_->GetAudioConfig();
   } else if (cmd == "set_audio_config") {
-    std::string key;
-    std::string value;
-    ss >> key >> value;
+    const std::string key = arg(1);
+    const std::string value = arg(2);
     if (key.empty() || value.empty()) {
-      SendError("usage", "usage: set_audio_config <key> <value>");
+      ctx.Reject("usage", "usage: set_audio_config <key> <value>");
       return;
     }
     std::string error;
     if (!engine_->SetAudioConfig(key, value, &error)) {
-      SendError("usage", error);
+      ctx.Reject("usage", error);
     }
   } else if (cmd == "get_ice_config") {
     SendIceConfig();
   } else if (cmd == "quit") {
-    // 只发退出信号让 main 去 Stop（main 的 Wait 返回后负责停引擎）。
-    // 不能在此调 engine_->Stop()：当前在 signaling 线程，Stop 会 BlockingCall 自身 → abort。
-    server_->RequestShutdown();
+    // 回执由 HandleLine 先发出，再 RequestShutdown；不能在此停引擎。
+    ctx.quit = true;
   } else {
-    SendError("usage", "unknown command: " + cmd);
+    ctx.Reject("usage", "unknown command: " + cmd);
+  }
+}
+
+void EngineController::Reply(const RequestContext& ctx) {
+  if (ctx.json) {
+    // JSON 通道：每条命令恰好一条回执，只发给请求方。
+    Json::Value v = Event("command.result");
+    if (!ctx.id.isNull()) v["id"] = ctx.id;
+    if (!ctx.cmd.empty()) v["cmd"] = ctx.cmd;
+    v["ok"] = !ctx.rejected;
+    if (ctx.rejected) {
+      v["code"] = ctx.code;
+      v["msg"] = ctx.msg;
+    }
+    server_->SendToClient(ctx.client_id, SerializeJson(v));
+    return;
+  }
+  // 文本通道：仅在拒绝时回 ipc.error（广播），成功保持静默。
+  if (ctx.rejected) {
+    SendError(ctx.code, ctx.msg);
   }
 }
 

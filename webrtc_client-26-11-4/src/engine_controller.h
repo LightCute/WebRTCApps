@@ -4,10 +4,29 @@
 #include <string>
 #include <vector>
 
+#include <json/json.h>
+
 #include "engine_observer.h"
 #include "ipc/unix_socket_server.h"
 
 class webrtc_engine;
+
+// 一条命令的请求上下文：区分文本/JSON 通道，记录回执所需的信息。
+struct RequestContext {
+  bool json = false;
+  int client_id = -1;
+  Json::Value id;  // 文本通道为 null
+  std::string cmd;
+  bool rejected = false;
+  bool quit = false;
+  std::string code, msg;
+
+  void Reject(const std::string& c, const std::string& m) {
+    rejected = true;
+    code = c;
+    msg = m;
+  }
+};
 
 // 前端与引擎之间的命令/事件分发中枢：把 unix socket 的文本命令转成 webrtc_engine
 // 调用，把引擎事件转成 JSON 推回上层。同时实现 UnixSocketObserver 与 EngineObserver。
@@ -98,7 +117,15 @@ class EngineController : public UnixSocketObserver, public EngineObserver {
   void OnVideoRenderStopped(const std::string& channel) override;
 
  private:
-  void HandleCommand(const std::string& line);  // signaling 线程执行
+  // signaling 线程执行：分流 → 解析成 argv → 统一分发 → 回执。
+  void HandleLine(const std::string& line, int client_id);
+  void ParseTextArgs(const std::string& line, std::vector<std::string>* args);
+  bool ParseJsonRequest(const std::string& line, RequestContext* ctx,
+                        std::vector<std::string>* args);
+  bool BuildArgs(const struct CommandSpec& spec, const Json::Value& params,
+                 std::vector<std::string>* args, std::string* error);
+  void Dispatch(const std::vector<std::string>& args, RequestContext& ctx);
+  void Reply(const RequestContext& ctx);
   void Send(const std::string& msg);
   void SendError(const std::string& code, const std::string& msg);
   void SendIceConfig();  // 回显当前 ICE 配置

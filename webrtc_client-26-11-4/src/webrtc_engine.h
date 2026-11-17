@@ -139,6 +139,9 @@ class webrtc_engine : public SignalingClientObserver,
 
   bool is_signed_in() const { return signed_in_; }
   int my_id() const { return my_id_; }
+  const std::string& client_name() const {
+    return signaling_client_.client_name();
+  }
   bool callback_on_signaling_thread() const {
     return callback_on_signaling_thread_;
   }
