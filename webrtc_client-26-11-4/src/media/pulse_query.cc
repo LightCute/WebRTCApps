@@ -32,6 +32,8 @@ struct PulseApi {
       nullptr;
   decltype(&pa_context_get_source_info_list) context_get_source_info_list =
       nullptr;
+  decltype(&pa_context_get_sink_info_list) context_get_sink_info_list = nullptr;
+  decltype(&pa_context_get_server_info) context_get_server_info = nullptr;
   decltype(&pa_operation_unref) operation_unref = nullptr;
 
   bool Load() {
@@ -64,6 +66,11 @@ struct PulseApi {
     context_get_source_info_list =
         reinterpret_cast<decltype(context_get_source_info_list)>(
             load("pa_context_get_source_info_list"));
+    context_get_sink_info_list =
+        reinterpret_cast<decltype(context_get_sink_info_list)>(
+            load("pa_context_get_sink_info_list"));
+    context_get_server_info = reinterpret_cast<decltype(context_get_server_info)>(
+        load("pa_context_get_server_info"));
     operation_unref = reinterpret_cast<decltype(operation_unref)>(
         load("pa_operation_unref"));
     return mainloop_new != nullptr && mainloop_get_api != nullptr &&
@@ -73,6 +80,8 @@ struct PulseApi {
            context_get_state != nullptr &&
            context_set_state_callback != nullptr &&
            context_get_source_info_list != nullptr &&
+           context_get_sink_info_list != nullptr &&
+           context_get_server_info != nullptr &&
            operation_unref != nullptr;
   }
 };
@@ -87,8 +96,14 @@ PulseApi& GetPulseApi() {
 struct QueryState {
   bool ready = false;
   bool failed = false;
-  bool done = false;
+  bool done = false;  // source list done
   std::vector<PulseSourceInfo> sources;
+
+  // sink query
+  bool sinks_done = false;
+  bool server_done = false;
+  std::string default_sink;
+  std::vector<PulseSinkInfo> sinks;
 };
 
 void ContextStateCallback(pa_context* context, void* userdata) {
@@ -142,6 +157,48 @@ void SourceInfoCallback(pa_context* /*context*/, const pa_source_info* info,
   }
   source.available = any_yes ? "yes" : (any_no ? "no" : "unknown");
   state->sources.push_back(std::move(source));
+}
+
+void SinkInfoCallback(pa_context* /*context*/, const pa_sink_info* info,
+                      int eol, void* userdata) {
+  auto* state = static_cast<QueryState*>(userdata);
+  if (eol > 0) {
+    state->sinks_done = true;
+    return;
+  }
+  if (info == nullptr) {
+    return;
+  }
+  PulseSinkInfo sink;
+  sink.name = info->name != nullptr ? info->name : "";
+  sink.description = info->description != nullptr ? info->description : "";
+  sink.sample_rate = static_cast<int>(info->sample_spec.rate);
+  sink.channels = static_cast<int>(info->sample_spec.channels);
+
+  bool any_yes = false;
+  bool any_no = false;
+  const std::span<pa_sink_port_info* const> ports(info->ports, info->n_ports);
+  for (const pa_sink_port_info* port : ports) {
+    if (port == nullptr) {
+      continue;
+    }
+    if (port->available == PA_PORT_AVAILABLE_YES) {
+      any_yes = true;
+    } else if (port->available == PA_PORT_AVAILABLE_NO) {
+      any_no = true;
+    }
+  }
+  sink.available = any_yes ? "yes" : (any_no ? "no" : "unknown");
+  state->sinks.push_back(std::move(sink));
+}
+
+void ServerInfoCallback(pa_context* /*context*/, const pa_server_info* info,
+                        void* userdata) {
+  auto* state = static_cast<QueryState*>(userdata);
+  if (info != nullptr && info->default_sink_name != nullptr) {
+    state->default_sink = info->default_sink_name;
+  }
+  state->server_done = true;
 }
 
 }  // namespace
@@ -206,6 +263,69 @@ std::vector<PulseSourceInfo> QueryPulseSources() {
   api.context_unref(context);
   api.mainloop_free(mainloop);
   return state.sources;
+}
+
+std::vector<PulseSinkInfo> QueryPulseSinks() {
+  PulseApi& api = GetPulseApi();
+  if (api.mainloop_new == nullptr) {
+    return {};
+  }
+  pa_mainloop* mainloop = api.mainloop_new();
+  if (mainloop == nullptr) {
+    return {};
+  }
+  pa_mainloop_api* mainloop_api = api.mainloop_get_api(mainloop);
+  pa_context* context = api.context_new(mainloop_api, "webrtc-audio-query");
+  if (context == nullptr) {
+    api.mainloop_free(mainloop);
+    return {};
+  }
+  QueryState state;
+  api.context_set_state_callback(context, ContextStateCallback, &state);
+  if (api.context_connect(context, nullptr, PA_CONTEXT_NOAUTOSPAWN,
+                          nullptr) < 0) {
+    api.context_unref(context);
+    api.mainloop_free(mainloop);
+    return {};
+  }
+  const auto deadline = std::chrono::steady_clock::now() + kQueryTimeout;
+  while (!state.ready && !state.failed &&
+         std::chrono::steady_clock::now() < deadline) {
+    if (api.mainloop_iterate(mainloop, 0, nullptr) < 0) {
+      state.failed = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  if (state.ready && !state.failed) {
+    pa_operation* sink_op = api.context_get_sink_info_list(
+        context, SinkInfoCallback, &state);
+    pa_operation* server_op =
+        api.context_get_server_info(context, ServerInfoCallback, &state);
+    while ((!state.sinks_done || !state.server_done) &&
+           std::chrono::steady_clock::now() < deadline) {
+      if (api.mainloop_iterate(mainloop, 0, nullptr) < 0) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (sink_op != nullptr) api.operation_unref(sink_op);
+    if (server_op != nullptr) api.operation_unref(server_op);
+  }
+  if (state.failed) {
+    RTC_LOG(LS_WARNING) << "QueryPulseSinks: PulseAudio context failed";
+  } else if (!state.sinks_done) {
+    RTC_LOG(LS_WARNING) << "QueryPulseSinks: timeout";
+  }
+  api.context_disconnect(context);
+  api.context_unref(context);
+  api.mainloop_free(mainloop);
+
+  for (auto& sink : state.sinks) {
+    sink.is_default = !state.default_sink.empty() &&
+                      sink.name == state.default_sink;
+  }
+  return state.sinks;
 }
 
 }  // namespace webrtc_media

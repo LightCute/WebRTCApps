@@ -103,9 +103,15 @@ class webrtc_engine : public SignalingClientObserver,
   bool SetVideoProfile(int width, int height, int fps);
   // 周期性视频统计上报开关（interval_ms 默认 2000，clamp 到 [500,10000]）。
   void SetVideoStats(bool enabled, int interval_ms);
-  // 音频：设备枚举 / 选择（空闲记住，下次开音频生效）。
+  // 音频：录音设备枚举 / 选择（空闲记住，下次开音频生效）。
   void GetAudioDevices();
   bool SetAudioDevice(const std::string& name);  // false = 设备不存在
+  // 音频：播放设备枚举 / 选择（default = 系统默认；运行中切换失败回滚）。
+  void GetAudioOutputDevices();
+  bool SetAudioOutputDevice(const std::string& id);  // false = 设备不存在/切换失败
+  // 扬声器：软静音（playout 继续） / 硬停 playout（StopPlayout）。
+  bool SetSpeakerMute(bool muted);
+  bool SetSpeakerEnabled(bool enabled);
   // 通话中开/关本端音频轨（AddTrack/RemoveTrack + 重新 offer/answer）。
   void AudioOn();
   void AudioOff();
@@ -334,6 +340,11 @@ class webrtc_engine : public SignalingClientObserver,
   bool EnsureAudioReady();
   void GetAudioDevicesImpl();
   bool SetAudioDeviceImpl(const std::string& name);
+  void GetAudioOutputDevicesImpl();
+  bool SetAudioOutputDeviceImpl(const std::string& id);
+  bool SetSpeakerMuteImpl(bool muted);
+  bool SetSpeakerEnabledImpl(bool enabled);
+  void ApplySpeakerPlayoutState();  // 新通话/远端音频出现后重新应用硬开关
   void AudioOnImpl();
   void AudioOffImpl();
   void GetAudioStatusImpl();
@@ -362,7 +373,6 @@ class webrtc_engine : public SignalingClientObserver,
   ShmRenderState local_shm_;
   void EnsureShmChannel(ShmRenderState* state, const std::string& channel);
   void StartRemoteShmSink(webrtc::VideoTrackInterface* track);
-  void StartLocalShmSink();
   // detach=false 用于 track/PC 正在销毁的路径（不 RemoveSink，退休 sink）。
   void StopRemoteShmRendering(bool detach, bool emit_event);
   void StopLocalShmRendering(bool emit_event);
@@ -398,7 +408,7 @@ class webrtc_engine : public SignalingClientObserver,
   IceConfig ice_config_;  // 当前 ICE 配置（mode 可变，server 固定）
   webrtc::scoped_refptr<CreateSdpObserver> sdp_observer_;
 
-  // 视频（第一阶段）
+  // 视频
   bool video_enabled_ = false;
   bool video_switch_in_progress_ = false;  // video_on/off 重协商进行中
   webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> video_source_;
@@ -441,6 +451,9 @@ class webrtc_engine : public SignalingClientObserver,
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> audio_sender_;
   std::string audio_device_id_;                       // 选中的稳定 id（Pulse source name / "default"）
   std::string audio_device_name_;                     // 选中的录音设备描述（空=系统默认）
+  std::string audio_output_device_id_;                // 播放设备 id（空/"default"=系统默认）
+  std::string audio_output_device_name_;
+  int audio_output_device_index_ = -1;                // ADM 播放设备索引（回滚用）
   // 完整 APM 配置（含 AGC1/AGC2/前置增益/HPF/瞬态，pipeline 除外）。
   webrtc::AudioProcessing::Config audio_processing_config_;
   // 音频源参数（下次建音轨生效）与尚未生效的 key。
@@ -453,6 +466,7 @@ class webrtc_engine : public SignalingClientObserver,
   int speaker_volume_ = 0;
   bool speaker_mute_available_ = false;
   bool speaker_muted_ = false;
+  bool speaker_playout_enabled_ = true;  // 硬开关：false = StopPlayout
   int recording_sample_rate_ = 0;
   int playout_sample_rate_ = 0;
   bool stereo_recording_ = false;

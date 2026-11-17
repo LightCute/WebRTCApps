@@ -99,14 +99,17 @@
 |---|---|---|
 | `audio.state` | `enabled`（bool） | 本端音频期望状态（`audio_on`/`audio_off` 受理即发） |
 | `audio_switched` | `enabled`,`result` | 音频开关完成/失败：空闲时立即 success；通话中为 AddTrack/RemoveTrack 重协商完成 |
-| `audio_status` | `enabled`,`device_id`,`device_name`,`in_call`,`aec`,`ns`,`agc`,`has_device_module` | 完整音频状态回显（`get_audio_status`）。`device_id` 为空 = 系统默认设备；`has_device_module=false` 表示平台 ADM 不可用、已回退 dummy（无真实采集） |
+| `audio_status` | `enabled`,`device_id`,`device_name`,`in_call`,`aec`,`ns`,`agc`,`has_device_module`,`output_device_id`,`output_device_name`,`speaker_enabled`,`speaker_muted` | 完整音频状态回显（`get_audio_status`）。`device_id` 为空 = 系统默认录音设备；`output_device_id` 为空/`default` = 系统默认播放设备；`speaker_enabled`=硬开关（false=StopPlayout），`speaker_muted`=软静音（playout 继续）；`has_device_module=false` 表示平台 ADM 不可用、已回退 dummy（无真实采集） |
 | `audio_devices` | `current`,`devices[]` | 录音设备列表：`devices[].index`/`id`（稳定 Pulse source name，如 `alsa_input.usb-...`；默认别名=`default`）/`name`（描述，可能重名；ADM 已过滤 monitor 伪设备）+ `available`（`yes`/`no`/`unknown`，端口是否真的可用）+ `hardware_sample_rate`/`hardware_channels`（libpulse 查询，0=未知）。`current` 为选中设备的稳定 id，空 = 系统默认 |
 | `audio_device` | `id`,`name`,`result` | 录音设备选择结果（空闲记住；通话中立即切换，失败保留原设备） |
+| `audio_output_devices` | `current`,`devices[]` | 播放设备列表（Pulse sink）：`index`/`id`（稳定 sink name）/`name`/`available`/`hardware_sample_rate`/`hardware_channels`/`is_default`。`current` 为空/`default` = 系统默认 |
+| `audio_output_device` | `id`,`name`,`result` | 播放设备切换结果（`default` = 跟随系统默认；显式 id 只路由 daemon 流，不改系统默认；失败回滚） |
 | `audio_processing` | `aec`,`ns`,`agc` | AEC/降噪/AGC 运行时开关回显（`set_audio_processing`，不重协商；旧接口） |
-| `audio_config` | `processing`（全量 APM 配置树）、`source`（AudioOptions）、`pending_source[]`、`device` | 完整音频配置（`get_audio_config` / `set_audio_config`）。`device` 含 `device_id/device_name/in_call/has_device_module/mic_muted/speaker_volume(_available)/speaker_muted(_available)/recording_sample_rate/playout_sample_rate/stereo_recording/stereo_playout` |
+| `audio_config` | `processing`（全量 APM 配置树）、`source`（AudioOptions）、`pending_source[]`、`device` | 完整音频配置（`get_audio_config` / `set_audio_config`）。`device` 含 `device_id/device_name/in_call/has_device_module/mic_muted/speaker_volume(_available)/speaker_muted(_available)/speaker_enabled/recording_sample_rate/playout_sample_rate/stereo_recording/stereo_playout` |
 | `audio_devices_changed` | `devices[]`,`current`,`reason` | **热插拔**：`reason`=`device_added`/`device_removed`。仅通知，不自动切换 |
 | `audio_device_lost` | `id` | **当前录音设备被拔出**；若通话中音频开启，引擎已自动关闭音频通道（随后 `audio_switched`=`enabled:false`，对端收 `remote_audio.stopped`） |
-| `audio_stats` | `enabled`,`in_call`,`recv`,`send`,`remote`,`apm` | **周期性音频统计**（`set_audio_stats on`）。`recv`：`codec/packets_received/bytes_received/packets_lost/jitter_ms/audio_level`；`send`：`codec/packets_sent/bytes_sent/target_bitrate`；`remote`：`rtt_ms/fraction_lost`；`apm`：`residual_echo_likelihood/echo_return_loss/delay_median_ms` |
+| `audio_stats` | `enabled`,`in_call`,`recv`,`send`,`remote`,`apm`,`playout` | **周期性音频统计**（`set_audio_stats on`）。`recv`：`codec/packets_received/bytes_received/packets_lost/jitter_ms/audio_level`；`send`：`codec/packets_sent/bytes_sent/target_bitrate`；`remote`：`rtt_ms/fraction_lost`；`apm`：`residual_echo_likelihood/echo_return_loss/delay_median_ms`；`playout`：`underruns/delay_ms/playing/output_device`（ADM playout，远端音频播放；`playing=false` 表示硬停） |
+| `speaker_state` | `enabled`,`muted`,`result` | 扬声器状态：`enabled`=硬开关（`speaker_on/off`，false=StopPlayout），`muted`=软静音（`speaker_mute`，playout 继续）；`result`=`success`/`failed` |
 | `remote_audio.started` / `remote_audio.stopped` | —— | 对端开始 / 停止发音频轨 |
 
 ## 3. 错误码词汇表
@@ -176,6 +179,10 @@
 | `request_keyframe` | `not_in_call` | `keyframe_requested`（success/failed） | `keyframe_requested`=failed |
 | `get_audio_devices` | 无（纯查询） | `audio_devices` | 无（总返回；Pulse 不可用时为空列表） |
 | `set_audio_device <id\|name>` | `usage` / `device_not_found` | `audio_device`（空闲记住；通话中立即切换，短暂采集中断、不重协商）。优先按稳定 id 匹配，兼容按描述名匹配 | `audio_device`=failed（保留原设备） |
+| `get_audio_output_devices` | 无（纯查询） | `audio_output_devices` | 无（总返回；Pulse 不可用时为空列表） |
+| `set_audio_output_device <id\|default>` | `usage` / `device_not_found` | `audio_output_device`（`default`=系统默认；显式 id 只路由 daemon 流；运行中短暂 playout 中断，失败回滚） | `audio_output_device`=failed |
+| `speaker_on` / `speaker_off` | 无 | `speaker_state`（硬开关：`StartPlayout` / `StopPlayout`；跨通话保持，新通话自动应用） | `speaker_state`=failed |
+| `speaker_mute <on\|off>` | `usage` | `speaker_state`（软静音：ADM `SetSpeakerMute`，playout 继续、AEC 参考保留） | `speaker_state`=failed |
 | `audio_on` / `audio_off` | 无 | `audio.state` → `audio_switched`（空闲立即 success；通话中重协商后） | `audio_switched`=failed |
 | `get_audio_status` | 无（纯查询） | `audio_status` | 无（总返回） |
 | `set_audio_processing <aec\|ns\|agc> <on\|off>` | `usage` | `audio_processing`（旧接口，等价 `set_audio_config`，立即生效） | 无 |
@@ -192,6 +199,8 @@
 4. **`signal_client.disconnected` 时机**：连接建立后任何时刻都可能出现（服务器崩溃、`signal_disconnect`、网络掉线），与 `register` 无关地作为「已掉线」信号；`register` 阶段连接失败则走 `signal_client.error` code=`connect`。
 5. **音频能力（第二期）**：
    - `audio_on/off`：空闲记住 + 通话中实时切换；`set_audio_device` 空闲记住、通话中立即切换（短暂采集中断，不重协商；失败回滚原设备）。
+   - 远端音频由 ADM（PulseAudio）自动播放；`audio_on/off` 只控制本端麦克风发送。`set_audio_output_device` 控制播放 sink：`default` 用系统默认 sink，显式 id 只路由 daemon 的音频流（不改系统默认）；音量用 `set_audio_config speaker_volume`。
+   - **扬声器两级控制**：`speaker_mute on|off` 是软静音（ADM playout 继续，AEC 保留播放参考）；`speaker_on/off` 是硬停/启 playout（`StopPlayout`/`StartPlayout`，省资源但 AEC 失去参考，重新打开需短暂重新收敛）。硬开关跨通话保持，新通话远端音频出现时会自动应用。A/V 同步本阶段不做。
    - `set_audio_config` 的 key 与 `webrtc::AudioProcessing::Config` 点号路径一致（如 `noise_suppression.level`、`gain_controller1.mode`、`gain_controller2.fixed_digital.gain_db`、`pre_amplifier.fixed_gain_factor`、`high_pass_filter.enabled`、`transient_suppression.enabled`、`capture_level_adjustment.*`）；**pipeline 字段不暴露**。别名：`aec`/`ns`/`ns_level`/`agc`/`agc_mode`/`hpf`/`transient`/`agc2`。冲突自动裁决：开 AGC2 自动关 AGC1；开 `capture_level_adjustment` 自动关 `pre_amplifier`；AEC 强制 HPF。
    - `source.*`（`stereo_swapping`、`jitter_max_packets`、`jitter_fast_accelerate`、`jitter_min_delay_ms`、`init_recording_on_send`）存 pending，下次建音轨（`audio_on` / 下次 call）生效，`pending_source` 回显。
    - `mic_muted` 是**软件静音**（采集帧清零，RTP 继续发静音包，只影响本进程）；`speaker_volume`/`speaker_muted` 走 ADM，是 **Pulse sink 级（系统范围）**，会影响同一 sink 的其他应用。

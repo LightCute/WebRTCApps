@@ -24,6 +24,7 @@ import threading
 import time
 
 BIN = "/home/light/webrtc/checkout/src/out/webrtc_client_x64/webrtc_engine_main"
+PROBE = "/home/light/webrtc/checkout/src/out/webrtc_client_x64/shm_probe"
 ENV = "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/.env"
 SERVER = "120.79.210.6"
 PORT = 8888
@@ -142,6 +143,22 @@ def peer_id_of(d, name, timeout=8.0):
                     return p.get("id", 0)
         time.sleep(0.2)
     return 0
+
+
+def probe(name, frames=10, timeout=5):
+    r = subprocess.run(
+        [PROBE, "--shm-name", name, "--frames", str(frames),
+         "--timeout", str(timeout)],
+        capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    if not lines:
+        fail(f"probe 无输出 rc={r.returncode}: {r.stderr[-300:]}")
+    return json.loads(lines[-1]), r.returncode
+
+
+def drain_event(d, name):
+    while d.wait(name, timeout=0.01) is not None:
+        pass
 
 
 def read_logs(log_dir):
@@ -267,6 +284,59 @@ def main():
         offerer.send("leave")
         offerer.wait("signal_client.call_ended", timeout=10)
         answerer.wait("signal_client.call_ended", timeout=10)
+
+        # T5: 空闲 local 预览时拔插（Critical 回归：sink_active 不能残留）
+        for ev_name in ("video.state", "video_render", "video_render_stopped",
+                        "video_device_lost", "video_devices_changed"):
+            drain_event(offerer, ev_name)
+        offerer.send("video_on")
+        if not offerer.wait("video.state",
+                            lambda e: e.get("enabled") is True, timeout=10):
+            fail("T5 空闲 video_on 失败")
+        ev = offerer.wait("video_render",
+                          lambda e: e.get("channel") == "local"
+                          and e.get("ready") is True, timeout=15)
+        if not ev:
+            fail("T5 未收到 local video_render")
+        local_name = ev["name"]
+        res, rc = probe(local_name, frames=10, timeout=5)
+        if rc != 0 or res["frames"] < 5:
+            fail(f"T5 空闲 local 预览无帧: {res} rc={rc}")
+        if not sysfs_write(f"{UVC_DRIVER}/unbind", iface):
+            fail("T5 无法解绑设备")
+        if not offerer.wait("video_device_lost", timeout=15):
+            fail("T5 未收到 video_device_lost")
+        if not offerer.wait("video.state",
+                            lambda e: e.get("enabled") is False, timeout=10):
+            fail("T5 拔设备后未收到 video.state(false)")
+        if not offerer.wait("video_render_stopped",
+                            lambda e: e.get("channel") == "local", timeout=10):
+            fail("T5 拔设备后未收到 local stopped")
+        res, rc = probe(local_name, frames=1, timeout=2)
+        if rc == 0:
+            fail(f"T5 拔设备后 local 仍读到帧: {res}")
+        if not sysfs_write(f"{UVC_DRIVER}/bind", iface):
+            fail("T5 无法重绑设备")
+        if not offerer.wait("video_devices_changed",
+                            lambda e: e.get("reason") == "device_added",
+                            timeout=20):
+            fail("T5 未收到 device_added")
+        drain_event(offerer, "video.state")
+        drain_event(offerer, "video_render")
+        offerer.send("video_on")
+        if not offerer.wait("video.state",
+                            lambda e: e.get("enabled") is True, timeout=10):
+            fail("T5 重插后 video_on 失败")
+        ev = offerer.wait("video_render",
+                          lambda e: e.get("channel") == "local"
+                          and e.get("ready") is True, timeout=15)
+        if not ev or ev["name"] != local_name:
+            fail(f"T5 重插后 local 段未恢复: {ev} (was {local_name})")
+        res, rc = probe(local_name, frames=10, timeout=5)
+        if rc != 0 or res["frames"] < 5:
+            fail(f"T5 重插后 local 无帧: {res} rc={rc}")
+        print("T5 idle preview hotplug stop/recover OK")
+
         print("hotplug test ok")
     finally:
         # 确保设备恢复绑定

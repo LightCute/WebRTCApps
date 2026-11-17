@@ -171,6 +171,10 @@ struct AudioStateSnapshot {
   bool ns = true;             // 降噪
   bool agc = true;            // 自动增益
   bool has_device_module = false;  // false = 平台 ADM 不可用，已回退 dummy
+  std::string output_device_id;    // 播放设备（空/"default"=系统默认）
+  std::string output_device_name;
+  bool speaker_enabled = true;     // 硬开关：false = StopPlayout
+  bool speaker_muted = false;      // 软静音：playout 继续
 };
 
 // 周期性音频统计（set_audio_stats 开启后上报）。
@@ -196,6 +200,11 @@ struct AudioStats {
   double residual_echo_likelihood = 0.0;
   double echo_return_loss = 0.0;
   double delay_median_ms = 0.0;
+  // 播放（ADM playout）
+  int32_t playout_underruns = 0;
+  int playout_delay_ms = 0;
+  bool playout_playing = false;  // ADM 硬开关状态
+  std::string output_device;     // 空/default = 系统默认
 };
 
 // 远端视频 SHM 渲染信息（video_render 事件）。
@@ -224,6 +233,7 @@ struct AudioConfigSnapshot {
   int speaker_volume = 0;                          // 0..100
   bool speaker_mute_available = false;
   bool speaker_muted = false;
+  bool speaker_enabled = true;                     // 硬开关（false=StopPlayout）
   int recording_sample_rate = 0;                   // ADM 实际录音采样率
   int playout_sample_rate = 0;
   bool stereo_recording = false;
@@ -279,7 +289,7 @@ struct EngineObserver {
   // ICE 重连结果（success=true 表示复用旧候选重新连通）。
   virtual void OnReconnected(bool success) {}
 
-  // 视频（第一阶段）
+  // 视频
   // 本端视频开关状态变化（true=已开，false=已关）。
   virtual void OnVideoStateChanged(bool enabled) {}
   // 视频操作完成/失败（video_on/off 及参数设置的 result：success/failed；enabled=当前视频轨状态）。
@@ -328,6 +338,16 @@ struct EngineObserver {
   // 录音设备切换结果（set_audio_device 触发）。
   virtual void OnAudioDeviceChanged(const std::string& id,
                                     const std::string& name, bool success) {}
+  // 播放设备列表（get_audio_output_devices 触发）。
+  virtual void OnAudioOutputDevices(
+      const std::vector<webrtc_media::AudioDeviceInfo>& devices,
+      const std::string& current) {}
+  // 播放设备切换结果（set_audio_output_device 触发）。
+  virtual void OnAudioOutputDeviceChanged(const std::string& id,
+                                          const std::string& name,
+                                          bool success) {}
+  // 扬声器状态：enabled=硬开关（playout），muted=软静音。
+  virtual void OnSpeakerState(bool enabled, bool muted, bool success) {}
   // 热插拔：设备集合变化（reason: device_added / device_removed）。
   virtual void OnAudioDevicesChanged(
       const std::vector<webrtc_media::AudioDeviceInfo>& devices,
@@ -345,7 +365,7 @@ struct EngineObserver {
   virtual void OnRemoteAudioStarted() {}
   virtual void OnRemoteAudioStopped() {}
 
-  // SHM 视频渲染（第一版 remote 通道）
+  // SHM 视频渲染（remote/local 通道）
   // 远端视频渲染信息（首帧后 / get_video_render）。
   virtual void OnVideoRender(const VideoRenderInfo& info) {}
   // 视频轨移除/停止采集，SHM 写入停止（段保留）。channel = remote/local。

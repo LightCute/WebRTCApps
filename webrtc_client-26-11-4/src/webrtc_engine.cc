@@ -328,7 +328,6 @@ void webrtc_engine::ReconnectImpl() {
   CreateOfferIceRestart();  // 命令方直接 ICE 重启 + offer（对称）
 }
 
-// 视频开关（第一阶段：合成测试图源；空闲时开，通话中暂不支持）。
 // 开/关本地视频（唯一入口）：按是否在通话中分派。
 void webrtc_engine::VideoOn() {
   if (!signaling_thread_) {
@@ -353,11 +352,28 @@ void webrtc_engine::VideoOff() {
 }
 
 void webrtc_engine::VideoOnImpl() {
+  // 幂等：已经开着且状态完整就直接回报，避免重复 AddTrack/StartCamera。
+  if (video_enabled_) {
+    if (peer_connection_ && video_track_) {
+      if (engine_observer_) engine_observer_->OnVideoSwitched(true, true);
+      return;
+    }
+    if (!peer_connection_ && video_source_ && local_shm_.sink_active) {
+      if (engine_observer_) engine_observer_->OnVideoStateChanged(true);
+      return;
+    }
+  }
   video_enabled_ = true;
   if (!StartCamera()) {
     video_enabled_ = false;
     RTC_LOG(LS_ERROR) << "VideoOn: failed to start camera";
-    if (engine_observer_) engine_observer_->OnVideoSwitched(false, false);
+    if (engine_observer_) {
+      if (peer_connection_) {
+        engine_observer_->OnVideoSwitched(false, false);
+      } else {
+        engine_observer_->OnVideoStateChanged(false);
+      }
+    }
     return;
   }
   if (!peer_connection_) {
@@ -369,6 +385,7 @@ void webrtc_engine::VideoOnImpl() {
   video_switch_in_progress_ = true;
   if (!AddVideoTrackToPc()) {
     video_switch_in_progress_ = false;
+    // 采集/预览继续（video_enabled_ 保持 true）；后续 video_on 会重试 AddTrack。
     RTC_LOG(LS_ERROR) << "VideoOn: AddVideoTrack failed";
     if (engine_observer_) engine_observer_->OnVideoSwitched(true, false);
     return;
@@ -381,8 +398,21 @@ void webrtc_engine::VideoOnImpl() {
 }
 
 void webrtc_engine::VideoOffImpl() {
+  const bool in_call = peer_connection_ != nullptr;
+  const bool already_off = !video_enabled_ && !video_source_ &&
+                           !local_shm_.sink_active && !video_sender_;
+  if (already_off) {
+    if (engine_observer_) {
+      if (in_call) {
+        engine_observer_->OnVideoSwitched(false, true);
+      } else {
+        engine_observer_->OnVideoStateChanged(false);
+      }
+    }
+    return;
+  }
   video_enabled_ = false;
-  if (peer_connection_) {
+  if (in_call) {
     video_switch_in_progress_ = true;
     const bool removed = RemoveVideoTrackFromPc();
     // 无论 RemoveTrack 成败，都停止采集/预览（用户语义）。
@@ -477,8 +507,10 @@ void webrtc_engine::StopCamera() {
   // 先放掉 track/sender（若还持有 source），再释放 source。
   video_track_ = nullptr;
   video_sender_ = nullptr;
+  // 已不再采集：清掉 current，避免热插拔把它当成“使用中”触发 device_lost。
+  current_device_id_.clear();
   if (video_source_) {
-    RTC_LOG(LS_INFO) << "Video source released: " << current_device_id_;
+    RTC_LOG(LS_INFO) << "Video source released: " << pending_device_id_;
     video_source_ = nullptr;
   }
 }
@@ -567,6 +599,39 @@ bool webrtc_engine::SetAudioDevice(const std::string& name) {
   if (signaling_thread_->IsCurrent()) return SetAudioDeviceImpl(name);
   bool ok = false;
   signaling_thread_->BlockingCall([&] { ok = SetAudioDeviceImpl(name); });
+  return ok;
+}
+
+void webrtc_engine::GetAudioOutputDevices() {
+  if (!signaling_thread_) return;
+  if (signaling_thread_->IsCurrent()) {
+    GetAudioOutputDevicesImpl();
+    return;
+  }
+  signaling_thread_->BlockingCall([&] { GetAudioOutputDevicesImpl(); });
+}
+
+bool webrtc_engine::SetAudioOutputDevice(const std::string& id) {
+  if (!signaling_thread_) return false;
+  if (signaling_thread_->IsCurrent()) return SetAudioOutputDeviceImpl(id);
+  bool ok = false;
+  signaling_thread_->BlockingCall([&] { ok = SetAudioOutputDeviceImpl(id); });
+  return ok;
+}
+
+bool webrtc_engine::SetSpeakerMute(bool muted) {
+  if (!signaling_thread_) return false;
+  if (signaling_thread_->IsCurrent()) return SetSpeakerMuteImpl(muted);
+  bool ok = false;
+  signaling_thread_->BlockingCall([&] { ok = SetSpeakerMuteImpl(muted); });
+  return ok;
+}
+
+bool webrtc_engine::SetSpeakerEnabled(bool enabled) {
+  if (!signaling_thread_) return false;
+  if (signaling_thread_->IsCurrent()) return SetSpeakerEnabledImpl(enabled);
+  bool ok = false;
+  signaling_thread_->BlockingCall([&] { ok = SetSpeakerEnabledImpl(enabled); });
   return ok;
 }
 
@@ -805,6 +870,197 @@ bool webrtc_engine::SetAudioDeviceImpl(const std::string& name) {
   return true;
 }
 
+void webrtc_engine::GetAudioOutputDevicesImpl() {
+  if (!EnsureAudioReady()) {
+    RTC_LOG(LS_ERROR) << "GetAudioOutputDevices: audio not ready";
+  }
+  std::vector<webrtc_media::AudioDeviceInfo> devices;
+  if (adm_) {
+    devices = worker_thread_->BlockingCall([this] {
+      return webrtc_media::EnumeratePlayoutDevices(adm_.get());
+    });
+  }
+  const std::string current =
+      audio_output_device_id_.empty() ? "default" : audio_output_device_id_;
+  if (engine_observer_) {
+    engine_observer_->OnAudioOutputDevices(devices, current);
+  }
+}
+
+bool webrtc_engine::SetAudioOutputDeviceImpl(const std::string& id) {
+  if (!EnsureAudioReady() || !adm_ || id.empty()) {
+    return false;
+  }
+  const auto devices = worker_thread_->BlockingCall([this] {
+    return webrtc_media::EnumeratePlayoutDevices(adm_.get());
+  });
+  int target_index = -1;
+  std::string target_id;
+  std::string target_name;
+  if (id == "default") {
+    target_id = "default";
+    target_name = "System default";
+    for (const auto& device : devices) {
+      if (device.is_default) {
+        target_index = device.index;
+        target_name = device.name;
+        break;
+      }
+    }
+    if (target_index < 0 && !devices.empty()) {
+      target_index = devices.front().index;
+    }
+  } else {
+    for (const auto& device : devices) {
+      if (device.id == id || device.name == id) {
+        target_index = device.index;
+        target_id = device.id;
+        target_name = device.name;
+        break;
+      }
+    }
+  }
+  if (target_index < 0) {
+    RTC_LOG(LS_WARNING) << "SetAudioOutputDevice: not found: " << id;
+    if (engine_observer_) {
+      engine_observer_->OnAudioOutputDeviceChanged(id, id, false);
+    }
+    return false;
+  }
+
+  const int old_index = audio_output_device_index_;
+  const bool ok = worker_thread_->BlockingCall([this, target_index,
+                                                old_index]() {
+    if (!adm_) return false;
+    const bool playing = adm_->Playing();
+    const bool initialized = adm_->PlayoutIsInitialized();
+    if (playing && adm_->StopPlayout() != 0) {
+      RTC_LOG(LS_WARNING) << "SetAudioOutputDevice: StopPlayout failed";
+      return false;
+    }
+    if (adm_->SetPlayoutDevice(static_cast<uint16_t>(target_index)) != 0) {
+      RTC_LOG(LS_WARNING) << "SetAudioOutputDevice: SetPlayoutDevice failed";
+      if (playing) adm_->StartPlayout();  // best effort
+      return false;
+    }
+    bool success = true;
+    if (initialized || playing) {
+      if (adm_->InitPlayout() != 0) {
+        success = false;
+      } else if (playing && adm_->StartPlayout() != 0) {
+        success = false;
+      }
+    }
+    if (!success) {
+      // 回滚到原设备并恢复播放。
+      if (old_index >= 0) {
+        adm_->SetPlayoutDevice(static_cast<uint16_t>(old_index));
+        if (initialized || playing) {
+          adm_->InitPlayout();
+          if (playing) adm_->StartPlayout();
+        }
+      } else if (playing) {
+        adm_->StartPlayout();
+      }
+    }
+    return success;
+  });
+  if (!ok) {
+    RTC_LOG(LS_ERROR) << "SetAudioOutputDevice failed: " << id;
+    if (engine_observer_) {
+      engine_observer_->OnAudioOutputDeviceChanged(
+          target_id.empty() ? id : target_id,
+          target_name.empty() ? id : target_name, false);
+    }
+    return false;
+  }
+  audio_output_device_id_ = target_id;
+  audio_output_device_name_ = target_name;
+  audio_output_device_index_ = target_index;
+  RTC_LOG(LS_INFO) << "SetAudioOutputDevice: " << target_id << " ("
+                   << target_name << ")";
+  if (engine_observer_) {
+    engine_observer_->OnAudioOutputDeviceChanged(target_id, target_name, true);
+  }
+  GetAudioStatusImpl();
+  return true;
+}
+
+bool webrtc_engine::SetSpeakerMuteImpl(bool muted) {
+  if (!EnsureAudioReady() || !adm_) return false;
+  const bool ok = worker_thread_->BlockingCall([this, muted] {
+    bool available = false;
+    if (adm_->SpeakerMuteIsAvailable(&available) != 0 || !available) {
+      return false;
+    }
+    return adm_->SetSpeakerMute(muted) == 0;
+  });
+  if (ok) {
+    speaker_muted_ = muted;
+    speaker_mute_available_ = true;
+  }
+  if (engine_observer_) {
+    engine_observer_->OnSpeakerState(speaker_playout_enabled_, speaker_muted_,
+                                     ok);
+    if (ok) engine_observer_->OnAudioConfig(BuildAudioConfigSnapshot());
+  }
+  return ok;
+}
+
+bool webrtc_engine::SetSpeakerEnabledImpl(bool enabled) {
+  if (!EnsureAudioReady() || !adm_) {
+    // 没有 ADM：只记状态，等 ADM 就绪后 ApplySpeakerPlayoutState 应用。
+    speaker_playout_enabled_ = enabled;
+    if (engine_observer_) {
+      engine_observer_->OnSpeakerState(enabled, speaker_muted_, true);
+    }
+    return true;
+  }
+  const bool previous = speaker_playout_enabled_;
+  const bool ok = worker_thread_->BlockingCall([this, enabled] {
+    if (!adm_) return false;
+    if (enabled) {
+      if (!adm_->PlayoutIsInitialized() && adm_->InitPlayout() != 0) {
+        return false;
+      }
+      if (!adm_->Playing() && adm_->StartPlayout() != 0) {
+        return false;
+      }
+      return true;
+    }
+    return adm_->Playing() ? (adm_->StopPlayout() == 0) : true;
+  });
+  speaker_playout_enabled_ = ok ? enabled : previous;
+  if (engine_observer_) {
+    engine_observer_->OnSpeakerState(speaker_playout_enabled_, speaker_muted_,
+                                     ok);
+    if (ok) engine_observer_->OnAudioConfig(BuildAudioConfigSnapshot());
+  }
+  return ok;
+}
+
+void webrtc_engine::ApplySpeakerPlayoutState() {
+  if (!adm_ || !worker_thread_ || !signaling_thread_) return;
+  const bool enabled = speaker_playout_enabled_;
+  worker_thread_->PostTask([this, enabled] {
+    if (!adm_) return;
+    if (!enabled && adm_->Playing()) {
+      adm_->StopPlayout();
+    }
+  });
+  // WebRTC audio state 可能稍后自动 StartPlayout；延迟再确认一次。
+  signaling_thread_->PostDelayedTask(
+      [this, enabled] {
+        if (enabled != speaker_playout_enabled_ || !worker_thread_) return;
+        worker_thread_->BlockingCall([this, enabled] {
+          if (adm_ && !enabled && adm_->Playing()) {
+            adm_->StopPlayout();
+          }
+        });
+      },
+      TimeDelta::Millis(300));
+}
+
 // 音频开关：空闲时只记标志（下次 offer/answer 随轨道带上），通话中走重协商。
 void webrtc_engine::AudioOnImpl() {
   if (audio_enabled_) {
@@ -880,6 +1136,13 @@ void webrtc_engine::GetAudioStatusImpl() {
   state.ns = flags.ns;
   state.agc = flags.agc;
   state.has_device_module = (adm_ != nullptr);
+  state.output_device_id =
+      audio_output_device_id_.empty() ? "default" : audio_output_device_id_;
+  state.output_device_name = audio_output_device_name_.empty()
+                                 ? "System default"
+                                 : audio_output_device_name_;
+  state.speaker_enabled = speaker_playout_enabled_;
+  state.speaker_muted = speaker_muted_;
   engine_observer_->OnAudioStatus(state);
 }
 
@@ -897,6 +1160,7 @@ AudioConfigSnapshot webrtc_engine::BuildAudioConfigSnapshot() const {
   snapshot.speaker_volume = speaker_volume_;
   snapshot.speaker_mute_available = speaker_mute_available_;
   snapshot.speaker_muted = speaker_muted_;
+  snapshot.speaker_enabled = speaker_playout_enabled_;
   snapshot.recording_sample_rate = recording_sample_rate_;
   snapshot.playout_sample_rate = playout_sample_rate_;
   snapshot.stereo_recording = stereo_recording_;
@@ -1097,6 +1361,34 @@ void webrtc_engine::AudioStatsCollector::OnStatsDelivered(
     if (apm_stats.delay_median_ms) {
       stats.delay_median_ms = static_cast<double>(*apm_stats.delay_median_ms);
     }
+  }
+  stats.output_device = engine_->audio_output_device_id_.empty()
+                            ? "default"
+                            : engine_->audio_output_device_id_;
+  if (engine_->adm_ && engine_->worker_thread_) {
+    struct PlayoutInfo {
+      int32_t underruns;
+      int delay_ms;
+      bool playing;
+    };
+    const PlayoutInfo info =
+        engine_->worker_thread_->BlockingCall([engine = engine_]() {
+          PlayoutInfo p{-1, 0, false};
+          if (engine->adm_) {
+            p.underruns = engine->adm_->GetPlayoutUnderrunCount();
+            p.playing = engine->adm_->Playing();
+            uint16_t delay = 0;
+            if (engine->adm_->PlayoutDelay(&delay) == 0) {
+              p.delay_ms = delay;
+            }
+          }
+          return p;
+        });
+    if (info.underruns >= 0) {
+      stats.playout_underruns = info.underruns;
+    }
+    stats.playout_delay_ms = info.delay_ms;
+    stats.playout_playing = info.playing;
   }
   if (engine_->engine_observer_) {
     engine_->engine_observer_->OnAudioStats(stats);
@@ -1694,8 +1986,6 @@ void webrtc_engine::StartRemoteShmSink(webrtc::VideoTrackInterface* track) {
   }
 }
 
-void webrtc_engine::StartLocalShmSink() { EnsureLocalPreview(); }
-
 void webrtc_engine::StopRemoteShmRendering(bool detach, bool emit_event) {
   if (remote_shm_.sink) {
     remote_shm_.sink->Stop();
@@ -1834,14 +2124,13 @@ void webrtc_engine::OnVideoDevicesChangedImpl(
 
   if (current_gone) {
     RTC_LOG(LS_WARNING) << "Current video device removed: " << previous_current;
-    // 关闭视频通道：移除视频轨并重新协商（对端会收到 remote_video.stopped）。
-    if (peer_connection_ && video_enabled_) {
+    // 统一走停止路径：空闲 local 预览也必须停 sink/释放 source，否则
+    // sink_active 残留会让后续 video_on 跳过 EnsureLocalPreview。
+    if (video_enabled_ || video_source_ || local_shm_.sink_active) {
       VideoOffImpl();
+    } else {
+      StopCamera();
     }
-    // 采集源跟着设备一起失效，释放掉，下次 video_on 时按新设备重建。
-    video_source_ = nullptr;
-    video_track_ = nullptr;
-    video_sender_ = nullptr;
     current_device_id_.clear();
     pending_device_id_.clear();
     capture_profile_explicit_ = false;
@@ -2243,6 +2532,7 @@ void webrtc_engine::AddRemoteCandidate(const std::string& candidate,
 
 void webrtc_engine::ClosePeerConnection() {
   pending_switch_mode_.reset();
+  video_switch_in_progress_ = false;
   StopRemoteShmRendering(false, true);  // PC 将要销毁：不 RemoveSink，段保留
   data_channel_ = nullptr;
   if (peer_connection_) {
@@ -2288,6 +2578,7 @@ void webrtc_engine::ClosePeerConnection() {
 
 // 只拆 PC/DC，保留 factory 与 peer_id_/is_offerer_（切换 mode 时重建用）。
 void webrtc_engine::ReleasePeerConnection() {
+  video_switch_in_progress_ = false;
   // PC 将要销毁：停 remote 发布、段保留；local 预览继续（source 保留）。
   StopRemoteShmRendering(false, true);
   data_channel_ = nullptr;
@@ -2539,6 +2830,8 @@ void webrtc_engine::OnAddTrack(
     if (engine_observer_) {
       engine_observer_->OnRemoteAudioStarted();
     }
+    // 新通话/远端音频出现：如果硬开关是关闭的，停掉刚启动的 playout。
+    ApplySpeakerPlayoutState();
     return;
   }
   if (track->kind() != MediaStreamTrackInterface::kVideoKind) {

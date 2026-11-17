@@ -37,6 +37,9 @@ const char* const kCommands[] = {
     "set_video_profile <w> <h> <fps>",
     "set_video_stats <on|off> [interval_ms]", "request_keyframe",
     "get_audio_devices",            "set_audio_device <id>",
+    "get_audio_output_devices",     "set_audio_output_device <id|default>",
+    "speaker_on",                   "speaker_off",
+    "speaker_mute <on|off>",
     "audio_on",                     "audio_off",
     "get_audio_status",             "set_audio_processing <aec|ns|agc> <on|off>",
     "get_audio_config",             "set_audio_config <key> <value>",
@@ -557,6 +560,10 @@ void EngineController::OnAudioStatus(const AudioStateSnapshot& state) {
   v["ns"] = state.ns;
   v["agc"] = state.agc;
   v["has_device_module"] = state.has_device_module;
+  v["output_device_id"] = state.output_device_id;
+  v["output_device_name"] = state.output_device_name;
+  v["speaker_enabled"] = state.speaker_enabled;
+  v["speaker_muted"] = state.speaker_muted;
   Send(SerializeJson(v));
 }
 
@@ -571,6 +578,7 @@ Json::Value AudioDevicesToJson(
     e["available"] = d.available;
     e["hardware_sample_rate"] = d.hardware_sample_rate;
     e["hardware_channels"] = d.hardware_channels;
+    e["is_default"] = d.is_default;
     arr.append(e);
   }
   return arr;
@@ -582,6 +590,33 @@ void EngineController::OnAudioDevices(
   Json::Value v = Event("audio_devices");
   v["current"] = current;
   v["devices"] = AudioDevicesToJson(devices);
+  Send(SerializeJson(v));
+}
+
+void EngineController::OnAudioOutputDevices(
+    const std::vector<webrtc_media::AudioDeviceInfo>& devices,
+    const std::string& current) {
+  Json::Value v = Event("audio_output_devices");
+  v["current"] = current;
+  v["devices"] = AudioDevicesToJson(devices);
+  Send(SerializeJson(v));
+}
+
+void EngineController::OnAudioOutputDeviceChanged(const std::string& id,
+                                                  const std::string& name,
+                                                  bool success) {
+  Json::Value v = Event("audio_output_device");
+  v["id"] = id;
+  v["name"] = name;
+  v["result"] = success ? "success" : "failed";
+  Send(SerializeJson(v));
+}
+
+void EngineController::OnSpeakerState(bool enabled, bool muted, bool success) {
+  Json::Value v = Event("speaker_state");
+  v["enabled"] = enabled;
+  v["muted"] = muted;
+  v["result"] = success ? "success" : "failed";
   Send(SerializeJson(v));
 }
 
@@ -632,6 +667,13 @@ void EngineController::OnAudioStats(const AudioStats& s) {
   apm["echo_return_loss"] = s.echo_return_loss;
   apm["delay_median_ms"] = s.delay_median_ms;
   v["apm"] = apm;
+
+  Json::Value playout;
+  playout["underruns"] = s.playout_underruns;
+  playout["delay_ms"] = s.playout_delay_ms;
+  playout["playing"] = s.playout_playing;
+  playout["output_device"] = s.output_device;
+  v["playout"] = playout;
   Send(SerializeJson(v));
 }
 
@@ -709,6 +751,7 @@ void EngineController::OnAudioConfig(const AudioConfigSnapshot& config) {
   dev["speaker_volume"] = config.speaker_volume;
   dev["speaker_mute_available"] = config.speaker_mute_available;
   dev["speaker_muted"] = config.speaker_muted;
+  dev["speaker_enabled"] = config.speaker_enabled;
   dev["recording_sample_rate"] = config.recording_sample_rate;
   dev["playout_sample_rate"] = config.playout_sample_rate;
   dev["stereo_recording"] = config.stereo_recording;
@@ -1139,6 +1182,36 @@ void EngineController::HandleCommand(const std::string& line) {
     if (!engine_->SetAudioDevice(id)) {
       SendError("device_not_found", "audio device not found: " + id);
     }
+  } else if (cmd == "get_audio_output_devices") {
+    engine_->GetAudioOutputDevices();
+  } else if (cmd == "set_audio_output_device") {
+    std::string id;
+    std::getline(ss, id);
+    const size_t first = id.find_first_not_of(' ');
+    if (first == std::string::npos) {
+      SendError("usage", "usage: set_audio_output_device <id|default>");
+      return;
+    }
+    id = id.substr(first);
+    const size_t last = id.find_last_not_of(' ');
+    if (last != std::string::npos) {
+      id = id.substr(0, last + 1);
+    }
+    if (!engine_->SetAudioOutputDevice(id)) {
+      SendError("device_not_found", "audio output device not found: " + id);
+    }
+  } else if (cmd == "speaker_on") {
+    engine_->SetSpeakerEnabled(true);
+  } else if (cmd == "speaker_off") {
+    engine_->SetSpeakerEnabled(false);
+  } else if (cmd == "speaker_mute") {
+    std::string mode;
+    ss >> mode;
+    if (mode != "on" && mode != "off") {
+      SendError("usage", "usage: speaker_mute <on|off>");
+      return;
+    }
+    engine_->SetSpeakerMute(mode == "on");
   } else if (cmd == "audio_on") {
     engine_->AudioOn();
   } else if (cmd == "audio_off") {

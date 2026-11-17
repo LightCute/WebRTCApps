@@ -94,6 +94,73 @@ std::vector<AudioDeviceInfo> EnumerateRecordingDevices(
   return devices;
 }
 
+std::vector<AudioDeviceInfo> EnumeratePlayoutDevices(
+    webrtc::AudioDeviceModule* adm) {
+  std::vector<AudioDeviceInfo> devices;
+  if (adm == nullptr) {
+    return devices;
+  }
+  const std::vector<PulseSinkInfo> sinks = QueryPulseSinks();
+  std::vector<bool> used(sinks.size(), false);
+  int sink_cursor = 0;
+  constexpr char kDefaultPrefix[] = "default: ";
+
+  const int16_t count = adm->PlayoutDevices();
+  for (int16_t i = 0; i < count; ++i) {
+    char name[webrtc::kAdmMaxDeviceNameSize] = {0};
+    char guid[webrtc::kAdmMaxGuidSize] = {0};
+    if (adm->PlayoutDeviceName(static_cast<uint16_t>(i), name, guid) != 0) {
+      continue;
+    }
+    AudioDeviceInfo info;
+    info.index = i;
+    info.name = name;
+    // ADM 的 "default: <desc>" 是系统默认别名；与真实 sink 分开，
+    // 否则按 id 选 "wc_sink" 会误选中别名而不是真实 null sink。
+    const bool is_default_alias = info.name.rfind(kDefaultPrefix, 0) == 0;
+    std::string match_name = name;
+    if (is_default_alias) {
+      match_name = match_name.substr(sizeof(kDefaultPrefix) - 1);
+    }
+
+    int match = -1;
+    for (size_t j = 0; j < sinks.size(); ++j) {
+      if (!used[j] && sinks[j].description == match_name) {
+        match = static_cast<int>(j);
+        break;
+      }
+    }
+    if (match < 0 && !is_default_alias && sink_cursor >= 0 &&
+        static_cast<size_t>(sink_cursor) < sinks.size() &&
+        !used[sink_cursor]) {
+      match = sink_cursor;
+    }
+    info.id = info.name;
+    if (is_default_alias) {
+      info.id = "default";
+      info.name = "System default";
+      info.is_default = true;
+      info.available = "yes";
+      if (match >= 0) {
+        info.hardware_sample_rate =
+            sinks[static_cast<size_t>(match)].sample_rate;
+        info.hardware_channels = sinks[static_cast<size_t>(match)].channels;
+      }
+    } else if (match >= 0) {
+      info.id = sinks[static_cast<size_t>(match)].name;
+      info.available = sinks[static_cast<size_t>(match)].available;
+      info.hardware_sample_rate =
+          sinks[static_cast<size_t>(match)].sample_rate;
+      info.hardware_channels = sinks[static_cast<size_t>(match)].channels;
+      info.is_default = sinks[static_cast<size_t>(match)].is_default;
+      used[static_cast<size_t>(match)] = true;
+      sink_cursor = match + 1;
+    }
+    devices.push_back(std::move(info));
+  }
+  return devices;
+}
+
 bool SetRecordingDeviceByName(webrtc::AudioDeviceModule* adm,
                               const std::string& name) {
   if (adm == nullptr || name.empty()) {

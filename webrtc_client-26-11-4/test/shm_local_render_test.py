@@ -119,6 +119,13 @@ def main():
     offerer = Daemon("shm_local_o", SOCK_O)
     answerer = Daemon("shm_local_a", SOCK_A)
     try:
+        # 清掉上一次运行的日志，避免 T2 的 "Video source released" 命中旧日志。
+        os.makedirs(LOG_DIR, exist_ok=True)
+        for path in glob.glob(os.path.join(LOG_DIR, "webrtc_engine_*.log")):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         for d in (offerer, answerer):
             d.start()
         for d in (offerer, answerer):
@@ -223,6 +230,9 @@ def main():
         offerer.wait("signal_client.call_ended", timeout=10)
         answerer.wait("signal_client.call_ended", timeout=10)
         wait_render_stopped(offerer, "local")
+        res_off, rc_off = probe(name, frames=1, timeout=2)
+        if rc_off == 0:
+            fail(f"T5 挂断后 local 仍读到帧: {res_off}")
         time.sleep(0.3)
         drop_event(offerer, "video.state")
         drop_event(offerer, "video_render")
@@ -268,6 +278,12 @@ def main():
             dims = f.readline().strip().split()
             if dims != [b"640", b"480"]:
                 fail(f"T7 PPM 尺寸异常: {dims}")
+            maxv = f.readline().strip()
+            pixels = f.read()
+        if maxv != b"255" or len(pixels) != 640 * 480 * 3:
+            fail(f"T7 PPM 数据异常: maxv={maxv} len={len(pixels)}")
+        if not any(b > 16 for b in pixels[::97]):
+            fail("T7 PPM 画面疑似全黑")
         print("T7 viewer local segment smoke OK")
 
         print("shm local render test ok")

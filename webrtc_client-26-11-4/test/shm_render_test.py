@@ -333,9 +333,19 @@ def main():
                           lambda e: e.get("result") == "success", 10)
         if ev is None:
             fail("切 synthetic_hd 失败")
-        time.sleep(1)
-        res_hd, rc_hd = run_probe(name, frames=15, timeout=10)
-        if rc_hd != 0 or res_hd["width"] != 1280 or res_hd["height"] != 720:
+        # QualityScaler 可能先降分辨率再回升（与 video_profile_test 一致），
+        # 轮询等待实际帧头到 1280x720，最长 40s。
+        deadline = time.time() + 40.0
+        res_hd = None
+        rc_hd = 1
+        while time.time() < deadline:
+            res_hd, rc_hd = run_probe(name, frames=10, timeout=5)
+            if (rc_hd == 0 and res_hd.get("width") == 1280 and
+                    res_hd.get("height") == 720):
+                break
+            time.sleep(0.5)
+        if (rc_hd != 0 or res_hd.get("width") != 1280 or
+                res_hd.get("height") != 720):
             fail(f"720p 帧头异常: {res_hd}")
         # 丢弃之前的 video_render 回显，避免读到旧尺寸。
         while answerer.wait("video_render", timeout=0.05) is not None:

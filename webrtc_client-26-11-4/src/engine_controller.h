@@ -73,6 +73,13 @@ class EngineController : public UnixSocketObserver, public EngineObserver {
       const std::string& current) override;
   void OnAudioDeviceChanged(const std::string& id, const std::string& name,
                             bool success) override;
+  void OnAudioOutputDevices(
+      const std::vector<webrtc_media::AudioDeviceInfo>& devices,
+      const std::string& current) override;
+  void OnAudioOutputDeviceChanged(const std::string& id,
+                                  const std::string& name,
+                                  bool success) override;
+  void OnSpeakerState(bool enabled, bool muted, bool success) override;
   void OnAudioProcessingChanged(
       const webrtc_media::AudioProcessingState& state) override;
   void OnAudioConfig(const AudioConfigSnapshot& config) override;

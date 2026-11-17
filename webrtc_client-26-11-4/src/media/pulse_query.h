@@ -15,8 +15,20 @@ struct PulseSourceInfo {
   int channels = 0;         // 声道数
 };
 
+// 一个 PulseAudio 播放 sink（输出设备）的硬件属性。
+struct PulseSinkInfo {
+  std::string name;         // Pulse sink name（稳定）
+  std::string description;  // 描述（一般与 ADM 的 PlayoutDeviceName 一致）
+  std::string available;    // 端口可用性：yes / no / unknown
+  int sample_rate = 0;
+  int channels = 0;
+  bool is_default = false;  // 是否为 Pulse 默认 sink
+};
+
 // 短生命周期连接查询 Pulse 源列表；服务不可用/超时返回空列表（不阻塞超过 2s）。
 std::vector<PulseSourceInfo> QueryPulseSources();
+// 查询 Pulse sink 列表（含默认 sink 标记）。
+std::vector<PulseSinkInfo> QueryPulseSinks();
 
 }  // namespace webrtc_media
 

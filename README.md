@@ -172,6 +172,7 @@ python3 test/audio_mute_volume_test.py # 软件静音 + 扬声器音量/静音
 python3 test/audio_device_switch_test.py  # 空闲/通话中切录音设备
 SUDO_PASS=<密码> python3 test/audio_hotplug_test.py  # 热插拔（USB unbind/bind）
 python3 test/audio_stats_test.py       # 周期性音频统计 + 远端音频事件
+python3 test/audio_render_test.py      # 远端音频播放：输出设备/音量静音/playout 统计（Pulse null sink）
 
 # SHM 视频渲染（后端写 /dev/shm，前端读帧渲染）
 python3 test/shm_render_test.py        # T1-T12：ABI v2/帧/FPS/慢读者/video_off/switch_ice/重呼/viewer smoke/双读者
