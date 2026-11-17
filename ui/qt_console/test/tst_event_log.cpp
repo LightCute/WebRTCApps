@@ -21,6 +21,8 @@ class TestEventLog : public QObject {
   void filtersByGroup();
   void pausedStillAppends();
   void clearRemovesAll();
+  void messageSummaryIncludesText();
+  void summaryIncludesScalarFields();
 
   void rawConsoleSendsOnEnter();
   void rawConsoleIgnoresEmpty();
@@ -65,6 +67,36 @@ void TestEventLog::clearRemovesAll() {
   model.append(Ev(R"({"event":"video.state","enabled":true})"));
   model.clear();
   QCOMPARE(model.rowCount(), 0);
+}
+
+void TestEventLog::messageSummaryIncludesText() {
+  EventLogModel model;
+  model.append(Ev(R"({"event":"data_channel_msg","text":"hello world"})"));
+  model.append(Ev(R"({"event":"signal_client.message","from":2,
+                       "text":"hi there"})"));
+  QCOMPARE(model.rowCount(), 2);
+  const QString data_channel =
+      model.data(model.index(0, 0), Qt::DisplayRole).toString();
+  QVERIFY(data_channel.contains(QStringLiteral("hello world")));
+  const QString signal =
+      model.data(model.index(1, 0), Qt::DisplayRole).toString();
+  QVERIFY(signal.contains(QStringLiteral("hi there")));
+  QVERIFY(signal.contains(QStringLiteral("2")));
+}
+
+void TestEventLog::summaryIncludesScalarFields() {
+  EventLogModel model;
+  model.append(Ev(R"({"event":"peer_connection.state","state":"connected"})"));
+  model.append(Ev(R"({"event":"video_profile","width":640,"height":480,
+                       "fps":30,"result":"success"})"));
+  const QString state =
+      model.data(model.index(0, 0), Qt::DisplayRole).toString();
+  QVERIFY(state.contains(QStringLiteral("state=connected")));
+  const QString profile =
+      model.data(model.index(1, 0), Qt::DisplayRole).toString();
+  QVERIFY(profile.contains(QStringLiteral("width=640")));
+  QVERIFY(profile.contains(QStringLiteral("height=480")));
+  QVERIFY(profile.contains(QStringLiteral("fps=30")));
 }
 
 void TestEventLog::rawConsoleSendsOnEnter() {

@@ -22,6 +22,126 @@ struct AudioDeviceInfo {
   QString id;
   QString name;
   bool available = true;
+  QString availability = QStringLiteral("unknown");  // yes/no/unknown
+  int hardwareSampleRate = 0;
+  int hardwareChannels = 0;
+  bool isDefault = false;
+};
+
+struct VideoCapabilityEntry {
+  QString format;
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+  bool selectable = false;
+};
+
+// 一次性 get_stats 的结构化快照（按方向拆分）。
+struct SnapshotVideoInbound {
+  bool present = false;
+  QString codec;
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+  int framesDecoded = 0;
+  int framesDropped = 0;
+  int packetsReceived = 0;
+  qint64 bytesReceived = 0;
+  int packetsLost = 0;
+  double jitterMs = 0;
+};
+
+struct SnapshotVideoOutbound {
+  bool present = false;
+  QString codec;
+  int packetsSent = 0;
+  qint64 bytesSent = 0;
+  double targetBitrateBps = 0;
+  int framesEncoded = 0;
+  int fps = 0;
+  QString qualityLimitation;
+};
+
+struct SnapshotAudioInbound {
+  bool present = false;
+  QString codec;
+  int packetsReceived = 0;
+  qint64 bytesReceived = 0;
+  int packetsLost = 0;
+  double jitterMs = 0;
+  double audioLevel = 0;
+};
+
+struct SnapshotAudioOutbound {
+  bool present = false;
+  QString codec;
+  int packetsSent = 0;
+  qint64 bytesSent = 0;
+  double targetBitrateBps = 0;
+};
+
+struct SnapshotRemoteInbound {
+  bool present = false;
+  double rttMs = 0;
+  double fractionLost = 0;
+  double jitterMs = 0;
+};
+
+struct RenderInfo {
+  bool present = false;
+  QString name;
+  QString format;
+  int width = 0;
+  int height = 0;
+  int slotSize = 0;
+  int slotCount = 0;
+  bool ready = false;
+};
+
+struct VideoProfileOption {
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+};
+
+struct VideoStatsData {
+  int fps = 0;
+  int targetBitrateBps = 0;
+  int bytesSent = 0;
+  int packetsSent = 0;
+  int packetsLost = 0;
+  int jitterMs = 0;
+  int rttMs = 0;
+  int availableOutgoingBps = 0;
+  QString qualityLimitation;
+  int framesEncoded = 0;
+  int keyFramesEncoded = 0;
+  int pliCount = 0;
+  int nackCount = 0;
+};
+
+struct AudioStatsData {
+  bool enabled = false;
+  bool inCall = false;
+  QString recvCodec;
+  QString sendCodec;
+  int recvPackets = 0;
+  int recvBytes = 0;
+  int recvLost = 0;
+  int recvJitterMs = 0;
+  double recvLevel = 0;
+  int sendPackets = 0;
+  int sendBytes = 0;
+  int sendTargetBitrate = 0;
+  int remoteRttMs = 0;
+  double remoteFractionLost = 0;
+  double residualEchoLikelihood = 0;
+  double echoReturnLossDb = 0;
+  double apmDelayMedianMs = 0;
+  int playoutUnderruns = 0;
+  int playoutDelayMs = 0;
+  bool playoutPlaying = false;
+  QString playoutDevice;
 };
 
 struct AppStateData {
@@ -46,6 +166,7 @@ struct AppStateData {
   QString iceMode;
   QString iceStun;
   QString iceTurn;
+  QString iceTurnUser;
 
   // 视频
   bool videoEnabled = false;
@@ -61,8 +182,16 @@ struct AppStateData {
   // 周期统计只用于展示，不能回写可编辑参数。
   int actualBitrateBps = 0;
   int actualFps = 0;
+  VideoStatsData videoStats;
+  int videoStatsSeq = 0;
   QVector<VideoDeviceInfo> videoDevices;
   QString videoDeviceId;
+  QString capabilitiesDeviceId;
+  QVector<VideoProfileOption> videoProfiles;
+  QVector<VideoCapabilityEntry> capabilities;
+  RenderInfo remoteRender;
+  RenderInfo localRender;
+  QString keyframeResult;
   QString remoteShm;
   QString localShm;
   bool remoteShmReady = false;
@@ -81,6 +210,23 @@ struct AppStateData {
   bool aec = true;
   bool ns = true;
   bool agc = true;
+  AudioStatsData audioStats;
+  int audioStatsSeq = 0;
+
+  // 诊断用原始快照。
+  QJsonObject connStats;
+  QJsonObject audioConfigJson;
+  QJsonObject capabilitiesJson;
+
+  // get_stats 的一次性结构化快照。
+  bool hasStatsSnapshot = false;
+  qint64 statsSnapshotAtMs = 0;
+  SnapshotVideoInbound videoInbound;
+  SnapshotVideoOutbound videoOutbound;
+  SnapshotAudioInbound audioInbound;
+  SnapshotAudioOutbound audioOutbound;
+  SnapshotRemoteInbound videoRemote;
+  SnapshotRemoteInbound audioRemote;
 
   QString lastError;
 };

@@ -1,5 +1,7 @@
 #include "audio_panel.h"
 
+#include "device_label.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
@@ -70,12 +72,9 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
   ns_->setObjectName(QStringLiteral("nsCheck"));
   agc_ = new QCheckBox(QStringLiteral("AGC"), apm_box);
   agc_->setObjectName(QStringLiteral("agcCheck"));
-  stats_ = new QCheckBox(QStringLiteral("周期统计"), apm_box);
-  stats_->setObjectName(QStringLiteral("audioStatsCheck"));
   apm_row->addWidget(aec_);
   apm_row->addWidget(ns_);
   apm_row->addWidget(agc_);
-  apm_row->addWidget(stats_);
   apm_row->addStretch(1);
   layout->addWidget(apm_box);
 
@@ -131,10 +130,6 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
     Emit("set_audio_processing", {{"flag", QStringLiteral("agc")},
                                   {"enabled", on}});
   });
-  connect(stats_, &QCheckBox::toggled, this, [this](bool on) {
-    if (syncing_) return;
-    Emit("set_audio_stats", {{"enabled", on}});
-  });
   connect(refresh, &QPushButton::clicked, this, [this] {
     Emit("get_audio_devices");
     Emit("get_audio_output_devices");
@@ -168,9 +163,10 @@ void AudioPanel::applyState(const AppStateData& state) {
   input_->clear();
   input_->addItem(QStringLiteral("系统默认"), QString());
   for (const auto& dev : state.audioInDevices) {
-    input_->addItem(dev.available ? dev.name
-                                  : dev.name + QStringLiteral("（不可用）"),
-                    dev.id);
+    QString label = DeviceLabel(dev.name, dev.id);
+    if (!dev.available) label += QStringLiteral("（不可用）");
+    input_->addItem(label, dev.id);
+    input_->setItemData(input_->count() - 1, dev.id, Qt::ToolTipRole);
   }
   int in_index = input_->findData(in_current);
   input_->setCurrentIndex(in_index >= 0 ? in_index : 0);
@@ -180,7 +176,11 @@ void AudioPanel::applyState(const AppStateData& state) {
   output_->clear();
   output_->addItem(QStringLiteral("系统默认"), QStringLiteral("default"));
   for (const auto& dev : state.audioOutDevices) {
-    output_->addItem(dev.name, dev.id);
+    QString label = DeviceLabel(dev.name, dev.id);
+    if (!dev.available) label += QStringLiteral("（不可用）");
+    if (dev.isDefault) label += QStringLiteral("（默认）");
+    output_->addItem(label, dev.id);
+    output_->setItemData(output_->count() - 1, dev.id, Qt::ToolTipRole);
   }
   int out_index = output_->findData(out_current);
   output_->setCurrentIndex(out_index >= 0 ? out_index : 0);
@@ -202,7 +202,6 @@ void AudioPanel::applyState(const AppStateData& state) {
   aec_->setEnabled(socket_connected_);
   ns_->setEnabled(socket_connected_);
   agc_->setEnabled(socket_connected_);
-  stats_->setEnabled(socket_connected_);
 
   QString text = audio_enabled_ ? QStringLiteral("音频已开启")
                                 : QStringLiteral("音频已关闭");

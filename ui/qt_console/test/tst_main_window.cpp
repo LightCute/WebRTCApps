@@ -6,9 +6,12 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPushButton>
 
 #include "app_state.h"
+#include "event_log_model.h"
 #include "main_window.h"
+#include "raw_console.h"
 
 class TestMainWindow : public QObject {
   Q_OBJECT
@@ -19,6 +22,10 @@ class TestMainWindow : public QObject {
   void autoRegisterSkipsSignedInDaemon();
   void autoRegisterRegistersSignedOutDaemon();
   void reconnectsAfterSocketLoss();
+  void messageSendIsEchoedInLog();
+  void capabilitiesRequestedOncePerDevice();
+  void signedInHydrationRequestsRoster();
+  void collectStatsSendsGetStats();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -134,6 +141,85 @@ void TestMainWindow::reconnectsAfterSocketLoss() {
   QTRY_VERIFY_WITH_TIMEOUT(server_.hasPendingConnections(), 3000);
   peer_ = server_.nextPendingConnection();
   QVERIFY(peer_ != nullptr);
+}
+
+void TestMainWindow::messageSendIsEchoedInLog() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  auto* log = window_->findChild<EventLogModel*>(QStringLiteral("eventLogModel"));
+  auto* raw = window_->findChild<RawConsole*>(QStringLiteral("rawConsole"));
+  QVERIFY(log != nullptr);
+  QVERIFY(raw != nullptr);
+
+  QMetaObject::invokeMethod(
+      raw, "commandEntered",
+      Q_ARG(QString, QStringLiteral("data_channel_msg hello")),
+      Q_ARG(bool, true));
+  QCoreApplication::processEvents();
+
+  QVERIFY(log->rowCount() > 0);
+  const QString display =
+      log->data(log->index(log->rowCount() - 1), Qt::DisplayRole).toString();
+  QVERIFY(display.contains(QStringLiteral("hello")));
+}
+
+void TestMainWindow::capabilitiesRequestedOncePerDevice() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+
+  peer_->write("{\"event\":\"video_params\",\"enabled\":true,"
+               "\"device_id\":\"synthetic\"}\n");
+  peer_->write("{\"event\":\"video_params\",\"enabled\":true,"
+               "\"device_id\":\"synthetic\"}\n");
+  peer_->flush();
+  const QStringList lines = ReadFor(400);
+
+  int count = 0;
+  for (const QString& line : lines) {
+    const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+    if (obj.value("cmd").toString() ==
+        QStringLiteral("get_video_device_capabilities")) {
+      ++count;
+      QCOMPARE(obj.value("params").toObject().value("id").toString(),
+               QStringLiteral("synthetic"));
+    }
+  }
+  QCOMPARE(count, 1);
+}
+
+void TestMainWindow::signedInHydrationRequestsRoster() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+
+  peer_->write(
+      "{\"event\":\"peer_connection_status\",\"signed_in\":true,"
+      "\"my_id\":1,\"name\":\"robot01\",\"connected\":false,"
+      "\"data_channel_open\":false,\"peer_id\":0}\n");
+  peer_->flush();
+  const QStringList lines = ReadFor(400);
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_roster")));
+  QVERIFY(!ContainsCommand(lines, QStringLiteral("register")));
+}
+
+void TestMainWindow::collectStatsSendsGetStats() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+
+  auto* collect =
+      window_->findChild<QPushButton*>(QStringLiteral("diagVideoCollect"));
+  QVERIFY(collect != nullptr);
+  collect->click();
+  const QStringList lines = ReadFor(300);
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_stats")));
 }
 
 QTEST_MAIN(TestMainWindow)

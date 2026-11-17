@@ -42,6 +42,7 @@ class SessionBar : public QWidget {
   void UpdateRoster(const QVector<PeerInfo>& roster, int myId);
   void SetChip(QLabel* chip, const QString& text, const char* color);
 
+  QLabel* dot_ = nullptr;
   QLineEdit* socket_edit_ = nullptr;
   QPushButton* connect_button_ = nullptr;
   QLineEdit* server_edit_ = nullptr;

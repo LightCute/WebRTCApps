@@ -38,6 +38,11 @@ class TestAppState : public QObject {
   void renderMissDoesNotSetError();
   void statusReceivedTracksHandshake();
   void videoStatsStayOutOfEditableParams();
+  void videoCapabilitiesParsed();
+  void videoAndAudioStatsParsed();
+  void statsSnapshotParsed();
+  void renderAndKeyframeParsed();
+  void audioAvailabilityParsed();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -217,6 +222,119 @@ void TestAppState::videoStatsStayOutOfEditableParams() {
   QCOMPARE(state.data().encodeFps, 25);
   QCOMPARE(state.data().actualBitrateBps, 1500000);
   QCOMPARE(state.data().actualFps, 29);
+}
+
+void TestAppState::videoCapabilitiesParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_device_capabilities","id":"synthetic",
+      "formats":[{"pixel_format":"I420","sizes":[
+        {"width":1280,"height":720,"fps":[30],"selectable":true},
+        {"width":640,"height":480,"fps":[15,30],"selectable":false}]}]})"));
+  QCOMPARE(state.data().capabilitiesDeviceId, QStringLiteral("synthetic"));
+  QCOMPARE(state.data().videoProfiles.size(), 1);
+  QCOMPARE(state.data().videoProfiles[0].width, 1280);
+  QCOMPARE(state.data().videoProfiles[0].height, 720);
+  QCOMPARE(state.data().videoProfiles[0].fps, 30);
+}
+
+void TestAppState::videoAndAudioStatsParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_stats","fps":29,"target_bitrate":1500000,
+      "bytes_sent":100,"packets_sent":90,"packets_lost":12,"jitter_ms":3,
+      "rtt_ms":26,"available_outgoing_bitrate":2000000,
+      "quality_limitation":"none","frames_encoded":870,
+      "key_frames_encoded":3,"pli_count":1,"nack_count":4})"));
+  QCOMPARE(state.data().videoStats.fps, 29);
+  QCOMPARE(state.data().videoStats.packetsLost, 12);
+  QCOMPARE(state.data().videoStats.qualityLimitation,
+           QStringLiteral("none"));
+  QCOMPARE(state.data().videoStats.nackCount, 4);
+
+  state.apply(Ev(R"({"event":"audio_stats","enabled":true,"in_call":true,
+      "recv":{"codec":"opus","packets_received":500,"bytes_received":40000,
+              "packets_lost":2,"jitter_ms":8,"audio_level":0.42},
+      "send":{"codec":"opus","packets_sent":480,"bytes_sent":38400,
+              "target_bitrate":32000},
+      "remote":{"rtt_ms":24,"fraction_lost":0.01},
+      "apm":{"residual_echo_likelihood":0.02,"echo_return_loss":42.5,
+             "delay_median_ms":18.0},
+      "playout":{"underruns":1,"delay_ms":20,"playing":true,
+                 "output_device":"wc_sink2"}})"));
+  QCOMPARE(state.data().audioStats.recvCodec, QStringLiteral("opus"));
+  QCOMPARE(state.data().audioStats.recvLevel, 0.42);
+  QCOMPARE(state.data().audioStats.playoutDevice,
+           QStringLiteral("wc_sink2"));
+  QVERIFY(state.data().audioStats.playoutPlaying);
+
+  state.apply(Ev(R"({"event":"stats","transport":{"dtls_state":"connected"}})"));
+  QCOMPARE(state.data().connStats.value("transport")
+               .toObject()
+               .value("dtls_state")
+               .toString(),
+           QStringLiteral("connected"));
+}
+
+void TestAppState::statsSnapshotParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"stats",
+    "candidate_pair":{"current_round_trip_time":0.024},
+    "inbound_rtp":[
+      {"kind":"video","codec":"VP8","packets_received":900,
+       "bytes_received":1200000,"packets_lost":3,"jitter":0.004,
+       "frames_per_second":30,"frame_width":1280,"frame_height":720,
+       "frames_decoded":870,"frames_dropped":2},
+      {"kind":"audio","codec":"opus","packets_received":500,
+       "bytes_received":40000,"packets_lost":2,"jitter":0.008,
+       "audio_level":0.42}],
+    "outbound_rtp":[
+      {"kind":"video","codec":"VP8","packets_sent":900,"bytes_sent":1200000,
+       "target_bitrate":1500000,"frames_encoded":870,"frames_per_second":30,
+       "frame_width":1280,"frame_height":720,
+       "quality_limitation_reason":"none"},
+      {"kind":"audio","codec":"opus","packets_sent":480,"bytes_sent":38400,
+       "target_bitrate":32000}],
+    "remote_inbound_rtp":[
+      {"kind":"video","round_trip_time":0.026,"fraction_lost":0.01,
+       "jitter":0.004},
+      {"kind":"audio","round_trip_time":0.024,"fraction_lost":0.01,
+       "jitter":0.008}]})"));
+  QVERIFY(state.data().hasStatsSnapshot);
+  QVERIFY(state.data().videoInbound.present);
+  QCOMPARE(state.data().videoInbound.framesDecoded, 870);
+  QCOMPARE(state.data().videoInbound.framesDropped, 2);
+  QCOMPARE(state.data().videoInbound.width, 1280);
+  QCOMPARE(state.data().audioInbound.audioLevel, 0.42);
+  QCOMPARE(state.data().videoOutbound.targetBitrateBps, 1500000.0);
+  QCOMPARE(state.data().videoRemote.rttMs, 26.0);
+  QCOMPARE(state.data().audioRemote.fractionLost, 0.01);
+}
+
+void TestAppState::renderAndKeyframeParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_render","channel":"remote",
+      "name":"/wc_video_remote_a","format":"I420","width":1280,
+      "height":720,"slot_size":4194304,"slots":8,"ready":true})"));
+  QVERIFY(state.data().remoteRender.present);
+  QCOMPARE(state.data().remoteRender.name, QStringLiteral("/wc_video_remote_a"));
+  QCOMPARE(state.data().remoteRender.slotCount, 8);
+  QVERIFY(state.data().remoteRender.ready);
+
+  state.apply(Ev(R"({"event":"keyframe_requested","result":"success"})"));
+  QCOMPARE(state.data().keyframeResult, QStringLiteral("success"));
+}
+
+void TestAppState::audioAvailabilityParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"audio_devices","current":"",
+      "devices":[{"id":"a","name":"A","available":"unknown"},
+                 {"id":"b","name":"B","available":"no"},
+                 {"id":"c","name":"C","available":"yes"}]})"));
+  QCOMPARE(state.data().audioInDevices.size(), 3);
+  QCOMPARE(state.data().audioInDevices[0].availability,
+           QStringLiteral("unknown"));
+  QVERIFY(state.data().audioInDevices[0].available);
+  QCOMPARE(state.data().audioInDevices[1].availability, QStringLiteral("no"));
+  QVERIFY(!state.data().audioInDevices[1].available);
 }
 
 QTEST_MAIN(TestAppState)

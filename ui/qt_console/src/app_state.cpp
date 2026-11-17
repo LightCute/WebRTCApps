@@ -1,5 +1,6 @@
 #include "app_state.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonValue>
 
@@ -13,10 +14,81 @@ QString ErrorText(const QJsonObject& event) {
   return code + ": " + msg;
 }
 
-bool AvailableValue(const QJsonValue& v) {
-  if (v.isBool()) return v.toBool();
-  if (v.isString()) return v.toString() != "no";
-  return true;
+QString AvailabilityText(const QJsonValue& v) {
+  if (v.isBool()) return v.toBool() ? "yes" : "no";
+  if (v.isString() && !v.toString().isEmpty()) return v.toString();
+  return "unknown";
+}
+
+void ParseStatsSnapshot(const QJsonObject& event, AppStateData* data) {
+  data->hasStatsSnapshot = true;
+  data->statsSnapshotAtMs = QDateTime::currentMSecsSinceEpoch();
+
+  for (const auto& value : event.value("inbound_rtp").toArray()) {
+    const QJsonObject s = value.toObject();
+    const QString kind = s.value("kind").toString();
+    if (kind == "video" && !data->videoInbound.present) {
+      SnapshotVideoInbound& in = data->videoInbound;
+      in.present = true;
+      in.codec = s.value("codec").toString();
+      in.width = s.value("frame_width").toInt();
+      in.height = s.value("frame_height").toInt();
+      in.fps = static_cast<int>(s.value("frames_per_second").toDouble());
+      in.framesDecoded = s.value("frames_decoded").toInt();
+      in.framesDropped = s.value("frames_dropped").toInt();
+      in.packetsReceived = s.value("packets_received").toInt();
+      in.bytesReceived = static_cast<qint64>(s.value("bytes_received").toDouble());
+      in.packetsLost = s.value("packets_lost").toInt();
+      in.jitterMs = s.value("jitter").toDouble() * 1000.0;
+    } else if (kind == "audio" && !data->audioInbound.present) {
+      SnapshotAudioInbound& in = data->audioInbound;
+      in.present = true;
+      in.codec = s.value("codec").toString();
+      in.packetsReceived = s.value("packets_received").toInt();
+      in.bytesReceived = static_cast<qint64>(s.value("bytes_received").toDouble());
+      in.packetsLost = s.value("packets_lost").toInt();
+      in.jitterMs = s.value("jitter").toDouble() * 1000.0;
+      in.audioLevel = s.value("audio_level").toDouble();
+    }
+  }
+
+  for (const auto& value : event.value("outbound_rtp").toArray()) {
+    const QJsonObject s = value.toObject();
+    const QString kind = s.value("kind").toString();
+    if (kind == "video" && !data->videoOutbound.present) {
+      SnapshotVideoOutbound& out = data->videoOutbound;
+      out.present = true;
+      out.codec = s.value("codec").toString();
+      out.packetsSent = s.value("packets_sent").toInt();
+      out.bytesSent = static_cast<qint64>(s.value("bytes_sent").toDouble());
+      out.targetBitrateBps = s.value("target_bitrate").toDouble();
+      out.framesEncoded = s.value("frames_encoded").toInt();
+      out.fps = static_cast<int>(s.value("frames_per_second").toDouble());
+      out.qualityLimitation =
+          s.value("quality_limitation_reason").toString();
+    } else if (kind == "audio" && !data->audioOutbound.present) {
+      SnapshotAudioOutbound& out = data->audioOutbound;
+      out.present = true;
+      out.codec = s.value("codec").toString();
+      out.packetsSent = s.value("packets_sent").toInt();
+      out.bytesSent = static_cast<qint64>(s.value("bytes_sent").toDouble());
+      out.targetBitrateBps = s.value("target_bitrate").toDouble();
+    }
+  }
+
+  for (const auto& value : event.value("remote_inbound_rtp").toArray()) {
+    const QJsonObject s = value.toObject();
+    const QString kind = s.value("kind").toString();
+    SnapshotRemoteInbound* target =
+        kind == "video"    ? &data->videoRemote
+        : kind == "audio"  ? &data->audioRemote
+                           : nullptr;
+    if (target == nullptr || target->present) continue;
+    target->present = true;
+    target->rttMs = s.value("round_trip_time").toDouble() * 1000.0;
+    target->fractionLost = s.value("fraction_lost").toDouble();
+    target->jitterMs = s.value("jitter").toDouble() * 1000.0;
+  }
 }
 
 }  // namespace
@@ -101,6 +173,7 @@ void AppState::apply(const QJsonObject& event) {
     d.iceMode = event.value("mode").toString();
     d.iceStun = event.value("stun").toString();
     d.iceTurn = event.value("turn").toString();
+    d.iceTurnUser = event.value("turn_user").toString();
   } else if (name == "ice_switched" || name == "reconnected") {
     if (event.value("result").toString() != "success") {
       d.lastError = name + ": " + event.value("result").toString();
@@ -149,31 +222,88 @@ void AppState::apply(const QJsonObject& event) {
     } else {
       d.lastError = "video_device failed: " + event.value("id").toString();
     }
+  } else if (name == "video_device_capabilities") {
+    d.capabilitiesDeviceId = event.value("id").toString();
+    d.capabilitiesJson = event;
+    d.videoProfiles.clear();
+    d.capabilities.clear();
+    for (const auto& format : event.value("formats").toArray()) {
+      const QJsonObject format_object = format.toObject();
+      const QString pixel_format =
+          format_object.value("pixel_format").toString();
+      for (const auto& size_value : format_object.value("sizes").toArray()) {
+        const QJsonObject size = size_value.toObject();
+        const int width = size.value("width").toInt();
+        const int height = size.value("height").toInt();
+        const bool selectable = size.value("selectable").toBool(false);
+        for (const auto& fps : size.value("fps").toArray()) {
+          VideoCapabilityEntry entry;
+          entry.format = pixel_format;
+          entry.width = width;
+          entry.height = height;
+          entry.fps = fps.toInt();
+          entry.selectable = selectable;
+          d.capabilities.append(entry);
+          if (selectable) {
+            d.videoProfiles.append({width, height, entry.fps});
+          }
+        }
+      }
+    }
   } else if (name == "video_devices_changed") {
     d.videoDeviceId = event.value("current").toString();
   } else if (name == "video_device_lost") {
     d.videoEnabled = false;
   } else if (name == "video_render") {
     const QString channel = event.value("channel").toString();
-    const QString shm = event.value("name").toString();
-    const bool ready = event.value("ready").toBool(true);
+    RenderInfo info;
+    info.present = true;
+    info.name = event.value("name").toString();
+    info.format = event.value("format").toString();
+    info.width = event.value("width").toInt();
+    info.height = event.value("height").toInt();
+    info.slotSize = event.value("slot_size").toInt();
+    info.slotCount = event.value("slots").toInt();
+    info.ready = event.value("ready").toBool(true);
     if (channel == "local") {
-      d.localShm = shm;
-      d.localShmReady = ready;
+      d.localRender = info;
+      d.localShm = info.name;
+      d.localShmReady = info.ready;
     } else {
-      d.remoteShm = shm;
-      d.remoteShmReady = ready;
+      d.remoteRender = info;
+      d.remoteShm = info.name;
+      d.remoteShmReady = info.ready;
     }
   } else if (name == "video_render_stopped") {
     if (event.value("channel").toString() == "local") {
       d.localShmReady = false;
+      d.localRender.ready = false;
     } else {
       d.remoteShmReady = false;
+      d.remoteRender.ready = false;
     }
+  } else if (name == "keyframe_requested") {
+    d.keyframeResult = event.value("result").toString();
   } else if (name == "video_stats") {
     // 周期统计只进遥测字段，绝不回写可编辑参数（target_bitrate 单位是 bps）。
-    d.actualBitrateBps = event.value("target_bitrate").toInt();
-    d.actualFps = event.value("fps").toInt();
+    VideoStatsData& stats = d.videoStats;
+    stats.fps = event.value("fps").toInt();
+    stats.targetBitrateBps = event.value("target_bitrate").toInt();
+    stats.bytesSent = event.value("bytes_sent").toInt();
+    stats.packetsSent = event.value("packets_sent").toInt();
+    stats.packetsLost = event.value("packets_lost").toInt();
+    stats.jitterMs = event.value("jitter_ms").toInt();
+    stats.rttMs = event.value("rtt_ms").toInt();
+    stats.availableOutgoingBps =
+        event.value("available_outgoing_bitrate").toInt();
+    stats.qualityLimitation = event.value("quality_limitation").toString();
+    stats.framesEncoded = event.value("frames_encoded").toInt();
+    stats.keyFramesEncoded = event.value("key_frames_encoded").toInt();
+    stats.pliCount = event.value("pli_count").toInt();
+    stats.nackCount = event.value("nack_count").toInt();
+    d.actualBitrateBps = stats.targetBitrateBps;
+    d.actualFps = stats.fps;
+    ++d.videoStatsSeq;
   } else if (name == "audio.state") {
     d.audioEnabled = event.value("enabled").toBool();
   } else if (name == "audio_switched") {
@@ -198,7 +328,10 @@ void AppState::apply(const QJsonObject& event) {
       AudioDeviceInfo info;
       info.id = o.value("id").toString();
       info.name = o.value("name").toString();
-      info.available = AvailableValue(o.value("available"));
+      info.availability = AvailabilityText(o.value("available"));
+      info.available = info.availability != "no";
+      info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
+      info.hardwareChannels = o.value("hardware_channels").toInt();
       d.audioInDevices.append(info);
     }
   } else if (name == "audio_device") {
@@ -215,7 +348,11 @@ void AppState::apply(const QJsonObject& event) {
       AudioDeviceInfo info;
       info.id = o.value("id").toString();
       info.name = o.value("name").toString();
-      info.available = AvailableValue(o.value("available"));
+      info.availability = AvailabilityText(o.value("available"));
+      info.available = info.availability != "no";
+      info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
+      info.hardwareChannels = o.value("hardware_channels").toInt();
+      info.isDefault = o.value("is_default").toBool(false);
       d.audioOutDevices.append(info);
     }
   } else if (name == "audio_output_device") {
@@ -239,7 +376,41 @@ void AppState::apply(const QJsonObject& event) {
     d.aec = event.value("aec").toBool();
     d.ns = event.value("ns").toBool();
     d.agc = event.value("agc").toBool();
+  } else if (name == "stats") {
+    d.connStats = event;
+    ParseStatsSnapshot(event, &d);
+  } else if (name == "audio_stats") {
+    AudioStatsData& stats = d.audioStats;
+    stats.enabled = event.value("enabled").toBool();
+    stats.inCall = event.value("in_call").toBool();
+    const QJsonObject recv = event.value("recv").toObject();
+    stats.recvCodec = recv.value("codec").toString();
+    stats.recvPackets = recv.value("packets_received").toInt();
+    stats.recvBytes = recv.value("bytes_received").toInt();
+    stats.recvLost = recv.value("packets_lost").toInt();
+    stats.recvJitterMs = recv.value("jitter_ms").toInt();
+    stats.recvLevel = recv.value("audio_level").toDouble();
+    const QJsonObject send = event.value("send").toObject();
+    stats.sendCodec = send.value("codec").toString();
+    stats.sendPackets = send.value("packets_sent").toInt();
+    stats.sendBytes = send.value("bytes_sent").toInt();
+    stats.sendTargetBitrate = send.value("target_bitrate").toInt();
+    const QJsonObject remote = event.value("remote").toObject();
+    stats.remoteRttMs = remote.value("rtt_ms").toInt();
+    stats.remoteFractionLost = remote.value("fraction_lost").toDouble();
+    const QJsonObject apm = event.value("apm").toObject();
+    stats.residualEchoLikelihood =
+        apm.value("residual_echo_likelihood").toDouble();
+    stats.echoReturnLossDb = apm.value("echo_return_loss").toDouble();
+    stats.apmDelayMedianMs = apm.value("delay_median_ms").toDouble();
+    const QJsonObject playout = event.value("playout").toObject();
+    stats.playoutUnderruns = playout.value("underruns").toInt();
+    stats.playoutDelayMs = playout.value("delay_ms").toInt();
+    stats.playoutPlaying = playout.value("playing").toBool();
+    stats.playoutDevice = playout.value("output_device").toString();
+    ++d.audioStatsSeq;
   } else if (name == "audio_config") {
+    d.audioConfigJson = event;
     const QJsonObject dev = event.value("device").toObject();
     d.speakerVolume = dev.value("speaker_volume").toInt();
     d.micMuted = dev.value("mic_muted").toBool();
@@ -314,12 +485,75 @@ QJsonObject AppState::snapshot() const {
   video["capture"] = capture;
   video["encode"] = encode;
   video["deviceId"] = data_.videoDeviceId;
+  video["capabilitiesDeviceId"] = data_.capabilitiesDeviceId;
+  QJsonArray profiles;
+  for (const auto& profile : data_.videoProfiles) {
+    QJsonObject item;
+    item["width"] = profile.width;
+    item["height"] = profile.height;
+    item["fps"] = profile.fps;
+    profiles.append(item);
+  }
+  video["profiles"] = profiles;
   video["remoteShm"] = data_.remoteShm;
   video["localShm"] = data_.localShm;
   video["remoteReady"] = data_.remoteShmReady;
   video["localReady"] = data_.localShmReady;
   video["actualBitrateBps"] = data_.actualBitrateBps;
   video["actualFps"] = data_.actualFps;
+
+  QJsonObject video_in;
+  video_in["present"] = data_.videoInbound.present;
+  video_in["codec"] = data_.videoInbound.codec;
+  video_in["width"] = data_.videoInbound.width;
+  video_in["height"] = data_.videoInbound.height;
+  video_in["fps"] = data_.videoInbound.fps;
+  video_in["framesDecoded"] = data_.videoInbound.framesDecoded;
+  video_in["framesDropped"] = data_.videoInbound.framesDropped;
+  video_in["packetsReceived"] = data_.videoInbound.packetsReceived;
+  video_in["bytesReceived"] = static_cast<double>(data_.videoInbound.bytesReceived);
+  video_in["packetsLost"] = data_.videoInbound.packetsLost;
+  video_in["jitterMs"] = data_.videoInbound.jitterMs;
+
+  QJsonObject video_out;
+  video_out["present"] = data_.videoOutbound.present;
+  video_out["codec"] = data_.videoOutbound.codec;
+  video_out["packetsSent"] = data_.videoOutbound.packetsSent;
+  video_out["bytesSent"] = static_cast<double>(data_.videoOutbound.bytesSent);
+  video_out["targetBitrateBps"] = data_.videoOutbound.targetBitrateBps;
+  video_out["framesEncoded"] = data_.videoOutbound.framesEncoded;
+  video_out["fps"] = data_.videoOutbound.fps;
+  video_out["qualityLimitation"] = data_.videoOutbound.qualityLimitation;
+
+  QJsonObject video_remote;
+  video_remote["present"] = data_.videoRemote.present;
+  video_remote["rttMs"] = data_.videoRemote.rttMs;
+  video_remote["fractionLost"] = data_.videoRemote.fractionLost;
+  video_remote["jitterMs"] = data_.videoRemote.jitterMs;
+
+  QJsonObject video_snapshot;
+  video_snapshot["atMs"] = static_cast<double>(data_.statsSnapshotAtMs);
+  video_snapshot["inbound"] = video_in;
+  video_snapshot["outbound"] = video_out;
+  video_snapshot["remote"] = video_remote;
+  video["snapshot"] = video_snapshot;
+
+  auto render_json = [](const RenderInfo& info) {
+    QJsonObject object;
+    object["present"] = info.present;
+    object["name"] = info.name;
+    object["format"] = info.format;
+    object["width"] = info.width;
+    object["height"] = info.height;
+    object["slots"] = info.slotCount;
+    object["ready"] = info.ready;
+    return object;
+  };
+  QJsonObject render;
+  render["remote"] = render_json(data_.remoteRender);
+  render["local"] = render_json(data_.localRender);
+  video["render"] = render;
+  video["keyframe"] = data_.keyframeResult;
   root["video"] = video;
 
   QJsonObject speaker;
@@ -335,6 +569,35 @@ QJsonObject AppState::snapshot() const {
   audio["agc"] = data_.agc;
   audio["inId"] = data_.audioInId;
   audio["outId"] = data_.audioOutId;
+
+  QJsonObject audio_in;
+  audio_in["present"] = data_.audioInbound.present;
+  audio_in["codec"] = data_.audioInbound.codec;
+  audio_in["packetsReceived"] = data_.audioInbound.packetsReceived;
+  audio_in["bytesReceived"] = static_cast<double>(data_.audioInbound.bytesReceived);
+  audio_in["packetsLost"] = data_.audioInbound.packetsLost;
+  audio_in["jitterMs"] = data_.audioInbound.jitterMs;
+  audio_in["audioLevel"] = data_.audioInbound.audioLevel;
+
+  QJsonObject audio_out;
+  audio_out["present"] = data_.audioOutbound.present;
+  audio_out["codec"] = data_.audioOutbound.codec;
+  audio_out["packetsSent"] = data_.audioOutbound.packetsSent;
+  audio_out["bytesSent"] = static_cast<double>(data_.audioOutbound.bytesSent);
+  audio_out["targetBitrateBps"] = data_.audioOutbound.targetBitrateBps;
+
+  QJsonObject audio_remote;
+  audio_remote["present"] = data_.audioRemote.present;
+  audio_remote["rttMs"] = data_.audioRemote.rttMs;
+  audio_remote["fractionLost"] = data_.audioRemote.fractionLost;
+  audio_remote["jitterMs"] = data_.audioRemote.jitterMs;
+
+  QJsonObject audio_snapshot;
+  audio_snapshot["atMs"] = static_cast<double>(data_.statsSnapshotAtMs);
+  audio_snapshot["inbound"] = audio_in;
+  audio_snapshot["outbound"] = audio_out;
+  audio_snapshot["remote"] = audio_remote;
+  audio["snapshot"] = audio_snapshot;
   root["audio"] = audio;
 
   root["lastError"] = data_.lastError;

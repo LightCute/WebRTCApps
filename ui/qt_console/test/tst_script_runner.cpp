@@ -4,9 +4,11 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPushButton>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSignalSpy>
+#include <QTabWidget>
 #include <QWidget>
 
 #include "app_state.h"
@@ -24,6 +26,8 @@ class TestScriptRunner : public QObject {
   void expectPasses();
   void expectTimesOut();
   void screenshotWritesFile();
+  void clickInvokesButton();
+  void tabSwitchesIndex();
 
  private:
   QString WriteScript(const QByteArray& body);
@@ -57,6 +61,12 @@ void TestScriptRunner::init() {
   state_ = new AppState(this);
   root_ = new QWidget();
   root_->resize(240, 120);
+  auto* button = new QPushButton(root_);
+  button->setObjectName(QStringLiteral("testButton"));
+  auto* tabs = new QTabWidget(root_);
+  tabs->setObjectName(QStringLiteral("tabWidget"));
+  tabs->addTab(new QWidget(tabs), QStringLiteral("a"));
+  tabs->addTab(new QWidget(tabs), QStringLiteral("b"));
   root_->show();
 }
 
@@ -160,6 +170,36 @@ void TestScriptRunner::screenshotWritesFile() {
   QCOMPARE(spy.at(0).at(0).toInt(), 0);
   QVERIFY(QFile::exists(shot));
   QFile::remove(shot);
+}
+
+void TestScriptRunner::clickInvokesButton() {
+  auto* button = root_->findChild<QPushButton*>(QStringLiteral("testButton"));
+  QVERIFY(button != nullptr);
+  int clicks = 0;
+  connect(button, &QPushButton::clicked, this, [&clicks] { ++clicks; });
+
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("click testButton\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(clicks, 1);
+}
+
+void TestScriptRunner::tabSwitchesIndex() {
+  auto* tabs = root_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(tabs != nullptr);
+  QCOMPARE(tabs->currentIndex(), 0);
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("tab 1\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(tabs->currentIndex(), 1);
 }
 
 QTEST_MAIN(TestScriptRunner)

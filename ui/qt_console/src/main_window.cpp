@@ -23,9 +23,11 @@
 #include "event_log_model.h"
 #include "panels/audio_panel.h"
 #include "panels/call_panel.h"
+#include "panels/diagnostics_panel.h"
 #include "panels/video_panel.h"
 #include "raw_console.h"
 #include "session_bar.h"
+#include "stats_controller.h"
 #include "video_stage.h"
 
 namespace {
@@ -43,6 +45,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   backend_ = new BackendClient(this);
   app_state_ = new AppState(this);
   log_model_ = new EventLogModel(this);
+  log_model_->setObjectName(QStringLiteral("eventLogModel"));
+  stats_controller_ = new StatsController(this);
+  stats_controller_->setSender(
+      [this](const QString& cmd, const QVariantMap& params) {
+        return backend_->sendCommand(cmd, params);
+      });
   reconnect_timer_ = new QTimer(this);
   reconnect_timer_->setSingleShot(true);
   connect(reconnect_timer_, &QTimer::timeout, this, [this] {
@@ -69,15 +77,15 @@ void MainWindow::BuildUi() {
   session_bar_->setFixedHeight(40);
   root_layout->addWidget(session_bar_);
 
-  auto* main_splitter = new QSplitter(Qt::Horizontal, root);
-  main_splitter->setChildrenCollapsible(false);
+  main_splitter_ = new QSplitter(Qt::Horizontal, root);
+  main_splitter_->setChildrenCollapsible(false);
   BuildVideoStage();
   BuildTabs();
-  main_splitter->addWidget(video_stage_);
-  main_splitter->addWidget(tabs_);
-  main_splitter->setStretchFactor(0, 3);
-  main_splitter->setStretchFactor(1, 2);
-  main_splitter->setSizes({960, 600});
+  main_splitter_->addWidget(video_stage_);
+  main_splitter_->addWidget(tabs_);
+  main_splitter_->setStretchFactor(0, 3);
+  main_splitter_->setStretchFactor(1, 2);
+  main_splitter_->setSizes({960, 600});
 
   auto* bottom = new QWidget(root);
   auto* bottom_layout = new QVBoxLayout(bottom);
@@ -87,7 +95,7 @@ void MainWindow::BuildUi() {
 
   auto* vertical = new QSplitter(Qt::Vertical, root);
   vertical->setChildrenCollapsible(false);
-  vertical->addWidget(main_splitter);
+  vertical->addWidget(main_splitter_);
   vertical->addWidget(bottom);
   vertical->setStretchFactor(0, 4);
   vertical->setStretchFactor(1, 1);
@@ -95,6 +103,24 @@ void MainWindow::BuildUi() {
   root_layout->addWidget(vertical, 1);
 
   setCentralWidget(root);
+
+  auto make_metric = [this]() {
+    auto* label = new QLabel(this);
+    label->setStyleSheet("QLabel { color:#8B98A5; padding:0 6px; }");
+    return label;
+  };
+  sb_peer_ = make_metric();
+  sb_fps_ = make_metric();
+  sb_bitrate_ = make_metric();
+  sb_rtt_ = make_metric();
+  sb_loss_ = make_metric();
+  sb_level_ = make_metric();
+  statusBar()->addPermanentWidget(sb_peer_);
+  statusBar()->addPermanentWidget(sb_fps_);
+  statusBar()->addPermanentWidget(sb_bitrate_);
+  statusBar()->addPermanentWidget(sb_rtt_);
+  statusBar()->addPermanentWidget(sb_loss_);
+  statusBar()->addPermanentWidget(sb_level_);
 }
 
 void MainWindow::BuildVideoStage() {
@@ -114,12 +140,9 @@ void MainWindow::BuildTabs() {
   audio_panel_ = new AudioPanel(tabs_);
   tabs_->addTab(audio_panel_, QStringLiteral("音频"));
 
-  auto* diagnostics = new QWidget(tabs_);
-  diagnostics->setObjectName(QStringLiteral("diagnosticsTab"));
-  auto* layout = new QVBoxLayout(diagnostics);
-  layout->addWidget(MakePlaceholder(
-      QStringLiteral("诊断：命令参考与事件检查器（后续任务填充）")));
-  tabs_->addTab(diagnostics, QStringLiteral("诊断"));
+  diagnostics_panel_ = new DiagnosticsPanel(stats_controller_, tabs_);
+  diagnostics_panel_->setObjectName(QStringLiteral("diagnosticsTab"));
+  tabs_->addTab(diagnostics_panel_, QStringLiteral("诊断"));
 }
 
 void MainWindow::BuildBottomPane(QVBoxLayout* layout) {
@@ -159,6 +182,7 @@ void MainWindow::BuildBottomPane(QVBoxLayout* layout) {
   layout->addWidget(log_view_, 1);
 
   raw_console_ = new RawConsole(this);
+  raw_console_->setObjectName(QStringLiteral("rawConsole"));
   layout->addWidget(raw_console_);
 }
 
@@ -172,6 +196,8 @@ void MainWindow::ConnectSignals() {
     QJsonObject event;
     event["event"] = "ipc.disconnected";
     app_state_->apply(event);
+    stats_controller_->OnDisconnected();
+    roster_requested_ = false;
     statusBar()->showMessage(QStringLiteral("已断开"));
     if (want_connected_) {
       reconnect_timer_->start(reconnect_delay_ms_);
@@ -179,10 +205,13 @@ void MainWindow::ConnectSignals() {
   });
   connect(backend_, &BackendClient::connected, this, [this] {
     reconnect_timer_->stop();
+    stats_controller_->OnConnected();
     statusBar()->showMessage(QStringLiteral("已连接，等待握手"));
   });
 
   connect(app_state_, &AppState::changed, this, &MainWindow::ApplyState);
+  connect(stats_controller_, &StatsController::changed, this,
+          &MainWindow::ApplyState);
 
   connect(session_bar_, &SessionBar::connectRequested, this,
           [this](const QString& path) {
@@ -222,6 +251,10 @@ void MainWindow::ConnectSignals() {
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
           });
+  connect(diagnostics_panel_, &DiagnosticsPanel::commandRequested, this,
+          [this](const QString& cmd, const QVariantMap& params) {
+            SendCommand(cmd, params);
+          });
   connect(video_stage_, &VideoStage::copyRequested, this,
           [this](const QString& text) {
             QGuiApplication::clipboard()->setText(text);
@@ -229,6 +262,11 @@ void MainWindow::ConnectSignals() {
                            QStringLiteral("已复制段名：%1").arg(text));
           });
   connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
+    // 诊断页占满主区：隐藏视频占位，让详情有足够空间。
+    video_stage_->setVisible(index != 3);
+    if (index != 3 && video_stage_->width() == 0) {
+      main_splitter_->setSizes({960, 600});
+    }
     if (!backend_->isConnected()) return;
     if (index == 1) {
       SendCommand(QStringLiteral("get_video_status"));
@@ -238,6 +276,15 @@ void MainWindow::ConnectSignals() {
       SendCommand(QStringLiteral("get_audio_devices"));
       SendCommand(QStringLiteral("get_audio_output_devices"));
       SendCommand(QStringLiteral("get_audio_config"));
+    } else if (index == 3) {
+      SendCommand(QStringLiteral("peer_connection_status"));
+      SendCommand(QStringLiteral("get_ice_config"));
+      SendCommand(QStringLiteral("get_video_status"));
+      SendCommand(QStringLiteral("get_video_devices"));
+      SendCommand(QStringLiteral("get_audio_status"));
+      SendCommand(QStringLiteral("get_audio_config"));
+      SendCommand(QStringLiteral("get_audio_devices"));
+      SendCommand(QStringLiteral("get_audio_output_devices"));
     }
   });
 
@@ -265,13 +312,30 @@ void MainWindow::OnEvent(const QJsonObject& event) {
     // 等 peer_connection_status 回来再决定是否注册：直接 register 会关闭
     // 已有信令连接并挂断正在进行的通话。
     auto_register_pending_ = auto_register_requested_;
+    roster_requested_ = false;
     Hydrate();
   }
   log_model_->append(event);
   app_state_->apply(event);
+  stats_controller_->OnEvent(event);
   if (name == "peer_connection_status" && auto_register_pending_) {
     if (!app_state_->data().signedIn) RegisterFromBar();
     auto_register_pending_ = false;
+  }
+  // 连接到已登录的 daemon 时，服务器不会重推 roster，需要主动拉一次。
+  if (name == "peer_connection_status" && app_state_->data().signedIn &&
+      !roster_requested_) {
+    roster_requested_ = true;
+    SendCommand(QStringLiteral("get_roster"));
+  }
+  // 选定设备（含水合）后自动拉一次能力，驱动档位列表。
+  if ((name == "video_params" || name == "video_devices" ||
+       name == "video_device") &&
+      !app_state_->data().videoDeviceId.isEmpty() &&
+      app_state_->data().videoDeviceId != caps_requested_for_) {
+    caps_requested_for_ = app_state_->data().videoDeviceId;
+    SendCommand(QStringLiteral("get_video_device_capabilities"),
+                {{"id", caps_requested_for_}});
   }
   if (!log_model_->paused()) log_view_->scrollToBottom();
 }
@@ -319,6 +383,19 @@ void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
   if (!backend_->sendCommand(cmd, params)) {
     AppendLocalLog(QStringLiteral("local.error"),
                    QStringLiteral("命令未发送：%1").arg(cmd));
+    return;
+  }
+  // 消息类命令本地回显：daemon 不会把“自己发出的消息”广播回来。
+  if (cmd == QStringLiteral("data_channel_msg")) {
+    AppendLocalLog(
+        QStringLiteral("local.sent"),
+        QStringLiteral("数据通道已发送: %1").arg(params.value("text").toString()));
+  } else if (cmd == QStringLiteral("signal_msg")) {
+    AppendLocalLog(
+        QStringLiteral("local.sent"),
+        QStringLiteral("信令已发送 #%1: %2")
+            .arg(params.value("peer_id").toInt())
+            .arg(params.value("text").toString()));
   }
 }
 
@@ -372,6 +449,8 @@ void MainWindow::ApplyState() {
   call_panel_->applyState(state);
   video_panel_->applyState(state);
   audio_panel_->applyState(state);
+  diagnostics_panel_->setSnapshot(app_state_->snapshot());
+  diagnostics_panel_->applyState(state);
 
   if (state.remoteShmReady || !state.remoteShm.isEmpty()) {
     video_stage_->setRemoteChannel(state.remoteShm, state.remoteShmReady);
@@ -401,6 +480,32 @@ void MainWindow::ApplyState() {
     status += QStringLiteral(" · %1").arg(state.lastError);
   }
   statusBar()->showMessage(status);
+
+  const bool video_fresh =
+      stats_controller_ != nullptr && stats_controller_->videoFresh();
+  const bool audio_fresh =
+      stats_controller_ != nullptr && stats_controller_->audioFresh();
+  sb_peer_->setText(state.inCall ? QStringLiteral("peer #%1").arg(state.peerId)
+                                 : QStringLiteral("peer –"));
+  sb_fps_->setText(video_fresh && state.videoStats.fps > 0
+                       ? QStringLiteral("fps %1").arg(state.videoStats.fps)
+                       : QStringLiteral("fps –"));
+  sb_bitrate_->setText(
+      video_fresh && state.actualBitrateBps > 0
+          ? QStringLiteral("%1 kbps").arg(state.actualBitrateBps / 1000)
+          : QStringLiteral("码率 –"));
+  const int rtt = video_fresh && state.videoStats.rttMs > 0
+                      ? state.videoStats.rttMs
+                      : audio_fresh ? state.audioStats.remoteRttMs : 0;
+  sb_rtt_->setText(rtt > 0 ? QStringLiteral("rtt %1ms").arg(rtt)
+                           : QStringLiteral("rtt –"));
+  sb_loss_->setText(video_fresh && state.videoStats.packetsLost > 0
+                        ? QStringLiteral("loss %1").arg(state.videoStats.packetsLost)
+                        : QStringLiteral("loss –"));
+  sb_level_->setText(audio_fresh && state.audioStats.recvLevel > 0
+                         ? QStringLiteral("level %1").arg(
+                               state.audioStats.recvLevel, 0, 'f', 2)
+                         : QStringLiteral("level –"));
 }
 
 void MainWindow::setSocketPath(const QString& path) {

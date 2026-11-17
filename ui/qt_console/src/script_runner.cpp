@@ -1,10 +1,12 @@
 #include "script_runner.h"
 
+#include <QAbstractButton>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QRegularExpression>
+#include <QTabWidget>
 #include <QTimer>
 #include <QWidget>
 
@@ -92,6 +94,26 @@ void ScriptRunner::RunNext() {
         Finish(4);
         return;
       }
+      continue;
+    }
+    if (keyword == "click") {
+      auto* button = qobject_cast<QAbstractButton*>(
+          root_->findChild<QWidget*>(rest));
+      if (button == nullptr) {
+        Finish(2);
+        return;
+      }
+      button->click();
+      continue;
+    }
+    if (keyword == "tab") {
+      auto* tabs =
+          root_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+      if (tabs == nullptr) {
+        Finish(2);
+        return;
+      }
+      tabs->setCurrentIndex(rest.toInt());
       continue;
     }
     if (keyword == "expect") {

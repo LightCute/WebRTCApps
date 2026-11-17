@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QTabWidget>
 #include <QTimer>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <string>
 
 #include "main_window.h"
+#include "panels/diagnostics_panel.h"
 #include "script_runner.h"
 #include "theme.h"
 
@@ -63,6 +65,19 @@ int main(int argc, char* argv[]) {
   const std::string script = ParseStr(argc, argv, "script", "");
 
   window.show();
+  const std::string tab = ParseStr(argc, argv, "tab", "");
+  if (!tab.empty()) {
+    if (auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("tabWidget"))) {
+      tabs->setCurrentIndex(std::atoi(tab.c_str()));
+    }
+  }
+  const std::string diag_page = ParseStr(argc, argv, "diag-page", "");
+  if (!diag_page.empty()) {
+    if (auto* diagnostics = window.findChild<DiagnosticsPanel*>(
+            QStringLiteral("diagnosticsTab"))) {
+      diagnostics->selectPage(std::atoi(diag_page.c_str()));
+    }
+  }
   if (auto_connect) window.StartAutoConnect();
   if (auto_register) window.StartAutoRegister();
 

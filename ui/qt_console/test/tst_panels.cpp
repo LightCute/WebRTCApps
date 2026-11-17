@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -35,6 +36,7 @@ class TestPanels : public QObject {
   Q_OBJECT
  private slots:
   void sessionBarInitialEnablement();
+  void connectionDotReflectsSocket();
   void sessionBarRegisterWaitsForStatus();
   void sessionBarRegisterAfterConnect();
   void sessionBarCallEmitsWithIdlePeer();
@@ -46,8 +48,9 @@ class TestPanels : public QObject {
   void videoToggleEmitsOnOff();
   void videoProfileEmitsValues();
   void videoParamsDisabledWhenOff();
-  void videoCaptureEchoesIntoSpins();
+  void videoCaptureSelectsProfile();
   void videoInCallOnlyControls();
+  void videoDeviceChangeRequestsCapabilities();
 
   void audioToggleEmits();
   void audioMuteEmits();
@@ -68,6 +71,22 @@ void TestPanels::sessionBarInitialEnablement() {
   QVERIFY(!reg->isEnabled());
   QVERIFY(!call->isEnabled());
   QVERIFY(!hangup->isEnabled());
+}
+
+void TestPanels::connectionDotReflectsSocket() {
+  SessionBar bar;
+  auto* dot = bar.findChild<QLabel*>(QStringLiteral("connectionDot"));
+  QVERIFY(dot != nullptr);
+  QVERIFY(dot->styleSheet().contains(QStringLiteral("#F85149")));
+
+  AppStateData state;
+  state.socketConnected = true;
+  bar.applyState(state);
+  QVERIFY(dot->styleSheet().contains(QStringLiteral("#3FB950")));
+
+  state.socketConnected = false;
+  bar.applyState(state);
+  QVERIFY(dot->styleSheet().contains(QStringLiteral("#F85149")));
 }
 
 void TestPanels::sessionBarRegisterWaitsForStatus() {
@@ -192,16 +211,16 @@ void TestPanels::videoProfileEmitsValues() {
   AppStateData state;
   state.socketConnected = true;
   state.videoEnabled = true;
+  state.capabilitiesDeviceId = QStringLiteral("synthetic");
+  state.videoProfiles.append({1280, 720, 30});
+  state.videoProfiles.append({640, 480, 30});
   panel.applyState(state);
 
-  auto* width = panel.findChild<QSpinBox*>(QStringLiteral("profileWidth"));
-  auto* height = panel.findChild<QSpinBox*>(QStringLiteral("profileHeight"));
-  auto* fps = panel.findChild<QSpinBox*>(QStringLiteral("profileFps"));
+  auto* combo = panel.findChild<QComboBox*>(QStringLiteral("profileCombo"));
   auto* apply = panel.findChild<QPushButton*>(QStringLiteral("profileApply"));
-  QVERIFY(width && height && fps && apply);
-  width->setValue(640);
-  height->setValue(480);
-  fps->setValue(30);
+  QVERIFY(combo && apply);
+  QCOMPARE(combo->count(), 2);
+  combo->setCurrentIndex(1);
 
   QSignalSpy spy(&panel, &VideoPanel::commandRequested);
   QTest::mouseClick(apply, Qt::LeftButton);
@@ -226,7 +245,7 @@ void TestPanels::videoParamsDisabledWhenOff() {
   QVERIFY(!profile->isEnabled());
 }
 
-void TestPanels::videoCaptureEchoesIntoSpins() {
+void TestPanels::videoCaptureSelectsProfile() {
   VideoPanel panel;
   AppStateData state;
   state.socketConnected = true;
@@ -236,19 +255,50 @@ void TestPanels::videoCaptureEchoesIntoSpins() {
   state.captureFps = 30;
   state.encodeFps = 25;
   state.bitrateKbps = 1500;
+  state.capabilitiesDeviceId = QStringLiteral("synthetic");
+  state.videoProfiles.append({640, 480, 30});
+  state.videoProfiles.append({1280, 720, 30});
   panel.applyState(state);
 
-  auto* width = panel.findChild<QSpinBox*>(QStringLiteral("profileWidth"));
-  auto* height = panel.findChild<QSpinBox*>(QStringLiteral("profileHeight"));
-  auto* fps = panel.findChild<QSpinBox*>(QStringLiteral("profileFps"));
+  auto* combo = panel.findChild<QComboBox*>(QStringLiteral("profileCombo"));
   auto* enc = panel.findChild<QSpinBox*>(QStringLiteral("framerateSpin"));
   auto* bitrate = panel.findChild<QSpinBox*>(QStringLiteral("bitrateSpin"));
-  QVERIFY(width && height && fps && enc && bitrate);
-  QCOMPARE(width->value(), 1280);
-  QCOMPARE(height->value(), 720);
-  QCOMPARE(fps->value(), 30);
+  QVERIFY(combo && enc && bitrate);
+  QCOMPARE(combo->currentIndex(), 1);
+  QVERIFY(combo->currentText().contains(QStringLiteral("1280")));
   QCOMPARE(enc->value(), 25);
   QCOMPARE(bitrate->value(), 1500);
+}
+
+void TestPanels::videoDeviceChangeRequestsCapabilities() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.videoEnabled = true;
+  VideoDeviceInfo dev;
+  dev.id = QStringLiteral("synthetic");
+  dev.name = QStringLiteral("Synthetic");
+  state.videoDevices.append(dev);
+  VideoDeviceInfo cam;
+  cam.id = QStringLiteral("v4l2:cam2");
+  cam.name = QStringLiteral("Camera 2");
+  state.videoDevices.append(cam);
+  panel.applyState(state);
+
+  auto* combo = panel.findChild<QComboBox*>(QStringLiteral("videoDeviceCombo"));
+  QVERIFY(combo != nullptr);
+  QSignalSpy spy(&panel, &VideoPanel::commandRequested);
+  combo->setCurrentIndex(1);
+  bool saw_caps = false;
+  for (int i = 0; i < spy.count(); ++i) {
+    if (spy.at(i).at(0).toString() ==
+        QStringLiteral("get_video_device_capabilities")) {
+      saw_caps = true;
+      QCOMPARE(spy.at(i).at(1).value<QVariantMap>().value("id").toString(),
+               QStringLiteral("v4l2:cam2"));
+    }
+  }
+  QVERIFY(saw_caps);
 }
 
 void TestPanels::audioToggleEmits() {

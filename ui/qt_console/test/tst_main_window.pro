@@ -16,9 +16,14 @@ SOURCES += \
     $$PWD/../src/raw_console.cpp \
     $$PWD/../src/video_stage.cpp \
     $$PWD/../src/session_bar.cpp \
+    $$PWD/../src/device_label.cpp \
     $$PWD/../src/panels/call_panel.cpp \
     $$PWD/../src/panels/video_panel.cpp \
-    $$PWD/../src/panels/audio_panel.cpp
+    $$PWD/../src/panels/audio_panel.cpp \
+    $$PWD/../src/panels/diagnostics_panel.cpp \
+    $$PWD/../src/panels/diagnostics_pages.cpp \
+    $$PWD/../src/sparkline.cpp \
+    $$PWD/../src/stats_controller.cpp
 
 HEADERS += \
     $$PWD/../src/main_window.h \
@@ -29,6 +34,11 @@ HEADERS += \
     $$PWD/../src/raw_console.h \
     $$PWD/../src/video_stage.h \
     $$PWD/../src/session_bar.h \
+    $$PWD/../src/device_label.h \
     $$PWD/../src/panels/call_panel.h \
     $$PWD/../src/panels/video_panel.h \
-    $$PWD/../src/panels/audio_panel.h
+    $$PWD/../src/panels/audio_panel.h \
+    $$PWD/../src/panels/diagnostics_panel.h \
+    $$PWD/../src/panels/diagnostics_pages.h \
+    $$PWD/../src/sparkline.h \
+    $$PWD/../src/stats_controller.h

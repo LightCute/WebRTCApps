@@ -29,10 +29,10 @@ SessionBar::SessionBar(QWidget* parent) : QWidget(parent) {
   layout->setContentsMargins(8, 4, 8, 4);
   layout->setSpacing(4);
 
-  auto* dot = new QLabel(QStringLiteral("●"));
-  dot->setObjectName(QStringLiteral("connectionDot"));
-  dot->setStyleSheet("QLabel { color:#F85149; }");
-  layout->addWidget(dot);
+  dot_ = new QLabel(QStringLiteral("●"));
+  dot_->setObjectName(QStringLiteral("connectionDot"));
+  dot_->setStyleSheet("QLabel { color:#F85149; }");
+  layout->addWidget(dot_);
 
   socket_edit_ = new QLineEdit(this);
   socket_edit_->setObjectName(QStringLiteral("socketEdit"));
@@ -201,6 +201,8 @@ void SessionBar::applyState(const AppStateData& state) {
   in_call_ = state.inCall;
   my_id_ = state.myId;
 
+  dot_->setStyleSheet(connected_ ? "QLabel { color:#3FB950; }"
+                                 : "QLabel { color:#F85149; }");
   connect_button_->setText(connected_ ? QStringLiteral("断开")
                                       : QStringLiteral("连接"));
   socket_edit_->setEnabled(!connected_);

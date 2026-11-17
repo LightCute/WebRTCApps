@@ -1,23 +1,62 @@
 #include "event_log_model.h"
 
 #include <QJsonDocument>
+#include <QSet>
 #include <QTime>
 
 namespace {
 
 constexpr int kMaxEntries = 5000;
 constexpr int kMaxJsonChars = 16 * 1024;
+constexpr int kMaxSummaryChars = 240;
+
+QString ScalarText(const QJsonValue& value) {
+  if (value.isBool()) {
+    return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+  }
+  if (value.isDouble()) {
+    return QString::number(value.toDouble(), 'g', 12);
+  }
+  return value.toString();
+}
 
 QString SummaryOf(const QJsonObject& event) {
-  for (const char* key : {"code", "state", "result", "channel", "name"}) {
-    const QString value = event.value(QLatin1String(key)).toString();
-    if (!value.isEmpty()) return value;
+  const QString name = event.value("event").toString();
+  // 消息类事件直接把正文放进摘要，操作员一眼能看到收/发内容。
+  if (name == "data_channel_msg") {
+    return event.value("text").toString();
   }
-  if (event.contains("enabled")) {
-    return event.value("enabled").toBool() ? QStringLiteral("on")
-                                           : QStringLiteral("off");
+  if (name == "signal_client.message") {
+    return QStringLiteral("from #%1: %2")
+        .arg(event.value("from").toInt())
+        .arg(event.value("text").toString());
   }
-  return QString();
+
+  static const char* const kOrder[] = {
+      "from",   "code",   "msg",     "state",  "result", "id",
+      "name",   "channel", "enabled", "width",  "height", "fps",
+      "bitrate_kbps", "device_id", "text"};
+  QSet<QString> used;
+  QStringList parts;
+  auto append = [&parts, &used](const QString& key, const QJsonValue& value) {
+    if (used.contains(key)) return;
+    if (!(value.isBool() || value.isDouble() || value.isString())) return;
+    parts << QStringLiteral("%1=%2").arg(key, ScalarText(value));
+    used.insert(key);
+  };
+  for (const char* key : kOrder) {
+    if (!event.contains(QLatin1String(key))) continue;
+    append(QLatin1String(key), event.value(QLatin1String(key)));
+  }
+  for (auto it = event.begin(); it != event.end(); ++it) {
+    if (it.key() == "event") continue;
+    append(it.key(), it.value());
+  }
+  QString summary = parts.join(QLatin1Char(' '));
+  if (summary.size() > kMaxSummaryChars) {
+    summary = summary.left(kMaxSummaryChars) + QStringLiteral("…");
+  }
+  return summary;
 }
 
 }  // namespace
@@ -43,6 +82,8 @@ QVariant EventLogModel::data(const QModelIndex& index, int role) const {
     case SummaryRole:
       return entry.summary;
     case JsonRole:
+      return entry.json;
+    case Qt::ToolTipRole:
       return entry.json;
     case Qt::DisplayRole:
       return entry.time + "  " + entry.event +

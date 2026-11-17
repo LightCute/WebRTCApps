@@ -1,5 +1,7 @@
 #include "video_panel.h"
 
+#include "device_label.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
@@ -33,24 +35,12 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   capture_form->addRow(QStringLiteral("设备"), device_);
 
   auto* profile_row = new QHBoxLayout();
-  width_ = new QSpinBox(capture_box);
-  width_->setObjectName(QStringLiteral("profileWidth"));
-  width_->setRange(160, 4096);
-  height_ = new QSpinBox(capture_box);
-  height_->setObjectName(QStringLiteral("profileHeight"));
-  height_->setRange(120, 2160);
-  capture_fps_ = new QSpinBox(capture_box);
-  capture_fps_->setObjectName(QStringLiteral("profileFps"));
-  capture_fps_->setRange(1, 120);
+  profile_combo_ = new QComboBox(capture_box);
+  profile_combo_->setObjectName(QStringLiteral("profileCombo"));
   profile_apply_ = new QPushButton(QStringLiteral("应用档位"), capture_box);
   profile_apply_->setObjectName(QStringLiteral("profileApply"));
-  profile_row->addWidget(width_);
-  profile_row->addWidget(new QLabel(QStringLiteral("×"), capture_box));
-  profile_row->addWidget(height_);
-  profile_row->addWidget(new QLabel(QStringLiteral("@"), capture_box));
-  profile_row->addWidget(capture_fps_);
+  profile_row->addWidget(profile_combo_, 1);
   profile_row->addWidget(profile_apply_);
-  profile_row->addStretch(1);
   capture_form->addRow(QStringLiteral("档位"), profile_row);
   layout->addWidget(capture_box);
 
@@ -96,13 +86,10 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   auto* misc_box = new QGroupBox(QStringLiteral("统计与渲染"), this);
   auto* misc_layout = new QVBoxLayout(misc_box);
   auto* stats_row = new QHBoxLayout();
-  stats_ = new QCheckBox(QStringLiteral("周期统计"), misc_box);
-  stats_->setObjectName(QStringLiteral("videoStatsCheck"));
   keyframe_ = new QPushButton(QStringLiteral("强制关键帧"), misc_box);
   keyframe_->setObjectName(QStringLiteral("keyframeButton"));
   render_refresh_ = new QPushButton(QStringLiteral("刷新段名"), misc_box);
   render_refresh_->setObjectName(QStringLiteral("renderRefresh"));
-  stats_row->addWidget(stats_);
   stats_row->addWidget(keyframe_);
   stats_row->addWidget(render_refresh_);
   stats_row->addStretch(1);
@@ -126,12 +113,17 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
           [this](int) {
             if (syncing_) return;
             const QString id = device_->currentData().toString();
-            if (!id.isEmpty()) Emit("set_video_device", {{"id", id}});
+            if (id.isEmpty()) return;
+            Emit("set_video_device", {{"id", id}});
+            // 选定摄像头后立即拉能力，档位列表由能力决定。
+            Emit("get_video_device_capabilities", {{"id", id}});
           });
   connect(profile_apply_, &QPushButton::clicked, this, [this] {
-    Emit("set_video_profile", {{"width", width_->value()},
-                               {"height", height_->value()},
-                               {"fps", capture_fps_->value()}});
+    const QVariantList option = profile_combo_->currentData().toList();
+    if (option.size() != 3) return;
+    Emit("set_video_profile", {{"width", option.at(0).toInt()},
+                               {"height", option.at(1).toInt()},
+                               {"fps", option.at(2).toInt()}});
   });
   connect(bitrate_apply_, &QPushButton::clicked, this, [this] {
     Emit("set_bitrate", {{"kbps", bitrate_->value()}});
@@ -141,10 +133,6 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   });
   connect(degradation_apply_, &QPushButton::clicked, this, [this] {
     Emit("set_degradation", {{"mode", degradation_->currentText()}});
-  });
-  connect(stats_, &QCheckBox::toggled, this, [this](bool on) {
-    if (syncing_) return;
-    Emit("set_video_stats", {{"enabled", on}});
   });
   connect(keyframe_, &QPushButton::clicked, this,
           [this] { Emit("request_keyframe"); });
@@ -173,7 +161,10 @@ void VideoPanel::applyState(const AppStateData& state) {
   const QString current_device = device_->currentData().toString();
   device_->clear();
   for (const auto& dev : state.videoDevices) {
-    device_->addItem(dev.name.isEmpty() ? dev.id : dev.name, dev.id);
+    QString label = DeviceLabel(dev.name, dev.id);
+    if (dev.synthetic) label += QStringLiteral("（合成）");
+    device_->addItem(label, dev.id);
+    device_->setItemData(device_->count() - 1, dev.id, Qt::ToolTipRole);
     if (dev.id == state.videoDeviceId) {
       device_->setCurrentIndex(device_->count() - 1);
     }
@@ -184,9 +175,27 @@ void VideoPanel::applyState(const AppStateData& state) {
   }
   device_->setEnabled(socket_connected_);
 
-  if (state.captureWidth > 0) width_->setValue(state.captureWidth);
-  if (state.captureHeight > 0) height_->setValue(state.captureHeight);
-  if (state.captureFps > 0) capture_fps_->setValue(state.captureFps);
+  // 档位列表来自设备能力（selectable 的尺寸+帧率组合）。
+  profile_combo_->clear();
+  for (const auto& option : state.videoProfiles) {
+    profile_combo_->addItem(
+        QStringLiteral("%1×%2@%3")
+            .arg(option.width)
+            .arg(option.height)
+            .arg(option.fps),
+        QVariantList{option.width, option.height, option.fps});
+  }
+  if (state.captureWidth > 0 && profile_combo_->count() > 0) {
+    for (int i = 0; i < profile_combo_->count(); ++i) {
+      const QVariantList value = profile_combo_->itemData(i).toList();
+      if (value.size() == 3 && value.at(0).toInt() == state.captureWidth &&
+          value.at(1).toInt() == state.captureHeight &&
+          value.at(2).toInt() == state.captureFps) {
+        profile_combo_->setCurrentIndex(i);
+        break;
+      }
+    }
+  }
   if (state.bitrateKbps > 0) bitrate_->setValue(state.bitrateKbps);
   if (state.encodeFps > 0) encode_fps_->setValue(state.encodeFps);
   if (!state.degradation.isEmpty()) {
@@ -194,10 +203,8 @@ void VideoPanel::applyState(const AppStateData& state) {
     if (index >= 0) degradation_->setCurrentIndex(index);
   }
 
-  profile_apply_->setEnabled(video_enabled_);
-  width_->setEnabled(video_enabled_);
-  height_->setEnabled(video_enabled_);
-  capture_fps_->setEnabled(video_enabled_);
+  profile_combo_->setEnabled(video_enabled_ && profile_combo_->count() > 0);
+  profile_apply_->setEnabled(video_enabled_ && profile_combo_->count() > 0);
   // 编码参数与关键帧在 daemon 侧只允许通话中设置。
   const bool encode_ok = video_enabled_ && in_call_;
   bitrate_->setEnabled(encode_ok);
@@ -207,7 +214,6 @@ void VideoPanel::applyState(const AppStateData& state) {
   degradation_->setEnabled(encode_ok);
   degradation_apply_->setEnabled(encode_ok);
   keyframe_->setEnabled(encode_ok);
-  stats_->setEnabled(video_enabled_);
 
   QString text = video_enabled_ ? QStringLiteral("视频已开启")
                                 : QStringLiteral("视频已关闭");

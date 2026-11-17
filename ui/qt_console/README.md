@@ -34,14 +34,21 @@ make -j$(nproc)
 | `--screenshot <png> --screenshot-after-ms <n>` | 定时截图 |
 | `--exit-after-ms <n>` | 定时退出（测试兜底） |
 | `--size <WxH>` | 初始窗口尺寸（测试用） |
+| `--tab <n>` | 启动时切到指定 tab（测试用） |
+| `--diag-page <n>` | 诊断页启动时选中第 n 张导航卡（测试用） |
 
 ## 命令面板
 
 - 通栏会话栏：socket、注册、roster/呼叫/挂断、状态胶囊。
 - 通话 tab：状态卡、roster、呼叫/挂断、ICE、数据通道/信令消息、连接统计。
 - 视频 tab：开关、设备、采集档位、码率/帧率/降级、统计、关键帧、SHM 段名。
-- 音频 tab：开关、录音/播放设备、扬声器硬开关/静音/音量、AEC/NS/AGC、统计。
-- 事件日志：全部/信令/媒体/错误过滤，暂停/清空。
+- 音频 tab：开关、录音/播放设备、扬声器硬开关/静音/音量、AEC/NS/AGC。
+- 诊断 tab：选中后占满主区。左侧六张导航卡（连接与 ICE / 连接统计 / 视频 / 音频 / 设备 / 原始数据），右侧为选中页的大详情。三层口径：
+  - 状态/参数：`peer_connection_status`/`get_ice_config`/`get_video_status`/`get_audio_status`/`get_audio_config`/设备列表。
+  - 性能快照：`get_stats`，按“本机接收/本机发送/远端反馈”展示（视频含 `frames_decoded/frames_dropped`）。
+  - 周期性能：`set_video_stats`/`set_audio_stats`，页首动作区开关 + 间隔 + 状态（未开启/等待通话/收集中/过期）。
+- 事件日志：全部/信令/媒体/错误过滤，暂停/清空；每行显示关键字段，tooltip 为完整 JSON。
+- 设备下拉统一显示 `名称 · 稳定短标识`（视频为端口链，音频为短哈希）；诊断页设备表显示完整 ID 与可用/默认标记。
 - 原始命令台：JSON/文本切换、历史（↑↓）、命令名补全；41 条命令全部可发。
 
 原始命令台 JSON 模式输入命令行（如 `call 42`、`set_audio_device USB MIC Mono`），由共享参数表编码成 JSON；整行以 `{` 开头时按完整 JSON 原样发送。文本模式整行原样发送。
@@ -57,6 +64,7 @@ screenshot /tmp/ui.png
 exit 0
 ```
 
+- `click <objectName>` 点击按钮/复选框；`tab <n>` 切换主 tab（测试用）。
 - `expect` 路径来自 `AppState::snapshot()`（`state.` 前缀可省略），操作符 `==` / `!=`，默认 5 秒超时。
 - 退出码：0 成功，2 脚本/命令错误，3 expect 超时，4 截图失败。
 

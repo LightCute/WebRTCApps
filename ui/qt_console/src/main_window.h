@@ -23,7 +23,9 @@ class RawConsole;
 class SessionBar;
 class VideoPanel;
 class AudioPanel;
+class DiagnosticsPanel;
 class VideoStage;
+class StatsController;
 
 // 单窗口控制台：会话栏 + 视频占位 + 四 tab + 日志 + 原始命令。
 class MainWindow : public QMainWindow {
@@ -68,6 +70,8 @@ class MainWindow : public QMainWindow {
   CallPanel* call_panel_ = nullptr;
   VideoPanel* video_panel_ = nullptr;
   AudioPanel* audio_panel_ = nullptr;
+  DiagnosticsPanel* diagnostics_panel_ = nullptr;
+  StatsController* stats_controller_ = nullptr;
   EventLogModel* log_model_ = nullptr;
   QListView* log_view_ = nullptr;
   RawConsole* raw_console_ = nullptr;
@@ -75,12 +79,21 @@ class MainWindow : public QMainWindow {
   QPushButton* pause_button_ = nullptr;
   QPushButton* clear_button_ = nullptr;
   VideoStage* video_stage_ = nullptr;
+  class QSplitter* main_splitter_ = nullptr;
   QTabWidget* tabs_ = nullptr;
+  QLabel* sb_peer_ = nullptr;
+  QLabel* sb_fps_ = nullptr;
+  QLabel* sb_bitrate_ = nullptr;
+  QLabel* sb_rtt_ = nullptr;
+  QLabel* sb_loss_ = nullptr;
+  QLabel* sb_level_ = nullptr;
   bool auto_register_requested_ = false;
   bool auto_register_pending_ = false;
   bool want_connected_ = false;
+  bool roster_requested_ = false;
   QTimer* reconnect_timer_ = nullptr;
   int reconnect_delay_ms_ = 2000;
+  QString caps_requested_for_;
 };
 
 #endif  // QT_CONSOLE_MAIN_WINDOW_H_

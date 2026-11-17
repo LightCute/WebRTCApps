@@ -7,6 +7,7 @@ INCLUDEPATH += $$PWD/../src
 SOURCES += \
     $$PWD/tst_panels.cpp \
     $$PWD/../src/app_state.cpp \
+    $$PWD/../src/device_label.cpp \
     $$PWD/../src/session_bar.cpp \
     $$PWD/../src/panels/call_panel.cpp \
     $$PWD/../src/panels/video_panel.cpp \

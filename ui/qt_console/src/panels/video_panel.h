@@ -29,9 +29,7 @@ class VideoPanel : public QWidget {
   QPushButton* toggle_ = nullptr;
   QLabel* status_ = nullptr;
   QComboBox* device_ = nullptr;
-  QSpinBox* width_ = nullptr;
-  QSpinBox* height_ = nullptr;
-  QSpinBox* capture_fps_ = nullptr;
+  QComboBox* profile_combo_ = nullptr;
   QPushButton* profile_apply_ = nullptr;
   QSpinBox* bitrate_ = nullptr;
   QPushButton* bitrate_apply_ = nullptr;
@@ -39,7 +37,6 @@ class VideoPanel : public QWidget {
   QPushButton* framerate_apply_ = nullptr;
   QComboBox* degradation_ = nullptr;
   QPushButton* degradation_apply_ = nullptr;
-  QCheckBox* stats_ = nullptr;
   QPushButton* keyframe_ = nullptr;
   QPushButton* render_refresh_ = nullptr;
   QLabel* render_info_ = nullptr;

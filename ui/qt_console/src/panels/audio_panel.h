@@ -39,7 +39,6 @@ class AudioPanel : public QWidget {
   QCheckBox* aec_ = nullptr;
   QCheckBox* ns_ = nullptr;
   QCheckBox* agc_ = nullptr;
-  QCheckBox* stats_ = nullptr;
   QTimer* volume_timer_ = nullptr;
 
   bool syncing_ = false;
