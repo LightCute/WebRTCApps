@@ -583,6 +583,32 @@ python3 test/audio_stats_test.py
 
 输出：`audio stats test ok`。
 
+## 34b. 远端音频播放 `audio_render_test.py`
+
+```bash
+python3 test/audio_render_test.py
+```
+
+Pulse null sink / pipe source，不依赖真实麦克风/扬声器。验证 ADM 自动播放、输出设备
+选择（运行时）、音量/静音状态、playout 统计。
+
+| 覆盖内容 | 结果 |
+|---|---|
+| A1 发送端 pipe source 1kHz tone → 接收端 RTP `audio_level>0`，ADM `playout.delay_ms>0` 且 `output_device=wc_sink2` | 通过 |
+| A2 `set_audio_output_device wc_sink3` → 状态回显；`default` → 状态回显 | 通过 |
+| A3 `speaker_volume 0/80`、`speaker_muted on/off` → `audio_config` 状态回显 | 通过 |
+| A4 `audio_stats.playout` 含 `underruns/delay_ms/playing/output_device` | 通过 |
+| A5 硬停/启 playout：`speaker_off` → `speaker_enabled=false`、`playout.playing=false`、`recv` 继续；`speaker_on` → `playing=true` | 通过 |
+| A6 软静音：`speaker_mute on/off` → `speaker_state.muted` 切换，`playout.playing` 保持 true | 通过 |
+| A7 硬开关跨通话：`speaker_off` → `leave` → 重呼 → 仍 `speaker_enabled=false`/`playing=false`；`speaker_on` 恢复 | 通过 |
+| A8 输出 sink 消失：选中 `wc_sink2` 后 `pactl unload-module` 删除 → `get_audio_output_devices` 惰性检查 → `audio_output_device_lost` + 回退 `default`，`playout.playing` 继续 | 通过 |
+
+输出：`audio render test ok`。
+
+**环境说明**：本机 Pulse 由 PipeWire 承载，null sink monitor 的 `parec` 抓流不稳定；
+本测试以 RTP `audio_level` + ADM `playout.delay_ms/Playing` + 输出设备/音量/静音状态作为
+验收。物理扬声器/板卡 A5 与 A/V 同步 A6 按计划暂不做。
+
 ## 35. SHM 视频渲染 `shm_render_test.py`
 
 ```bash

@@ -346,6 +346,12 @@ struct EngineObserver {
   virtual void OnAudioOutputDeviceChanged(const std::string& id,
                                           const std::string& name,
                                           bool success) {}
+  // 播放设备集合变化（热插拔；reason: device_added/device_removed）。
+  virtual void OnAudioOutputDevicesChanged(
+      const std::vector<webrtc_media::AudioDeviceInfo>& devices,
+      const std::string& current, const std::string& reason) {}
+  // 当前播放设备消失（随后会回退 default）。
+  virtual void OnAudioOutputDeviceLost(const std::string& id) {}
   // 扬声器状态：enabled=硬开关（playout），muted=软静音。
   virtual void OnSpeakerState(bool enabled, bool muted, bool success) {}
   // 热插拔：设备集合变化（reason: device_added / device_removed）。

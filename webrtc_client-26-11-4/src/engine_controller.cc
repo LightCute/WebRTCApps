@@ -620,6 +620,22 @@ void EngineController::OnSpeakerState(bool enabled, bool muted, bool success) {
   Send(SerializeJson(v));
 }
 
+void EngineController::OnAudioOutputDevicesChanged(
+    const std::vector<webrtc_media::AudioDeviceInfo>& devices,
+    const std::string& current, const std::string& reason) {
+  Json::Value v = Event("audio_output_devices_changed");
+  v["current"] = current;
+  v["reason"] = reason;
+  v["devices"] = AudioDevicesToJson(devices);
+  Send(SerializeJson(v));
+}
+
+void EngineController::OnAudioOutputDeviceLost(const std::string& id) {
+  Json::Value v = Event("audio_output_device_lost");
+  v["id"] = id;
+  Send(SerializeJson(v));
+}
+
 void EngineController::OnAudioDevicesChanged(
     const std::vector<webrtc_media::AudioDeviceInfo>& devices,
     const std::string& current, const std::string& reason) {

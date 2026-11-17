@@ -120,6 +120,8 @@ bool webrtc_engine::Start() {
   // 音频设备热插拔监听。基线在 ADM 首次创建时建立（可能晚于 Start）。
   audio_devices_baseline_initialized_ = false;
   known_audio_device_ids_.clear();
+  audio_output_devices_baseline_initialized_ = false;
+  known_audio_output_device_ids_.clear();
   audio_device_monitor_ = std::make_unique<webrtc_media::AudioDeviceMonitor>();
   if (!audio_device_monitor_->Start([this] {
         if (!signaling_thread_) {
@@ -704,6 +706,12 @@ void webrtc_engine::HandleAudioDevicesChanged() {
   const auto devices = worker_thread_->BlockingCall([this] {
     return webrtc_media::EnumerateRecordingDevices(adm_.get());
   });
+  const auto outputs = worker_thread_->BlockingCall([this] {
+    return webrtc_media::EnumeratePlayoutDevices(adm_.get());
+  });
+  // 输出 sink 的变化独立于录音设备，先检查（即使录音无变化）。
+  HandleAudioOutputDevicesChanged(outputs);
+
   std::set<std::string> ids;
   for (const auto& device : devices) {
     if (!IsDefaultAudioAlias(device.name)) {
@@ -752,6 +760,81 @@ void webrtc_engine::HandleAudioDevicesChanged() {
   }
   if (audio_enabled_ && peer_connection_ && audio_sender_) {
     AudioOffImpl();
+  }
+}
+
+void webrtc_engine::HandleAudioOutputDevicesChanged(
+    const std::vector<webrtc_media::AudioDeviceInfo>& devices) {
+  std::set<std::string> ids;
+  for (const auto& device : devices) {
+    if (!device.is_default && !device.id.empty()) {
+      ids.insert(device.id);
+    }
+  }
+  if (!audio_output_devices_baseline_initialized_) {
+    known_audio_output_device_ids_ = ids;
+    audio_output_devices_baseline_initialized_ = true;
+    return;
+  }
+  bool added = false;
+  bool removed = false;
+  for (const auto& id : ids) {
+    if (known_audio_output_device_ids_.find(id) ==
+        known_audio_output_device_ids_.end()) {
+      added = true;
+    }
+  }
+  for (const auto& id : known_audio_output_device_ids_) {
+    if (ids.find(id) == ids.end()) {
+      removed = true;
+    }
+  }
+  if (!added && !removed) {
+    return;
+  }
+  known_audio_output_device_ids_ = ids;
+  const std::string reason = removed ? "device_removed" : "device_added";
+  const std::string current =
+      audio_output_device_id_.empty() ? "default" : audio_output_device_id_;
+  RTC_LOG(LS_INFO) << "Audio output devices changed: reason=" << reason
+                   << " current=" << current;
+  if (engine_observer_) {
+    engine_observer_->OnAudioOutputDevicesChanged(devices, current, reason);
+  }
+  const bool current_lost =
+      !audio_output_device_id_.empty() &&
+      audio_output_device_id_ != "default" &&
+      ids.find(audio_output_device_id_) == ids.end();
+  if (!current_lost) {
+    return;
+  }
+  const std::string lost = audio_output_device_id_;
+  if (engine_observer_) {
+    engine_observer_->OnAudioOutputDeviceLost(lost);
+  }
+  // 输出丢失只回退默认 sink，不关闭音频轨/通话。
+  if (!SetAudioOutputDeviceImpl("default")) {
+    RTC_LOG(LS_ERROR) << "Audio output fallback to default failed";
+  }
+}
+
+void webrtc_engine::CheckAudioOutputDevice(
+    const std::vector<webrtc_media::AudioDeviceInfo>& devices) {
+  if (audio_output_device_id_.empty() || audio_output_device_id_ == "default") {
+    return;
+  }
+  for (const auto& device : devices) {
+    if (!device.is_default && device.id == audio_output_device_id_) {
+      return;
+    }
+  }
+  const std::string lost = audio_output_device_id_;
+  RTC_LOG(LS_WARNING) << "Audio output device missing: " << lost;
+  if (engine_observer_) {
+    engine_observer_->OnAudioOutputDeviceLost(lost);
+  }
+  if (!SetAudioOutputDeviceImpl("default")) {
+    RTC_LOG(LS_ERROR) << "Audio output lazy fallback to default failed";
   }
 }
 
@@ -880,6 +963,8 @@ void webrtc_engine::GetAudioOutputDevicesImpl() {
       return webrtc_media::EnumeratePlayoutDevices(adm_.get());
     });
   }
+  // 惰性检查：虚拟 sink（null/pipe）卸载不会产生 sound uevent，查询时兜底回退。
+  CheckAudioOutputDevice(devices);
   const std::string current =
       audio_output_device_id_.empty() ? "default" : audio_output_device_id_;
   if (engine_observer_) {
@@ -2346,6 +2431,19 @@ bool webrtc_engine::InitializePeerConnectionFactoryImpl() {
     }
     audio_devices_baseline_initialized_ = true;
   }
+  // 播放设备基线（sink 热插拔对比用；排除 default 别名）。
+  if (!audio_output_devices_baseline_initialized_ && adm_) {
+    const auto outputs = worker_thread_->BlockingCall([this] {
+      return webrtc_media::EnumeratePlayoutDevices(adm_.get());
+    });
+    known_audio_output_device_ids_.clear();
+    for (const auto& device : outputs) {
+      if (!device.is_default && !device.id.empty()) {
+        known_audio_output_device_ids_.insert(device.id);
+      }
+    }
+    audio_output_devices_baseline_initialized_ = true;
+  }
   // 注入「可捕获 APM 实例」的 builder，供运行时 AEC/NS/AGC 开关使用。
   webrtc_media::ConfigureAudioProcessing(deps, &apm_);
   // 软件静音：采集帧进入编码前清零（RTP 继续发静音包）。
@@ -2570,6 +2668,8 @@ void webrtc_engine::ClosePeerConnection() {
   }
   audio_devices_baseline_initialized_ = false;
   known_audio_device_ids_.clear();
+  audio_output_devices_baseline_initialized_ = false;
+  known_audio_output_device_ids_.clear();
   peer_id_ = -1;
   is_offerer_ = false;
   is_connected_ = false;

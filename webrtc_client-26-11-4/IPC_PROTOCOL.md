@@ -104,6 +104,8 @@
 | `audio_device` | `id`,`name`,`result` | 录音设备选择结果（空闲记住；通话中立即切换，失败保留原设备） |
 | `audio_output_devices` | `current`,`devices[]` | 播放设备列表（Pulse sink）：`index`/`id`（稳定 sink name）/`name`/`available`/`hardware_sample_rate`/`hardware_channels`/`is_default`。`current` 为空/`default` = 系统默认 |
 | `audio_output_device` | `id`,`name`,`result` | 播放设备切换结果（`default` = 跟随系统默认；显式 id 只路由 daemon 流，不改系统默认；失败回滚） |
+| `audio_output_devices_changed` | `devices[]`,`current`,`reason` | 输出 sink 热插拔（netlink sound/usb；虚拟 sink 卸载由查询时的惰性检查兜底）。`reason`=`device_added`/`device_removed`；**插回只通知，不自动切回** |
+| `audio_output_device_lost` | `id` | 当前选中的输出 sink 消失；随后自动回退 `default`（发 `audio_output_device{id:"default",result}`），**不关闭音频轨/通话** |
 | `audio_processing` | `aec`,`ns`,`agc` | AEC/降噪/AGC 运行时开关回显（`set_audio_processing`，不重协商；旧接口） |
 | `audio_config` | `processing`（全量 APM 配置树）、`source`（AudioOptions）、`pending_source[]`、`device` | 完整音频配置（`get_audio_config` / `set_audio_config`）。`device` 含 `device_id/device_name/in_call/has_device_module/mic_muted/speaker_volume(_available)/speaker_muted(_available)/speaker_enabled/recording_sample_rate/playout_sample_rate/stereo_recording/stereo_playout` |
 | `audio_devices_changed` | `devices[]`,`current`,`reason` | **热插拔**：`reason`=`device_added`/`device_removed`。仅通知，不自动切换 |
@@ -201,6 +203,7 @@
    - `audio_on/off`：空闲记住 + 通话中实时切换；`set_audio_device` 空闲记住、通话中立即切换（短暂采集中断，不重协商；失败回滚原设备）。
    - 远端音频由 ADM（PulseAudio）自动播放；`audio_on/off` 只控制本端麦克风发送。`set_audio_output_device` 控制播放 sink：`default` 用系统默认 sink，显式 id 只路由 daemon 的音频流（不改系统默认）；音量用 `set_audio_config speaker_volume`。
    - **扬声器两级控制**：`speaker_mute on|off` 是软静音（ADM playout 继续，AEC 保留播放参考）；`speaker_on/off` 是硬停/启 playout（`StopPlayout`/`StartPlayout`，省资源但 AEC 失去参考，重新打开需短暂重新收敛）。硬开关跨通话保持，新通话远端音频出现时会自动应用。A/V 同步本阶段不做。
+   - **输出 sink 热插拔**：沿用 `AudioDeviceMonitor`（netlink sound/usb）同时枚举录音/播放设备；显式选中的 sink 消失 → `audio_output_device_lost` + 回退 `default`，插回只通知。虚拟 sink（null/pipe）卸载没有 uevent，`get_audio_output_devices` 查询时做惰性检查兜底。录音设备丢失仍关闭音频轨（策略 A）；输出丢失不回退关闭通话。
    - `set_audio_config` 的 key 与 `webrtc::AudioProcessing::Config` 点号路径一致（如 `noise_suppression.level`、`gain_controller1.mode`、`gain_controller2.fixed_digital.gain_db`、`pre_amplifier.fixed_gain_factor`、`high_pass_filter.enabled`、`transient_suppression.enabled`、`capture_level_adjustment.*`）；**pipeline 字段不暴露**。别名：`aec`/`ns`/`ns_level`/`agc`/`agc_mode`/`hpf`/`transient`/`agc2`。冲突自动裁决：开 AGC2 自动关 AGC1；开 `capture_level_adjustment` 自动关 `pre_amplifier`；AEC 强制 HPF。
    - `source.*`（`stereo_swapping`、`jitter_max_packets`、`jitter_fast_accelerate`、`jitter_min_delay_ms`、`init_recording_on_send`）存 pending，下次建音轨（`audio_on` / 下次 call）生效，`pending_source` 回显。
    - `mic_muted` 是**软件静音**（采集帧清零，RTP 继续发静音包，只影响本进程）；`speaker_volume`/`speaker_muted` 走 ADM，是 **Pulse sink 级（系统范围）**，会影响同一 sink 的其他应用。

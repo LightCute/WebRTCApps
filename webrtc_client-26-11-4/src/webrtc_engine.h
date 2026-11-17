@@ -387,6 +387,10 @@ class webrtc_engine : public SignalingClientObserver,
   void ApplySelectedAudioDevice();  // worker 线程按名字设置录音设备
   void ReapplyAudioProcessing();    // worker 线程重新应用 APM 配置（音轨重建后）
   void HandleAudioDevicesChanged();  // signaling 线程：热插拔后重新枚举
+  void HandleAudioOutputDevicesChanged(
+      const std::vector<webrtc_media::AudioDeviceInfo>& devices);
+  void CheckAudioOutputDevice(
+      const std::vector<webrtc_media::AudioDeviceInfo>& devices);
   void RefreshSpeakerState();       // worker 线程读取扬声器音量/静音
   void RefreshDeviceState();        // worker 线程读取采样率/声道
   void SetSpeakerVolumePercent(int percent);  // worker 线程设置 0..100
@@ -475,6 +479,8 @@ class webrtc_engine : public SignalingClientObserver,
   std::unique_ptr<webrtc_media::AudioDeviceMonitor> audio_device_monitor_;
   std::set<std::string> known_audio_device_ids_;
   bool audio_devices_baseline_initialized_ = false;
+  std::set<std::string> known_audio_output_device_ids_;
+  bool audio_output_devices_baseline_initialized_ = false;
   // 周期性音频统计。
   bool audio_stats_enabled_ = false;
   int audio_stats_interval_ms_ = 2000;

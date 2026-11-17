@@ -432,6 +432,37 @@ def main():
             timeout=10)
         print("A7 hard switch persists across call (off → re-call → off → on) OK")
 
+        # A8 输出 sink 消失：查询触发惰性检查 → lost + 回退 default
+        drop_event(answerer, "audio_output_device_lost")
+        drop_event(answerer, "audio_output_device")
+        drop_event(answerer, "audio_output_devices")
+        wc2_module = modules[1]  # wc_sink 的模块后加载的是 wc_sink2
+        pactl("unload-module", wc2_module)
+        modules.remove(wc2_module)
+        answerer.send("get_audio_output_devices")
+        ev = answerer.wait("audio_output_devices", timeout=10)
+        lost = answerer.wait("audio_output_device_lost", timeout=5)
+        fallback = answerer.wait(
+            "audio_output_device",
+            lambda e: e.get("id") == "default"
+            and e.get("result") == "success", 10)
+        if lost is None or lost.get("id") != sink_dev["id"]:
+            fail(f"A8 未收到 audio_output_device_lost: {lost}")
+        if ev is None or ev.get("current") != "default":
+            fail(f"A8 回退后 current 不是 default: {ev}")
+        if fallback is None:
+            fail("A8 未收到 default 回退事件")
+        drop_event(answerer, "audio_status")
+        answerer.send("get_audio_status")
+        st = answerer.wait("audio_status", timeout=5)
+        if st is None or st.get("output_device_id") != "default":
+            fail(f"A8 audio_status 未回退 default: {st}")
+        wait_audio_stats(
+            answerer,
+            lambda s: s.get("playout", {}).get("playing") is True,
+            timeout=10)
+        print("A8 output sink removed → lost + fallback default OK")
+
         print("audio render test ok")
     finally:
         if tone is not None:
