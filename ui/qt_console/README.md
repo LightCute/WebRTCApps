@@ -1,0 +1,89 @@
+# qt_console
+
+WebRTC daemon（`webrtc_engine_main`）的桌面控制台：通过 unix socket 用 JSON/文本双通道控制信令、通话、视频、音频与设备；远端/本地视频以 SHM 段名占位，画面继续用 `qt_shm_viewer` 查看。
+
+## 构建
+
+```bash
+mkdir -p apps/ui/qt_console/build
+cd apps/ui/qt_console/build
+qmake ../qt_console.pro
+make -j$(nproc)
+```
+
+产物在 `build/qt_console`，源码目录不落构建文件。
+
+## 运行
+
+```bash
+./qt_console --socket /tmp/webrtc_engine.sock
+```
+
+默认打开窗口，不自动连接。会话栏填 socket 路径后点“连接”；daemon 已在运行时状态会自动水合（不会重新注册，避免挂断正在进行的通话）。
+
+常用参数：
+
+| 参数 | 说明 |
+|---|---|
+| `--socket <path>` | 预填 unix socket 路径 |
+| `--server <ip:port>` | 预填信令服务器 |
+| `--name <n>` | 预填注册名 |
+| `--auto-connect` | 启动后自动连接 socket |
+| `--auto-register` | 握手后自动注册（仅当 daemon 未登录） |
+| `--script <file>` | 运行测试脚本后退出 |
+| `--screenshot <png> --screenshot-after-ms <n>` | 定时截图 |
+| `--exit-after-ms <n>` | 定时退出（测试兜底） |
+| `--size <WxH>` | 初始窗口尺寸（测试用） |
+
+## 命令面板
+
+- 通栏会话栏：socket、注册、roster/呼叫/挂断、状态胶囊。
+- 通话 tab：状态卡、roster、呼叫/挂断、ICE、数据通道/信令消息、连接统计。
+- 视频 tab：开关、设备、采集档位、码率/帧率/降级、统计、关键帧、SHM 段名。
+- 音频 tab：开关、录音/播放设备、扬声器硬开关/静音/音量、AEC/NS/AGC、统计。
+- 事件日志：全部/信令/媒体/错误过滤，暂停/清空。
+- 原始命令台：JSON/文本切换、历史（↑↓）、命令名补全；41 条命令全部可发。
+
+原始命令台 JSON 模式输入命令行（如 `call 42`、`set_audio_device USB MIC Mono`），由共享参数表编码成 JSON；整行以 `{` 开头时按完整 JSON 原样发送。文本模式整行原样发送。
+
+## 测试脚本 DSL
+
+```
+wait 500
+cmd video_on
+cmdtext get_video_status
+expect state.video.enabled == true
+screenshot /tmp/ui.png
+exit 0
+```
+
+- `expect` 路径来自 `AppState::snapshot()`（`state.` 前缀可省略），操作符 `==` / `!=`，默认 5 秒超时。
+- 退出码：0 成功，2 脚本/命令错误，3 expect 超时，4 截图失败。
+
+## 测试
+
+```bash
+# 后端 JSON 通道 + 文本回归
+cd apps/webrtc_client-26-11-4
+python3 test/ipc_json_test.py
+python3 test/ipc_failure_test.py
+
+# UI 单元/控件测试（test/build 下逐个构建）
+cd apps/ui/qt_console/test/build
+qmake ../tst_command_registry.pro && make -j && QT_QPA_PLATFORM=offscreen ./tst_command_registry
+# 同法：tst_backend_client / tst_app_state / tst_event_log / tst_panels /
+#       tst_video_stage / tst_script_runner
+
+# 端到端（信令 + 两个本地 daemon + UI）
+cd apps/webrtc_client-26-11-4
+python3 test/ui_console_test.py
+```
+
+## 已知限制
+
+- 不管理 daemon 进程：只连接已在运行的实例。
+- 不内嵌视频渲染：`VideoStage` 只显示 SHM 段名并支持复制；画面用 `qt_shm_viewer`。
+- 面向桌面 1080p；未做 1024×600 板卡布局与触摸适配。
+- 单会话；不支持同时连接多个 daemon。
+- `set_audio_config` 全量键与视频能力树仍走原始命令台。
+- 命令行受 daemon 8 KB 行上限约束。

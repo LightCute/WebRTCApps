@@ -1,0 +1,106 @@
+#include <QApplication>
+#include <QTimer>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "main_window.h"
+#include "script_runner.h"
+#include "theme.h"
+
+namespace {
+
+std::string ParseStr(int argc, char* argv[], const char* name,
+                     const std::string& def) {
+  const std::string prefix = std::string("--") + name + "=";
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a.rfind(prefix, 0) == 0) return a.substr(prefix.size());
+    if (a == std::string("--") + name && i + 1 < argc) return argv[i + 1];
+  }
+  return def;
+}
+
+bool HasFlag(int argc, char* argv[], const char* name) {
+  const std::string flag = std::string("--") + name;
+  for (int i = 1; i < argc; ++i) {
+    if (flag == argv[i]) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+  QApplication app(argc, argv);
+  QCoreApplication::setOrganizationName("webrtc");
+  QCoreApplication::setApplicationName("qt_console");
+  theme::Apply(&app);
+
+  MainWindow window;
+  const std::string socket = ParseStr(argc, argv, "socket", "");
+  const std::string server = ParseStr(argc, argv, "server", "");
+  const std::string name = ParseStr(argc, argv, "name", "");
+  if (!socket.empty()) window.setSocketPath(QString::fromStdString(socket));
+  if (!server.empty()) window.setServer(QString::fromStdString(server));
+  if (!name.empty()) window.setClientName(QString::fromStdString(name));
+
+  // 测试钩子：--size 1280x720（最小尺寸冒烟）。
+  const std::string size = ParseStr(argc, argv, "size", "");
+  if (!size.empty()) {
+    const size_t sep = size.find('x');
+    if (sep != std::string::npos) {
+      const int w = std::atoi(size.substr(0, sep).c_str());
+      const int h = std::atoi(size.substr(sep + 1).c_str());
+      if (w > 0 && h > 0) window.resize(w, h);
+    }
+  }
+
+  const bool auto_connect = HasFlag(argc, argv, "auto-connect");
+  const bool auto_register = HasFlag(argc, argv, "auto-register");
+  const std::string script = ParseStr(argc, argv, "script", "");
+
+  window.show();
+  if (auto_connect) window.StartAutoConnect();
+  if (auto_register) window.StartAutoRegister();
+
+  ScriptRunner* runner = nullptr;
+  if (!script.empty()) {
+    runner = new ScriptRunner(window.backend(), window.appState(), &window,
+                              &window);
+    QString error;
+    if (!runner->load(QString::fromStdString(script), &error)) {
+      std::fprintf(stderr, "qt_console: %s\n", qPrintable(error));
+      return 2;
+    }
+    QObject::connect(runner, &ScriptRunner::finished, &app,
+                     [&app](int code) { app.exit(code); });
+    QTimer::singleShot(0, runner, &ScriptRunner::start);
+  }
+
+  int rc = 0;
+  const std::string screenshot = ParseStr(argc, argv, "screenshot", "");
+  const int shot_ms =
+      std::max(0, std::atoi(ParseStr(argc, argv, "screenshot-after-ms", "500").c_str()));
+  if (!screenshot.empty()) {
+    QTimer::singleShot(shot_ms, &app, [&] {
+      const bool ok = window.grab().save(QString::fromStdString(screenshot));
+      if (!ok) {
+        std::fprintf(stderr, "qt_console: screenshot failed: %s\n",
+                     screenshot.c_str());
+        rc = 1;
+      }
+    });
+  }
+
+  const int exit_ms =
+      std::atoi(ParseStr(argc, argv, "exit-after-ms", "0").c_str());
+  if (exit_ms > 0) {
+    QTimer::singleShot(exit_ms, &app, [&] { app.quit(); });
+  }
+
+  app.exec();
+  return rc;
+}

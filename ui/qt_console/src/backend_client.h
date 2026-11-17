@@ -1,0 +1,53 @@
+#ifndef QT_CONSOLE_BACKEND_CLIENT_H_
+#define QT_CONSOLE_BACKEND_CLIENT_H_
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QLocalSocket>
+#include <QObject>
+#include <QString>
+#include <QVariantMap>
+
+// 与 daemon 的 unix socket 连接：行分帧、JSON/文本双通道编码。
+class BackendClient : public QObject {
+  Q_OBJECT
+
+ public:
+  explicit BackendClient(QObject* parent = nullptr);
+  ~BackendClient() override;
+
+  bool connectToDaemon(const QString& socketPath);
+  void disconnectFromDaemon();
+  bool isConnected() const;
+
+  // daemon 握手是否声明支持 JSON；false 时 sendCommand 退回文本编码。
+  void setJsonSupported(bool supported);
+  bool jsonSupported() const { return json_supported_; }
+
+  // 发送一条具名命令。JSON 模式下自动加自增 id。
+  bool sendCommand(const QString& cmd, const QVariantMap& params);
+  // 原样发送一行（文本通道 / 完整 JSON 对象）。
+  bool sendText(const QString& line);
+
+ signals:
+  void connected();
+  void disconnected();
+  void eventReceived(const QJsonObject& event);
+  // 本地编码/参数错误（未发送到 daemon）。
+  void localError(const QString& message);
+
+ private slots:
+  void OnReadyRead();
+  void OnConnected();
+  void OnDisconnected();
+
+ private:
+  void ResetBuffer();
+
+  QLocalSocket socket_;
+  QByteArray buffer_;
+  bool json_supported_ = true;
+  int next_id_ = 1;
+};
+
+#endif  // QT_CONSOLE_BACKEND_CLIENT_H_

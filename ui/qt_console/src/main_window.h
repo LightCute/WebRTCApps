@@ -1,0 +1,86 @@
+#ifndef QT_CONSOLE_MAIN_WINDOW_H_
+#define QT_CONSOLE_MAIN_WINDOW_H_
+
+#include <QJsonObject>
+#include <QMainWindow>
+#include <QString>
+#include <QVariantMap>
+
+class AppState;
+class BackendClient;
+class CallPanel;
+class EventLogModel;
+class QCloseEvent;
+class QComboBox;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QListView;
+class QPushButton;
+class QTabWidget;
+class QTimer;
+class RawConsole;
+class SessionBar;
+class VideoPanel;
+class AudioPanel;
+class VideoStage;
+
+// 单窗口控制台：会话栏 + 视频占位 + 四 tab + 日志 + 原始命令。
+class MainWindow : public QMainWindow {
+  Q_OBJECT
+
+ public:
+  explicit MainWindow(QWidget* parent = nullptr);
+
+  void setSocketPath(const QString& path);
+  void setServer(const QString& server);
+  void setClientName(const QString& name);
+
+  BackendClient* backend() const { return backend_; }
+  AppState* appState() const { return app_state_; }
+
+  void StartAutoConnect();
+  void StartAutoRegister();
+  void setReconnectDelayMs(int ms) { reconnect_delay_ms_ = ms; }
+
+ private:
+  void BuildUi();
+  void BuildVideoStage();
+  void BuildTabs();
+  void BuildBottomPane(class QVBoxLayout* layout);
+  void ConnectSignals();
+  void ApplyState();
+
+  void OnEvent(const QJsonObject& event);
+  void Hydrate();
+  void OnRawCommand(const QString& line, bool jsonMode);
+  void SendCommand(const QString& cmd, const QVariantMap& params = {});
+  void RegisterFromBar();
+  void AppendLocalLog(const QString& event, const QString& msg);
+
+  void RestoreSettings();
+  void SaveSettings();
+  void closeEvent(QCloseEvent* event) override;
+
+  BackendClient* backend_ = nullptr;
+  AppState* app_state_ = nullptr;
+  SessionBar* session_bar_ = nullptr;
+  CallPanel* call_panel_ = nullptr;
+  VideoPanel* video_panel_ = nullptr;
+  AudioPanel* audio_panel_ = nullptr;
+  EventLogModel* log_model_ = nullptr;
+  QListView* log_view_ = nullptr;
+  RawConsole* raw_console_ = nullptr;
+  QComboBox* log_filter_ = nullptr;
+  QPushButton* pause_button_ = nullptr;
+  QPushButton* clear_button_ = nullptr;
+  VideoStage* video_stage_ = nullptr;
+  QTabWidget* tabs_ = nullptr;
+  bool auto_register_requested_ = false;
+  bool auto_register_pending_ = false;
+  bool want_connected_ = false;
+  QTimer* reconnect_timer_ = nullptr;
+  int reconnect_delay_ms_ = 2000;
+};
+
+#endif  // QT_CONSOLE_MAIN_WINDOW_H_

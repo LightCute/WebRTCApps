@@ -1,0 +1,159 @@
+#include "script_runner.h"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QRegularExpression>
+#include <QTimer>
+#include <QWidget>
+
+#include "app_state.h"
+#include "backend_client.h"
+#include "command_registry.h"
+
+namespace {
+
+QString FirstToken(const QString& line, QString* rest) {
+  const int space = line.indexOf(QLatin1Char(' '));
+  if (space < 0) {
+    *rest = QString();
+    return line;
+  }
+  *rest = line.mid(space + 1).trimmed();
+  return line.left(space);
+}
+
+}  // namespace
+
+ScriptRunner::ScriptRunner(BackendClient* backend, AppState* state,
+                           QWidget* root, QObject* parent)
+    : QObject(parent), backend_(backend), state_(state), root_(root) {}
+
+bool ScriptRunner::load(const QString& path, QString* error) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    *error = QStringLiteral("无法打开脚本：%1").arg(path);
+    return false;
+  }
+  lines_ = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+  index_ = 0;
+  return true;
+}
+
+void ScriptRunner::start() {
+  if (running_) return;
+  running_ = true;
+  index_ = 0;
+  RunNext();
+}
+
+void ScriptRunner::Finish(int code) {
+  if (!running_) return;
+  running_ = false;
+  emit finished(code);
+}
+
+bool ScriptRunner::SendLine(const QString& line) {
+  if (line.startsWith(QLatin1Char('{'))) return backend_->sendText(line);
+  QString cmd;
+  QStringList args;
+  QString error;
+  if (!CommandRegistry::parseLine(line, &cmd, &args, &error)) return false;
+  QVariantMap params;
+  if (!CommandRegistry::argsToParams(cmd, args, &params, &error)) return false;
+  return backend_->sendCommand(cmd, params);
+}
+
+void ScriptRunner::RunNext() {
+  if (!running_) return;
+  while (index_ < lines_.size()) {
+    const QString raw = lines_.at(index_++).trimmed();
+    if (raw.isEmpty() || raw.startsWith(QLatin1Char('#'))) continue;
+
+    QString rest;
+    const QString keyword = FirstToken(raw, &rest);
+    if (keyword == "wait") {
+      int ms = rest.toInt();
+      if (ms < 0) ms = 0;
+      QTimer::singleShot(ms, this, &ScriptRunner::RunNext);
+      return;
+    }
+    if (keyword == "cmd" || keyword == "cmdtext") {
+      const bool ok = keyword == "cmd" ? SendLine(rest) : backend_->sendText(rest);
+      if (!ok) {
+        Finish(2);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "screenshot") {
+      if (rest.isEmpty() || !root_->grab().save(rest)) {
+        Finish(4);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "expect") {
+      const QStringList parts = rest.split(QRegularExpression("\\s+"),
+                                           Qt::SkipEmptyParts);
+      if (parts.size() < 3) {
+        Finish(2);
+        return;
+      }
+      expect_path_ = parts.at(0);
+      expect_op_ = parts.at(1);
+      expect_value_ = parts.mid(2).join(QLatin1Char(' '));
+      expect_timer_.start();
+      PollExpect();
+      return;
+    }
+    if (keyword == "exit") {
+      Finish(rest.isEmpty() ? 0 : rest.toInt());
+      return;
+    }
+    Finish(2);
+    return;
+  }
+  Finish(0);
+}
+
+void ScriptRunner::PollExpect() {
+  if (!running_) return;
+  if (MatchesExpect(expect_path_, expect_op_, expect_value_)) {
+    RunNext();
+    return;
+  }
+  if (expect_timer_.elapsed() >= expect_timeout_ms_) {
+    Finish(3);
+    return;
+  }
+  QTimer::singleShot(50, this, &ScriptRunner::PollExpect);
+}
+
+bool ScriptRunner::MatchesExpect(const QString& path, const QString& op,
+                                 const QString& value) const {
+  QString normalized = path;
+  if (normalized.startsWith(QStringLiteral("state."))) {
+    normalized = normalized.mid(6);
+  }
+  QJsonValue current = state_->snapshot();
+  for (const QString& part :
+       normalized.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
+    if (!current.isObject()) return false;
+    current = current.toObject().value(part);
+  }
+  if (current.isUndefined()) return false;
+
+  QString actual;
+  if (current.isBool()) {
+    actual = current.toBool() ? QStringLiteral("true")
+                              : QStringLiteral("false");
+  } else if (current.isDouble()) {
+    actual = QString::number(current.toDouble(), 'g', 12);
+  } else {
+    actual = current.toString();
+  }
+  const bool equal = actual == value;
+  return op == QStringLiteral("==") ? equal : !equal;
+}

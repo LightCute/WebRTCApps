@@ -1,0 +1,41 @@
+QT += core gui widgets network
+CONFIG += c++17
+TARGET = qt_console
+TEMPLATE = app
+
+WEBSRC = /home/light/webrtc/checkout/src
+
+INCLUDEPATH += $$PWD/src
+INCLUDEPATH += $$WEBSRC/apps/webrtc_client-26-11-4/src
+INCLUDEPATH += $$WEBSRC/apps/webrtc_client-26-11-4/src/ipc
+
+SOURCES += \
+    $$PWD/src/main.cpp \
+    $$PWD/src/main_window.cpp \
+    $$PWD/src/theme.cpp \
+    $$PWD/src/backend_client.cpp \
+    $$PWD/src/command_registry.cpp \
+    $$PWD/src/app_state.cpp \
+    $$PWD/src/event_log_model.cpp \
+    $$PWD/src/raw_console.cpp \
+    $$PWD/src/video_stage.cpp \
+    $$PWD/src/script_runner.cpp \
+    $$PWD/src/session_bar.cpp \
+    $$PWD/src/panels/call_panel.cpp \
+    $$PWD/src/panels/video_panel.cpp \
+    $$PWD/src/panels/audio_panel.cpp
+
+HEADERS += \
+    $$PWD/src/main_window.h \
+    $$PWD/src/theme.h \
+    $$PWD/src/backend_client.h \
+    $$PWD/src/command_registry.h \
+    $$PWD/src/app_state.h \
+    $$PWD/src/event_log_model.h \
+    $$PWD/src/raw_console.h \
+    $$PWD/src/video_stage.h \
+    $$PWD/src/script_runner.h \
+    $$PWD/src/session_bar.h \
+    $$PWD/src/panels/call_panel.h \
+    $$PWD/src/panels/video_panel.h \
+    $$PWD/src/panels/audio_panel.h
