@@ -17,6 +17,16 @@ BackendClient::BackendClient(QObject* parent) : QObject(parent) {
           &BackendClient::OnDisconnected);
   connect(&socket_, &QLocalSocket::readyRead, this,
           &BackendClient::OnReadyRead);
+  connect(&socket_,
+          QOverload<QLocalSocket::LocalSocketError>::of(
+              &QLocalSocket::errorOccurred),
+          this, [this](QLocalSocket::LocalSocketError) {
+            // 连接尝试失败时 Qt 只发 errorOccurred（不发 disconnected）。
+            // 统一上报为 disconnected，让上层按同一套重连逻辑重试。
+            if (socket_.state() != QLocalSocket::ConnectedState) {
+              emit disconnected();
+            }
+          });
 }
 
 BackendClient::~BackendClient() {

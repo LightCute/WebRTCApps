@@ -140,6 +140,7 @@ void MainWindow::BuildTabs() {
   tabs_->setObjectName(QStringLiteral("tabWidget"));
 
   call_panel_ = new CallPanel(tabs_);
+  call_panel_->setObjectName(QStringLiteral("callPanel"));
   tabs_->addTab(call_panel_, QStringLiteral("通话"));
 
   video_panel_ = new VideoPanel(tabs_);
@@ -393,7 +394,7 @@ void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
                    QStringLiteral("命令未发送：%1").arg(cmd));
     return;
   }
-  if (cmd == QStringLiteral("call")) {
+  if (cmd == QStringLiteral("call") && !app_state_->data().inCall) {
     app_state_->setOutgoingCallPeer(params.value("peer_id").toInt());
   }
   // 消息类命令本地回显：daemon 不会把“自己发出的消息”广播回来。

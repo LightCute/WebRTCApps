@@ -38,6 +38,7 @@ make -j$(nproc)
 | `--diag-page <n>` | 诊断页启动时选中第 n 张导航卡（测试用） |
 | `--state-json <path>` | 状态变化时原子写 AppState 快照（测试用） |
 | `--command-log <path>` | 追加 UI 实际发出的命令（JSONL，测试用） |
+| `--reconnect-delay-ms <n>` | socket 断线重连延迟（测试用，默认 2000） |
 
 ## 命令面板
 
@@ -99,6 +100,10 @@ python3 test/integration/stress_json_test.py      # JSON 41 命令/错误码/风
 
 # UI 黑盒脚手架冒烟（Phase 0：state-json / command-log / 脚本动词）
 python3 test/ui/smoke/ui_smoke_test.py
+
+# UI 黑盒 Phase 1：连接/注册/重连、呼叫/来电/错误/消息
+python3 test/ui/call/ui_connect_test.py
+python3 test/ui/call/ui_call_test.py
 ```
 
 `ui_console_e2e_test.py` 只覆盖 UI E2E（连接/注册/呼叫/音视频/截图/attach 不重注册）；

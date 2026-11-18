@@ -99,6 +99,7 @@ void AppState::setOutgoingCallPeer(int peer_id) {
   if (peer_id <= 0) return;
   data_.inCall = true;
   data_.peerId = peer_id;
+  call_pending_ = true;
   emit changed();
 }
 
@@ -122,6 +123,7 @@ void AppState::apply(const QJsonObject& event) {
     d.peerId = 0;
     d.pcState.clear();
     d.dcOpen = false;
+    call_pending_ = false;
     d.roster.clear();
     d.remoteShm.clear();
     d.localShm.clear();
@@ -140,11 +142,14 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "signal_client.incoming_call") {
     d.inCall = true;
     d.peerId = event.value("from").toInt();
+    call_pending_ = false;
   } else if (name == "signal_client.local_sdp") {
     d.inCall = true;
+    call_pending_ = false;
   } else if (name == "signal_client.call_ended") {
     d.inCall = false;
     d.peerId = 0;
+    call_pending_ = false;
     d.pcState.clear();
     d.dcOpen = false;
     d.remoteShm.clear();
@@ -177,8 +182,15 @@ void AppState::apply(const QJsonObject& event) {
     while (d.recentMessages.size() > 50) d.recentMessages.removeFirst();
   } else if (name == "signal_client.error") {
     d.lastError = ErrorText(event);
+    const QString code = event.value("code").toString();
+    if (call_pending_ && (code == "peer_busy" || code == "peer_offline")) {
+      d.inCall = false;
+      d.peerId = 0;
+      call_pending_ = false;
+    }
   } else if (name == "peer_connection.state") {
     d.pcState = event.value("state").toString();
+    if (d.pcState == "connected") call_pending_ = false;
     // kFailed 由引擎 Leave 后走 call_ended；kClosed 会出现在 switch_ice/
     // reconnect 重建 PC 时，都不在这里清 inCall。
   } else if (name == "data_channel.state") {
@@ -454,6 +466,7 @@ void AppState::apply(const QJsonObject& event) {
       d.inCall = false;
       d.peerId = 0;
       d.dcOpen = false;
+      call_pending_ = false;
     }
   } else if (name == "command.result") {
     // 水合时查询未创建的渲染段是预期失败，不打扰用户。
@@ -462,9 +475,12 @@ void AppState::apply(const QJsonObject& event) {
         event.value("code").toString() == "not_in_call";
     if (!event.value("ok").toBool(true) && !expected_render_miss) {
       d.lastError = ErrorText(event);
-      if (event.value("cmd").toString() == "call") {
+      // 只回滚“本次刚发出、尚未建立”的主叫；已在通话中的重复 call
+      // （already_in_call 等）不能清掉正在进行的通话。
+      if (event.value("cmd").toString() == "call" && call_pending_) {
         d.inCall = false;
         d.peerId = 0;
+        call_pending_ = false;
       }
     }
   } else {

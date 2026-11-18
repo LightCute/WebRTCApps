@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <string>
 
 #include "main_window.h"
 #include "panels/diagnostics_panel.h"
@@ -55,6 +56,10 @@ int main(int argc, char* argv[]) {
   const std::string command_log = ParseStr(argc, argv, "command-log", "");
   if (!command_log.empty()) {
     window.setCommandLogPath(QString::fromStdString(command_log));
+  }
+  const std::string reconnect_ms = ParseStr(argc, argv, "reconnect-delay-ms", "");
+  if (!reconnect_ms.empty()) {
+    window.setReconnectDelayMs(std::max(50, std::atoi(reconnect_ms.c_str())));
   }
 
   // 测试钩子：--size 1280x720（最小尺寸冒烟）。

@@ -260,6 +260,8 @@ class AppState : public QObject {
 
  private:
   AppStateData data_;
+  // 主叫已发出 call、尚未收到 local_sdp（或失败回执）的窗口。
+  bool call_pending_ = false;
 };
 
 #endif  // QT_CONSOLE_APP_STATE_H_

@@ -46,6 +46,7 @@ class TestAppState : public QObject {
   void snapshotIncludesRosterDevicesMessages();
   void messageEventsRecorded();
   void outgoingCallPeerSetAndClearedOnFailure();
+  void establishedCallIgnoresDuplicateCallFailure();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -393,6 +394,16 @@ void TestAppState::outgoingCallPeerSetAndClearedOnFailure() {
   QVERIFY(!state.data().inCall);
   QCOMPARE(state.data().peerId, 0);
   QVERIFY(state.data().lastError.contains(QStringLiteral("peer_busy")));
+}
+
+void TestAppState::establishedCallIgnoresDuplicateCallFailure() {
+  AppState state;
+  state.setOutgoingCallPeer(7);
+  state.apply(Ev(R"({"event":"signal_client.local_sdp","type":"offer"})"));
+  state.apply(Ev(R"({"event":"command.result","id":2,"cmd":"call",
+                     "ok":false,"code":"already_in_call","msg":"busy"})"));
+  QVERIFY(state.data().inCall);
+  QCOMPARE(state.data().peerId, 7);
 }
 
 QTEST_MAIN(TestAppState)

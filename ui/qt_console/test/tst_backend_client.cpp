@@ -26,6 +26,7 @@ class TestBackendClient : public QObject {
   void reportsDisconnect();
   void sendFailsWhenDisconnected();
   void writesCommandLog();
+  void failedConnectEmitsDisconnected();
 
  private:
   QByteArray ReadOneLine();
@@ -190,6 +191,17 @@ void TestBackendClient::writesCommandLog() {
   QCOMPARE(entries[1].value("transport").toString(), QStringLiteral("text"));
   QCOMPARE(entries[1].value("cmd").toString(),
            QStringLiteral("get_video_status"));
+}
+
+void TestBackendClient::failedConnectEmitsDisconnected() {
+  BackendClient client;
+  QSignalSpy spy(&client, &BackendClient::disconnected);
+  const QString missing =
+      QDir::tempPath() + QStringLiteral("/tst_missing_%1.sock")
+                             .arg(QCoreApplication::applicationPid());
+  QLocalServer::removeServer(missing);
+  QVERIFY(client.connectToDaemon(missing));
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
 }
 
 QTEST_MAIN(TestBackendClient)
