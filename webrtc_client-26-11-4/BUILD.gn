@@ -215,7 +215,7 @@ rtc_static_library("rtc_log_sink_lib") {
 # SHM 视频环读取探针（测试用；不依赖 WebRTC/Qt）。
 rtc_executable("shm_probe") {
   testonly = true
-  sources = [ "test/shm_probe.cc" ]
+  sources = [ "test/media/video/rendering/shm_probe.cc" ]
   configs += [ ":media_include_config" ]
   deps = []
   libs = [ "pthread", "rt" ]
@@ -223,39 +223,7 @@ rtc_executable("shm_probe") {
 
 rtc_executable("webrtc_engine_smoke") {
   testonly = true
-  sources = [ "test/smoke_main.cc" ]
-  configs += [ ":signaling_deps_config" ]
-  deps = [ ":webrtc_engine" ]
-  libs = [ "pthread" ]
-}
-
-rtc_executable("webrtc_engine_signaling_test") {
-  testonly = true
-  sources = [ "test/signaling_integration_main.cc" ]
-  configs += [ ":signaling_deps_config" ]
-  deps = [ ":webrtc_engine" ]
-  libs = [ "pthread" ]
-}
-
-rtc_executable("webrtc_engine_call_test") {
-  testonly = true
-  sources = [ "test/call_integration_main.cc" ]
-  configs += [ ":signaling_deps_config" ]
-  deps = [ ":webrtc_engine" ]
-  libs = [ "pthread" ]
-}
-
-rtc_executable("webrtc_engine_teardown_test") {
-  testonly = true
-  sources = [ "test/teardown_integration_main.cc" ]
-  configs += [ ":signaling_deps_config" ]
-  deps = [ ":webrtc_engine" ]
-  libs = [ "pthread" ]
-}
-
-rtc_executable("webrtc_engine_multicall_test") {
-  testonly = true
-  sources = [ "test/multicall_integration_main.cc" ]
+  sources = [ "test/engine/native/smoke_main.cc" ]
   configs += [ ":signaling_deps_config" ]
   deps = [ ":webrtc_engine" ]
   libs = [ "pthread" ]
@@ -263,15 +231,7 @@ rtc_executable("webrtc_engine_multicall_test") {
 
 rtc_executable("webrtc_engine_validation_test") {
   testonly = true
-  sources = [ "test/validation_main.cc" ]
-  configs += [ ":signaling_deps_config" ]
-  deps = [ ":webrtc_engine" ]
-  libs = [ "pthread" ]
-}
-
-rtc_executable("webrtc_engine_stun_test") {
-  testonly = true
-  sources = [ "test/stun_integration_main.cc" ]
+  sources = [ "test/engine/native/validation_main.cc" ]
   configs += [ ":signaling_deps_config" ]
   deps = [ ":webrtc_engine" ]
   libs = [ "pthread" ]
@@ -281,12 +241,7 @@ group("webrtc_client") {
   testonly = true
   deps = [
     ":webrtc_engine_smoke",
-    ":webrtc_engine_signaling_test",
-    ":webrtc_engine_call_test",
-    ":webrtc_engine_teardown_test",
-    ":webrtc_engine_multicall_test",
     ":webrtc_engine_validation_test",
-    ":webrtc_engine_stun_test",
     ":webrtc_engine_main",
     ":shm_probe",
   ]

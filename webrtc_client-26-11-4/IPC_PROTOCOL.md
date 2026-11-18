@@ -217,7 +217,7 @@
    - `latest_seq == 0` 表示当前没有可读帧（段刚建、`video_off`/PC 重建后停止发布）；停止渲染时写端调用 `Unpublish()` 清空发布指针而**不 join writer**（避免与解码线程竞争）。
    - `flags` bit1 (`kShmFlagNtpUnset`)：`ntp_time_ms` 无值（合成源为 -1，已归一化为 0）。
    - 段生命周期 = 引擎生命周期：`video_off`/`switch_ice`/`reconnect`/`leave`/重呼都复用同一段，只停/启写入；引擎退出才 unlink。多个读者可同时 attach（v2 广播环），各自独立取最新帧。
-   - 参考读者：`test/shm_probe.cc`（C++）与 `apps/ui/qt_shm_viewer`（Qt）；后端侧一个远端视频轨对应一个 `video_render` 通道。
+   - 参考读者：`test/media/video/rendering/shm_probe.cc`（C++）与 `apps/ui/qt_shm_viewer`（Qt）；后端侧一个远端视频轨对应一个 `video_render` 通道。
 7. **本地视频渲染（local 通道）**：
    - 挂载点：`video_source_`（`MediaVideoSource` 的 broadcaster）。`video_on` 在空闲/通话中都会创建采集源 + local 段；不依赖 PeerConnection。
    - 段名：`--shm_name_local` / `WEBRTC_SHM_LOCAL_NAME`；默认 `/wc_video_local_<socket_path FNV1a>`。

@@ -73,8 +73,7 @@ exit 0
 ```bash
 # 后端 JSON 通道 + 文本回归
 cd apps/webrtc_client-26-11-4
-python3 test/ipc_json_test.py
-python3 test/ipc_failure_test.py
+python3 test/engine/ipc/ipc_json_test.py
 
 # UI 单元/控件测试（test/build 下逐个构建）
 cd apps/ui/qt_console/test/build
@@ -82,10 +81,16 @@ qmake ../tst_command_registry.pro && make -j && QT_QPA_PLATFORM=offscreen ./tst_
 # 同法：tst_backend_client / tst_app_state / tst_event_log / tst_panels /
 #       tst_video_stage / tst_script_runner
 
-# 端到端（信令 + 两个本地 daemon + UI）
+# 端到端 / JSON 接口覆盖
 cd apps/webrtc_client-26-11-4
-python3 test/ui_console_test.py
+python3 test/integration/ui_console_e2e_test.py   # UI E2E（2 daemon + qt_console）
+python3 test/integration/stress_json_test.py      # JSON 41 命令/错误码/风暴（3 daemon）
 ```
+
+`ui_console_e2e_test.py` 只覆盖 UI E2E（连接/注册/呼叫/音视频/截图/attach 不重注册）；
+`stress_json_test.py` 是 `stress_text_test.py` 的 JSON 版本（41 命令、全部确定性错误码、
+信封错误、name_taken/connect/quit、视频开关与 bitrate 刷屏、100 条非法命令、
+双客户端定向回执、call/leave 循环），运行约 1–2 分钟。
 
 ## 已知限制
 

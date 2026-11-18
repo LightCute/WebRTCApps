@@ -3,6 +3,11 @@
 日期：2026-11-05（第 1–13 节）；2026-11-13 追加第 14–27 节（ICE 切换 / 视频全链路 / 抗压 / 断网）
 状态：全部通过
 
+> **2026-11-18 目录重构**：测试已按 `engine/`（信令/通话/重连/ICE-TURN）、`media/{video,audio}`、
+> `network/`（弱网/断网）、`integration/`（压测/组合/UI E2E）分组，入口见 `test/README.md`。
+> 第 2/3/4/5/12/29 节及 `sigkill` 专项的文件已移到 `test/_archive/2026-11-18-removed/`，
+> 覆盖由 IPC/JSON 压测 / `audio_config_test.py` / `ipc_disconnect_test.py` 等替代；正文保留为历史记录。
+
 模块：`webrtc_engine`（经典三线程 WebRTC 客户端：signaling / worker / network），
 上层通过 unix_socket（`ipc_test26_10_26` 的 `UnixSocketServer` + `EngineController`）交互。
 命令方向为纯文本，事件方向为 JSON（每行一个对象）。
@@ -25,7 +30,7 @@ out/webrtc_client_x64/webrtc_engine_smoke
 ## 2. 信令集成测试 `webrtc_engine_signaling_test`
 
 ```bash
-bash test/integration_test.sh   # 起真信令服务器(9799) + 本测试二进制
+bash test/_archive/2026-11-18-removed/signaling_integration_test.sh   # 起真信令服务器(9799) + 本测试二进制
 ```
 
 | 覆盖内容 | 结果 |
@@ -38,7 +43,7 @@ bash test/integration_test.sh   # 起真信令服务器(9799) + 本测试二进�
 ## 3. 通话集成测试 `webrtc_engine_call_test`
 
 ```bash
-bash test/call_integration_test.sh   # 起真信令服务器(9899) + 本测试二进制
+bash test/_archive/2026-11-18-removed/call_integration_test.sh   # 起真信令服务器(9899) + 本测试二进制
 ```
 
 进程内起 offerer / answerer 两个引擎，走完整 offer/answer 闭环：
@@ -54,7 +59,7 @@ bash test/call_integration_test.sh   # 起真信令服务器(9899) + 本测试�
 ## 4. 挂断 / 掉线清理测试 `webrtc_engine_teardown_test`
 
 ```bash
-bash test/teardown_integration_test.sh   # 起真信令服务器(9898) + 本测试二进制
+bash test/_archive/2026-11-18-removed/teardown_integration_test.sh   # 起真信令服务器(9898) + 本测试二进制
 ```
 
 | 场景 | 覆盖内容 | 结果 |
@@ -67,7 +72,7 @@ bash test/teardown_integration_test.sh   # 起真信令服务器(9898) + 本测�
 ## 5. 多轮通话测试 `webrtc_engine_multicall_test`
 
 ```bash
-bash test/multicall_integration_test.sh   # 起真信令服务器(9897) + 本测试二进制
+bash test/_archive/2026-11-18-removed/multicall_integration_test.sh   # 起真信令服务器(9897) + 本测试二进制
 ```
 
 登录一次，重复 20 次：`call` → PC connected → DC open → 发消息（每轮消息不同）→ `leave` → 双方清理。
@@ -81,7 +86,7 @@ bash test/multicall_integration_test.sh   # 起真信令服务器(9897) + 本测
 ## 6. IPC 集成测试 `ipc_integration_test.py`
 
 ```bash
-python3 test/ipc_integration_test.py
+python3 test/engine/call/ipc_integration_test.py
 ```
 
 起真信令服务器(9896) + 两个 `webrtc_engine_main` 进程，各连各的 unix_socket，
@@ -104,7 +109,7 @@ python3 test/ipc_integration_test.py
 ## 7. IPC 多轮通话测试 `ipc_multicall_test.py`
 
 ```bash
-python3 test/ipc_multicall_test.py
+python3 test/engine/call/ipc_multicall_test.py
 ```
 
 起真信令服务器(9895) + 两个 `webrtc_engine_main`，unix_socket 登录一次后，
@@ -119,7 +124,7 @@ python3 test/ipc_multicall_test.py
 ## 8. IPC 信令控制测试 `ipc_signaling_test.py`
 
 ```bash
-python3 test/ipc_signaling_test.py
+python3 test/engine/ipc/ipc_signaling_test.py
 ```
 
 起两个信令服务器(9893/9892) + 两个 `webrtc_engine_main`，覆盖无需通话的信令控制与转发：
@@ -139,7 +144,7 @@ python3 test/ipc_signaling_test.py
 ## 9. IPC 断开清理测试 `ipc_disconnect_test.py`
 
 ```bash
-python3 test/ipc_disconnect_test.py
+python3 test/engine/reconnect/ipc_disconnect_test.py
 ```
 
 起真信令服务器(9891) + 两个 `webrtc_engine_main`，覆盖通话中的信令断开清理：
@@ -168,7 +173,7 @@ out/webrtc_client_x64/webrtc_engine_validation_test
 ## 11. 命令失败返回 IPC 测试 `ipc_failure_test.py`
 
 ```bash
-python3 test/ipc_failure_test.py
+python3 test/_archive/2026-11-18-removed/ipc_failure_test.py
 ```
 
 起真信令服务器(9890) + 三个 `webrtc_engine_main`（第三个指向无服务监听的 9889），断言各命令的失败返回：
@@ -187,7 +192,7 @@ python3 test/ipc_failure_test.py
 ## 12. STUN 候选收集测试 `webrtc_engine_stun_test`
 
 ```bash
-bash test/stun_integration_test.sh   # 本机 answerer+offerer 双角色
+bash test/_archive/2026-11-18-removed/stun_integration_test.sh   # 本机 answerer+offerer 双角色
 ```
 
 测试拆成两个角色（`--role=answerer|offerer`），各连同一信号服务器，配谷歌 STUN + `srflx` 模式（屏蔽 host），验证 srflx 候选收集：
@@ -206,8 +211,8 @@ bash test/stun_integration_test.sh   # 本机 answerer+offerer 双角色
 ## 13. 跨 NAT 断开/重连抗压测试 `reconnect_integration_test.py`
 
 ```bash
-python3 test/reconnect_integration_test.py                  # 全量：2 方向 × 8 项 × 5 遍
-python3 test/reconnect_integration_test.py --direction A --items offer_leave --cycles 1  # 冒烟
+python3 test/engine/reconnect/reconnect_integration_test.py                  # 全量：2 方向 × 8 项 × 5 遍
+python3 test/engine/reconnect/reconnect_integration_test.py --direction A --items offer_leave --cycles 1  # 冒烟
 ```
 
 驱动真实 `webrtc_engine_main`（本地 + 云端各一个，走 unix socket IPC），反复「建立通话 → 断开 → 重连」。覆盖 **8 种断开方式 × 2 个角色方向 × 每项 5 遍**：
@@ -231,7 +236,7 @@ python3 test/reconnect_integration_test.py --direction A --items offer_leave --c
 ## 14. ICE 模式切换 / 重连 `ice_switch_test.py`
 
 ```bash
-python3 test/ice_switch_test.py     # 两个本地 daemon + 云端信令/coturn
+python3 test/engine/transport/ice_switch_test.py     # 两个本地 daemon + 云端信令/coturn
 ```
 
 | 覆盖内容 | 结果 |
@@ -248,7 +253,7 @@ python3 test/ice_switch_test.py     # 两个本地 daemon + 云端信令/coturn
 ## 15. 视频传输冒烟 `video_test.py`
 
 ```bash
-python3 test/video_test.py          # 两个本地 daemon（合成设备）+ 云端信令
+python3 test/media/video/basic/video_test.py          # 两个本地 daemon（合成设备）+ 云端信令
 ```
 
 | 覆盖内容 | 结果 |
@@ -262,7 +267,7 @@ python3 test/video_test.py          # 两个本地 daemon（合成设备）+ 云
 ## 16. 通话中视频开关 `video_toggle_test.py`
 
 ```bash
-python3 test/video_toggle_test.py
+python3 test/media/video/basic/video_toggle_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -277,7 +282,7 @@ python3 test/video_toggle_test.py
 ## 17. 视频参数控制 `video_params_test.py`
 
 ```bash
-python3 test/video_params_test.py
+python3 test/media/video/basic/video_params_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -292,7 +297,7 @@ python3 test/video_params_test.py
 ## 18. 视频统计 + 强制关键帧 `video_stats_test.py`
 
 ```bash
-python3 test/video_stats_test.py
+python3 test/media/video/basic/video_stats_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -307,7 +312,7 @@ python3 test/video_stats_test.py
 ## 19. 视频设备选择 / 通话中切换 `video_device_test.py`
 
 ```bash
-python3 test/video_device_test.py
+python3 test/media/video/devices/video_device_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -325,7 +330,7 @@ python3 test/video_device_test.py
 ## 20. 双摄像头通话 `video_dual_camera_test.py`
 
 ```bash
-python3 test/video_dual_camera_test.py     # 本机接 2 个 USB 摄像头
+python3 test/media/video/devices/video_dual_camera_test.py     # 本机接 2 个 USB 摄像头
 ```
 
 | 覆盖内容 | 结果 |
@@ -341,7 +346,7 @@ python3 test/video_dual_camera_test.py     # 本机接 2 个 USB 摄像头
 ## 21. 采集能力查询 + 档位切换 `video_profile_test.py`
 
 ```bash
-python3 test/video_profile_test.py
+python3 test/media/video/devices/video_profile_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -357,7 +362,7 @@ python3 test/video_profile_test.py
 ## 22. 摄像头热插拔 `video_hotplug_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/video_hotplug_test.py    # 用 sysfs 解绑/重绑模拟拔插
+SUDO_PASS=<密码> python3 test/media/video/hotplug/video_hotplug_test.py    # 用 sysfs 解绑/重绑模拟拔插
 ```
 
 | 覆盖内容 | 结果 |
@@ -372,7 +377,7 @@ SUDO_PASS=<密码> python3 test/video_hotplug_test.py    # 用 sysfs 解绑/重�
 ## 23. 弱网自适应 `video_weaknet_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/video_weaknet_test.py    # tc netem 只整形 dport 3478
+SUDO_PASS=<密码> python3 test/network/video_weaknet_test.py    # tc netem 只整形 dport 3478
 ```
 
 | 场景 | 实测 | 结果 |
@@ -388,7 +393,7 @@ SUDO_PASS=<密码> python3 test/video_weaknet_test.py    # tc netem 只整形 dp
 ## 24. 网络断开 `video_netdrop_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/video_netdrop_test.py   # iptables 独立链 WEBRTC_TEST
+SUDO_PASS=<密码> python3 test/network/video_netdrop_test.py   # iptables 独立链 WEBRTC_TEST
 ```
 
 | 场景 | 期望 | 结果 |
@@ -406,9 +411,9 @@ SUDO_PASS=<密码> python3 test/video_netdrop_test.py   # iptables 独立链 WEB
 ## 25. 接口全覆盖 + 反复抗压 `stress_test.py`
 
 ```bash
-python3 test/stress_test.py                       # 接口覆盖 + 双向抗压 ×5
-python3 test/stress_test.py --interface-only      # 只跑接口覆盖
-python3 test/stress_test.py --cycles 100          # 抗压 100 遍（曾实跑通过）
+python3 test/integration/stress_text_test.py                       # 接口覆盖 + 双向抗压 ×5
+python3 test/integration/stress_text_test.py --interface-only      # 只跑接口覆盖
+python3 test/integration/stress_text_test.py --cycles 100          # 抗压 100 遍（曾实跑通过）
 ```
 
 | 覆盖内容 | 结果 |
@@ -428,7 +433,7 @@ python3 test/stress_test.py --cycles 100          # 抗压 100 遍（曾实跑�
 ## 26. 媒体压测（3 摄像头）`video_media_stress_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/video_media_stress_test.py
+SUDO_PASS=<密码> python3 test/media/video/stress/video_media_stress_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -445,7 +450,7 @@ SUDO_PASS=<密码> python3 test/video_media_stress_test.py
 ## 27. 组合与命令风暴 `stress_combo_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/stress_combo_test.py
+SUDO_PASS=<密码> python3 test/integration/stress_combo_test.py
 ```
 
 | 类别 | 用例 | 结果 |
@@ -469,7 +474,7 @@ SUDO_PASS=<密码> python3 test/stress_combo_test.py
 ## 28. 音频第一期 `audio_test.py`
 
 ```bash
-python3 test/audio_test.py          # 两个本地 daemon（PulseAudio）+ 云端信令
+python3 test/media/audio/basic/audio_test.py          # 两个本地 daemon（PulseAudio）+ 云端信令
 ```
 
 前置：本机 PulseAudio/PipeWire 可用且有可用麦克风；**已应用 WebRTC 补丁**
@@ -491,7 +496,7 @@ python3 test/audio_test.py          # 两个本地 daemon（PulseAudio）+ 云�
 ## 29. 音频处理开关 `audio_processing_test.py`
 
 ```bash
-python3 test/audio_processing_test.py
+python3 test/_archive/2026-11-18-removed/audio_processing_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -506,7 +511,7 @@ python3 test/audio_processing_test.py
 ## 30. 音频配置 `audio_config_test.py`
 
 ```bash
-python3 test/audio_config_test.py
+python3 test/media/audio/basic/audio_config_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -525,7 +530,7 @@ python3 test/audio_config_test.py
 ## 31. 软件静音 + 扬声器 `audio_mute_volume_test.py`
 
 ```bash
-python3 test/audio_mute_volume_test.py
+python3 test/media/audio/basic/audio_mute_volume_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -540,7 +545,7 @@ python3 test/audio_mute_volume_test.py
 ## 32. 通话中切音频设备 `audio_device_switch_test.py`
 
 ```bash
-python3 test/audio_device_switch_test.py
+python3 test/media/audio/devices/audio_device_switch_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -554,7 +559,7 @@ python3 test/audio_device_switch_test.py
 ## 33. 音频热插拔 `audio_hotplug_test.py`
 
 ```bash
-SUDO_PASS=<密码> python3 test/audio_hotplug_test.py
+SUDO_PASS=<密码> python3 test/media/audio/devices/audio_hotplug_test.py
 ```
 
 用 USB 设备级 unbind/bind 模拟真实拔插。
@@ -570,7 +575,7 @@ SUDO_PASS=<密码> python3 test/audio_hotplug_test.py
 ## 34. 音频统计 + 远端事件 `audio_stats_test.py`
 
 ```bash
-python3 test/audio_stats_test.py
+python3 test/media/audio/basic/audio_stats_test.py
 ```
 
 | 覆盖内容 | 结果 |
@@ -586,7 +591,7 @@ python3 test/audio_stats_test.py
 ## 34b. 远端音频播放 `audio_render_test.py`
 
 ```bash
-python3 test/audio_render_test.py
+python3 test/media/audio/playback/audio_render_test.py
 ```
 
 Pulse null sink / pipe source，不依赖真实麦克风/扬声器。验证 ADM 自动播放、输出设备
@@ -612,9 +617,9 @@ Pulse null sink / pipe source，不依赖真实麦克风/扬声器。验证 ADM 
 ## 35. SHM 视频渲染 `shm_render_test.py`
 
 ```bash
-python3 test/shm_render_test.py
+python3 test/media/video/rendering/shm_render_test.py
 # 云端 coturn 残留 allocation 导致 relay 437、连不上时，可用本地 coturn 隔离验证：
-WC_TEST_ENV=/tmp/wc_local_turn.env python3 test/shm_render_test.py
+WC_TEST_ENV=/tmp/wc_local_turn.env python3 test/media/video/rendering/shm_render_test.py
 ```
 
 两个本地 daemon + 云端信令：offerer 用合成源发视频，answerer 把远端帧写入 POSIX SHM
@@ -652,9 +657,9 @@ WC_TEST_ENV=/tmp/wc_local_turn.env python3 test/shm_render_test.py
 ## 36. SHM 多读者广播环 `shm_multi_reader_test.py`
 
 ```bash
-python3 test/shm_multi_reader_test.py
+python3 test/media/video/rendering/shm_multi_reader_test.py
 # 调整并发读者数（默认 4）
-SHM_TEST_READERS=8 python3 test/shm_multi_reader_test.py
+SHM_TEST_READERS=8 python3 test/media/video/rendering/shm_multi_reader_test.py
 ```
 
 两个本地 daemon + 云端信令，ABI v2 广播环（每槽 robust mutex + `latest_seq/latest_slot`）。
@@ -677,7 +682,7 @@ SHM_TEST_READERS=8 python3 test/shm_multi_reader_test.py
 ## 37. Viewer 自适应渲染 `shm_viewer_adapt_test.py`
 
 ```bash
-python3 test/shm_viewer_adapt_test.py
+python3 test/media/video/rendering/shm_viewer_adapt_test.py
 ```
 
 viewer 以 `QT_QPA_PLATFORM=offscreen` 运行，`--stats-json` 每 200ms 写快照；测试据此断言
@@ -696,7 +701,7 @@ viewer 以 `QT_QPA_PLATFORM=offscreen` 运行，`--stats-json` 每 200ms 写快�
 ## 38. 本地视频渲染 `shm_local_render_test.py`
 
 ```bash
-python3 test/shm_local_render_test.py
+python3 test/media/video/rendering/shm_local_render_test.py
 ```
 
 两个本地 daemon + 云端信令。只保留 `video_on`/`video_off`：空闲=开/关采集+local 预览并
