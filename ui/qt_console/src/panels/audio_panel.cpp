@@ -113,6 +113,9 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
   connect(volume_, &QSlider::valueChanged, this, [this](int value) {
     volume_label_->setText(QString::number(value));
     if (syncing_) return;
+    // 记住用户此刻的值：防抖期间可能有其他事件把滑杆回写，
+    // 定时器到点时不能再读滑杆。
+    pending_volume_ = value;
     volume_timer_->start();
   });
   connect(aec_, &QCheckBox::toggled, this, [this](bool on) {
@@ -146,7 +149,7 @@ void AudioPanel::Emit(const QString& cmd, const QVariantMap& params) {
 
 void AudioPanel::EmitVolume() {
   Emit("set_audio_config", {{"key", QStringLiteral("speaker_volume")},
-                            {"value", QString::number(volume_->value())}});
+                            {"value", QString::number(pending_volume_)}});
 }
 
 void AudioPanel::applyState(const AppStateData& state) {
@@ -188,8 +191,11 @@ void AudioPanel::applyState(const AppStateData& state) {
   speaker_toggle_->setText(speaker_enabled_ ? QStringLiteral("关闭扬声器")
                                             : QStringLiteral("开启扬声器"));
   mute_->setChecked(state.speakerMuted);
-  volume_->setValue(state.speakerVolume);
-  volume_label_->setText(QString::number(state.speakerVolume));
+  // 用户刚拖动、防抖尚未发出时，不要被其他事件回写覆盖。
+  if (!volume_timer_->isActive()) {
+    volume_->setValue(state.speakerVolume);
+    volume_label_->setText(QString::number(state.speakerVolume));
+  }
   aec_->setChecked(state.aec);
   ns_->setChecked(state.ns);
   agc_->setChecked(state.agc);

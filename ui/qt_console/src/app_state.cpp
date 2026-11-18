@@ -14,6 +14,39 @@ QString ErrorText(const QJsonObject& event) {
   return code + ": " + msg;
 }
 
+QString AvailabilityText(const QJsonValue& v);
+
+void ParseVideoDevices(const QJsonValue& value,
+                       QVector<VideoDeviceInfo>* out) {
+  out->clear();
+  for (const auto& entry : value.toArray()) {
+    const QJsonObject o = entry.toObject();
+    VideoDeviceInfo info;
+    info.id = o.value("id").toString();
+    info.name = o.value("name").toString();
+    info.synthetic = o.value("synthetic").toBool();
+    out->append(info);
+  }
+}
+
+void ParseAudioDevices(const QJsonValue& value,
+                       QVector<AudioDeviceInfo>* out,
+                       bool with_default) {
+  out->clear();
+  for (const auto& entry : value.toArray()) {
+    const QJsonObject o = entry.toObject();
+    AudioDeviceInfo info;
+    info.id = o.value("id").toString();
+    info.name = o.value("name").toString();
+    info.availability = AvailabilityText(o.value("available"));
+    info.available = info.availability != "no";
+    info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
+    info.hardwareChannels = o.value("hardware_channels").toInt();
+    if (with_default) info.isDefault = o.value("is_default").toBool(false);
+    out->append(info);
+  }
+}
+
 QString AvailabilityText(const QJsonValue& v) {
   if (v.isBool()) return v.toBool() ? "yes" : "no";
   if (v.isString() && !v.toString().isEmpty()) return v.toString();
@@ -244,15 +277,7 @@ void AppState::apply(const QJsonObject& event) {
     }
   } else if (name == "video_devices") {
     d.videoDeviceId = event.value("current").toString();
-    d.videoDevices.clear();
-    for (const auto& v : event.value("devices").toArray()) {
-      const QJsonObject o = v.toObject();
-      VideoDeviceInfo info;
-      info.id = o.value("id").toString();
-      info.name = o.value("name").toString();
-      info.synthetic = o.value("synthetic").toBool();
-      d.videoDevices.append(info);
-    }
+    ParseVideoDevices(event.value("devices"), &d.videoDevices);
   } else if (name == "video_device") {
     if (event.value("result").toString() == "success") {
       d.videoDeviceId = event.value("id").toString();
@@ -289,6 +314,7 @@ void AppState::apply(const QJsonObject& event) {
     }
   } else if (name == "video_devices_changed") {
     d.videoDeviceId = event.value("current").toString();
+    ParseVideoDevices(event.value("devices"), &d.videoDevices);
   } else if (name == "video_device_lost") {
     d.videoEnabled = false;
   } else if (name == "video_render") {
@@ -359,18 +385,7 @@ void AppState::apply(const QJsonObject& event) {
     d.agc = event.value("agc").toBool(true);
   } else if (name == "audio_devices") {
     d.audioInId = event.value("current").toString();
-    d.audioInDevices.clear();
-    for (const auto& v : event.value("devices").toArray()) {
-      const QJsonObject o = v.toObject();
-      AudioDeviceInfo info;
-      info.id = o.value("id").toString();
-      info.name = o.value("name").toString();
-      info.availability = AvailabilityText(o.value("available"));
-      info.available = info.availability != "no";
-      info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
-      info.hardwareChannels = o.value("hardware_channels").toInt();
-      d.audioInDevices.append(info);
-    }
+    ParseAudioDevices(event.value("devices"), &d.audioInDevices, false);
   } else if (name == "audio_device") {
     if (event.value("result").toString() == "success") {
       d.audioInId = event.value("id").toString();
@@ -379,27 +394,19 @@ void AppState::apply(const QJsonObject& event) {
     }
   } else if (name == "audio_output_devices") {
     d.audioOutId = event.value("current").toString();
-    d.audioOutDevices.clear();
-    for (const auto& v : event.value("devices").toArray()) {
-      const QJsonObject o = v.toObject();
-      AudioDeviceInfo info;
-      info.id = o.value("id").toString();
-      info.name = o.value("name").toString();
-      info.availability = AvailabilityText(o.value("available"));
-      info.available = info.availability != "no";
-      info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
-      info.hardwareChannels = o.value("hardware_channels").toInt();
-      info.isDefault = o.value("is_default").toBool(false);
-      d.audioOutDevices.append(info);
-    }
+    ParseAudioDevices(event.value("devices"), &d.audioOutDevices, true);
   } else if (name == "audio_output_device") {
     if (event.value("result").toString() == "success") {
       d.audioOutId = event.value("id").toString();
     } else {
       d.lastError = "audio_output_device failed";
     }
+  } else if (name == "audio_devices_changed") {
+    d.audioInId = event.value("current").toString();
+    ParseAudioDevices(event.value("devices"), &d.audioInDevices, false);
   } else if (name == "audio_output_devices_changed") {
     d.audioOutId = event.value("current").toString();
+    ParseAudioDevices(event.value("devices"), &d.audioOutDevices, true);
   } else if (name == "audio_output_device_lost") {
     d.audioOutId = "default";
   } else if (name == "speaker_state") {

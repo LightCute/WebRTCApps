@@ -47,6 +47,7 @@ class TestAppState : public QObject {
   void messageEventsRecorded();
   void outgoingCallPeerSetAndClearedOnFailure();
   void establishedCallIgnoresDuplicateCallFailure();
+  void deviceChangedEventsRefreshLists();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -404,6 +405,31 @@ void TestAppState::establishedCallIgnoresDuplicateCallFailure() {
                      "ok":false,"code":"already_in_call","msg":"busy"})"));
   QVERIFY(state.data().inCall);
   QCOMPARE(state.data().peerId, 7);
+}
+
+void TestAppState::deviceChangedEventsRefreshLists() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_devices_changed",
+      "current":"synthetic",
+      "devices":[{"id":"synthetic","name":"Synthetic","synthetic":true},
+                 {"id":"v4l2:cam","name":"Camera","synthetic":false}],
+      "reason":"device_added"})"));
+  QCOMPARE(state.data().videoDevices.size(), 2);
+  QCOMPARE(state.data().videoDeviceId, QStringLiteral("synthetic"));
+
+  state.apply(Ev(R"({"event":"audio_devices_changed","current":"",
+      "devices":[{"id":"mic1","name":"MIC","available":"yes"}],
+      "reason":"device_added"})"));
+  QCOMPARE(state.data().audioInDevices.size(), 1);
+  QCOMPARE(state.data().audioInDevices[0].id, QStringLiteral("mic1"));
+
+  state.apply(Ev(R"({"event":"audio_output_devices_changed",
+      "current":"default",
+      "devices":[{"id":"sink1","name":"Sink","available":"yes",
+                  "is_default":true}],
+      "reason":"device_added"})"));
+  QCOMPARE(state.data().audioOutDevices.size(), 1);
+  QVERIFY(state.data().audioOutDevices[0].isDefault);
 }
 
 QTEST_MAIN(TestAppState)

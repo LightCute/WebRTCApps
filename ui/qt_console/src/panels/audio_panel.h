@@ -45,6 +45,7 @@ class AudioPanel : public QWidget {
   bool audio_enabled_ = false;
   bool socket_connected_ = false;
   bool speaker_enabled_ = true;
+  int pending_volume_ = 0;
 };
 
 #endif  // QT_CONSOLE_AUDIO_PANEL_H_

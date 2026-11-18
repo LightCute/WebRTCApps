@@ -237,12 +237,15 @@ void TestPanels::videoParamsDisabledWhenOff() {
   AppStateData state;
   state.socketConnected = true;
   state.videoEnabled = false;
+  state.capabilitiesDeviceId = QStringLiteral("synthetic");
+  state.videoProfiles.append({640, 480, 30});
   panel.applyState(state);
   auto* bitrate = panel.findChild<QPushButton*>(QStringLiteral("bitrateApply"));
   auto* profile = panel.findChild<QPushButton*>(QStringLiteral("profileApply"));
   QVERIFY(bitrate && profile);
   QVERIFY(!bitrate->isEnabled());
-  QVERIFY(!profile->isEnabled());
+  // 档位在后端支持空闲设置，仅要求 socket 已连接。
+  QVERIFY(profile->isEnabled());
 }
 
 void TestPanels::videoCaptureSelectsProfile() {
@@ -360,6 +363,9 @@ void TestPanels::audioVolumeDebounced() {
   QSignalSpy spy(&panel, &AudioPanel::commandRequested);
   volume->setValue(80);
   QCOMPARE(spy.count(), 0);
+  // 防抖期间来一个无关事件把 state 回写成旧音量：不能覆盖用户输入。
+  panel.applyState(state);
+  QCOMPARE(volume->value(), 80);
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 1000);
   QCOMPARE(spy.at(0).at(0).toString(),
            QStringLiteral("set_audio_config"));

@@ -203,8 +203,9 @@ void VideoPanel::applyState(const AppStateData& state) {
     if (index >= 0) degradation_->setCurrentIndex(index);
   }
 
-  profile_combo_->setEnabled(video_enabled_ && profile_combo_->count() > 0);
-  profile_apply_->setEnabled(video_enabled_ && profile_combo_->count() > 0);
+  // 档位空闲可设（后端支持）；编码参数/关键帧仍需通话中。
+  profile_combo_->setEnabled(socket_connected_ && profile_combo_->count() > 0);
+  profile_apply_->setEnabled(socket_connected_ && profile_combo_->count() > 0);
   // 编码参数与关键帧在 daemon 侧只允许通话中设置。
   const bool encode_ok = video_enabled_ && in_call_;
   bitrate_->setEnabled(encode_ok);

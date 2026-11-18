@@ -104,6 +104,10 @@ python3 test/ui/smoke/ui_smoke_test.py
 # UI 黑盒 Phase 1：连接/注册/重连、呼叫/来电/错误/消息
 python3 test/ui/call/ui_connect_test.py
 python3 test/ui/call/ui_call_test.py
+
+# UI 黑盒 Phase 2：视频/音频面板（设备/档位/开关/参数/统计/渲染）
+python3 test/ui/media/video/ui_video_test.py
+python3 test/ui/media/audio/ui_audio_test.py
 ```
 
 `ui_console_e2e_test.py` 只覆盖 UI E2E（连接/注册/呼叫/音视频/截图/attach 不重注册）；
