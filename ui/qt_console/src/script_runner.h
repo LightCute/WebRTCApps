@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QStringList>
 
+#include <functional>
+
 class AppState;
 class BackendClient;
 class QWidget;
@@ -22,6 +24,9 @@ class ScriptRunner : public QObject {
   bool load(const QString& path, QString* error);
   void start();
   void setExpectTimeoutMs(int ms) { expect_timeout_ms_ = ms; }
+  void setDumpStateCallback(std::function<bool(const QString&)> callback) {
+    dump_state_ = std::move(callback);
+  }
 
  signals:
   void finished(int code);
@@ -47,6 +52,7 @@ class ScriptRunner : public QObject {
   QString expect_op_;
   QString expect_value_;
   QElapsedTimer expect_timer_;
+  std::function<bool(const QString&)> dump_state_;
 };
 
 #endif  // QT_CONSOLE_SCRIPT_RUNNER_H_

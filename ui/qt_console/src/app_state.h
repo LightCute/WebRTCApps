@@ -120,6 +120,13 @@ struct VideoStatsData {
   int nackCount = 0;
 };
 
+struct MessageEntry {
+  QString kind;  // dc / signal
+  int from = 0;
+  QString text;
+  qint64 atMs = 0;
+};
+
 struct AudioStatsData {
   bool enabled = false;
   bool inCall = false;
@@ -228,6 +235,10 @@ struct AppStateData {
   SnapshotRemoteInbound videoRemote;
   SnapshotRemoteInbound audioRemote;
 
+  // 收到消息（DC/信令）；发出的消息在命令日志里。
+  QVector<MessageEntry> recentMessages;
+  MessageEntry lastInbound;
+
   QString lastError;
 };
 
@@ -241,6 +252,8 @@ class AppState : public QObject {
   const AppStateData& data() const { return data_; }
   void apply(const QJsonObject& event);
   QJsonObject snapshot() const;
+  // 主叫方发出 call 后先乐观记录对端；失败回执会清掉。
+  void setOutgoingCallPeer(int peer_id);
 
  signals:
   void changed();

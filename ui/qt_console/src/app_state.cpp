@@ -95,6 +95,13 @@ void ParseStatsSnapshot(const QJsonObject& event, AppStateData* data) {
 
 AppState::AppState(QObject* parent) : QObject(parent) {}
 
+void AppState::setOutgoingCallPeer(int peer_id) {
+  if (peer_id <= 0) return;
+  data_.inCall = true;
+  data_.peerId = peer_id;
+  emit changed();
+}
+
 void AppState::apply(const QJsonObject& event) {
   const QString name = event.value("event").toString();
   bool known = true;
@@ -151,6 +158,23 @@ void AppState::apply(const QJsonObject& event) {
     d.inCall = false;
     d.peerId = 0;
     d.dcOpen = false;
+  } else if (name == "data_channel_msg") {
+    MessageEntry entry;
+    entry.kind = "dc";
+    entry.text = event.value("text").toString();
+    entry.atMs = QDateTime::currentMSecsSinceEpoch();
+    d.lastInbound = entry;
+    d.recentMessages.append(entry);
+    while (d.recentMessages.size() > 50) d.recentMessages.removeFirst();
+  } else if (name == "signal_client.message") {
+    MessageEntry entry;
+    entry.kind = "signal";
+    entry.from = event.value("from").toInt();
+    entry.text = event.value("text").toString();
+    entry.atMs = QDateTime::currentMSecsSinceEpoch();
+    d.lastInbound = entry;
+    d.recentMessages.append(entry);
+    while (d.recentMessages.size() > 50) d.recentMessages.removeFirst();
   } else if (name == "signal_client.error") {
     d.lastError = ErrorText(event);
   } else if (name == "peer_connection.state") {
@@ -165,7 +189,8 @@ void AppState::apply(const QJsonObject& event) {
     d.myId = event.value("my_id").toInt();
     d.name = event.value("name").toString();
     d.dcOpen = event.value("data_channel_open").toBool();
-    d.peerId = event.value("peer_id").toInt();
+    const int peer = event.value("peer_id").toInt();
+    d.peerId = peer > 0 ? peer : 0;
     const bool connected = event.value("connected").toBool();
     d.inCall = connected || d.peerId > 0;
     if (connected) d.pcState = "connected";
@@ -437,6 +462,10 @@ void AppState::apply(const QJsonObject& event) {
         event.value("code").toString() == "not_in_call";
     if (!event.value("ok").toBool(true) && !expected_render_miss) {
       d.lastError = ErrorText(event);
+      if (event.value("cmd").toString() == "call") {
+        d.inCall = false;
+        d.peerId = 0;
+      }
     }
   } else {
     known = false;
@@ -447,6 +476,7 @@ void AppState::apply(const QJsonObject& event) {
 
 QJsonObject AppState::snapshot() const {
   QJsonObject root;
+  root["schema"] = 1;
 
   QJsonObject connection;
   connection["socket"] = data_.socketConnected;
@@ -599,6 +629,72 @@ QJsonObject AppState::snapshot() const {
   audio_snapshot["remote"] = audio_remote;
   audio["snapshot"] = audio_snapshot;
   root["audio"] = audio;
+
+  QJsonArray roster;
+  for (const auto& peer : data_.roster) {
+    QJsonObject item;
+    item["id"] = peer.id;
+    item["name"] = peer.name;
+    item["state"] = peer.state;
+    roster.append(item);
+  }
+  root["roster"] = roster;
+
+  QJsonArray video_devices;
+  for (const auto& device : data_.videoDevices) {
+    QJsonObject item;
+    item["id"] = device.id;
+    item["name"] = device.name;
+    item["synthetic"] = device.synthetic;
+    video_devices.append(item);
+  }
+  QJsonArray audio_in_devices;
+  for (const auto& device : data_.audioInDevices) {
+    QJsonObject item;
+    item["id"] = device.id;
+    item["name"] = device.name;
+    item["available"] = device.availability;
+    item["hardwareSampleRate"] = device.hardwareSampleRate;
+    item["hardwareChannels"] = device.hardwareChannels;
+    audio_in_devices.append(item);
+  }
+  QJsonArray audio_out_devices;
+  for (const auto& device : data_.audioOutDevices) {
+    QJsonObject item;
+    item["id"] = device.id;
+    item["name"] = device.name;
+    item["available"] = device.availability;
+    item["hardwareSampleRate"] = device.hardwareSampleRate;
+    item["hardwareChannels"] = device.hardwareChannels;
+    item["default"] = device.isDefault;
+    audio_out_devices.append(item);
+  }
+  QJsonObject devices;
+  devices["video"] = video_devices;
+  devices["audioIn"] = audio_in_devices;
+  devices["audioOut"] = audio_out_devices;
+  root["devices"] = devices;
+
+  QJsonArray recent;
+  for (const auto& message : data_.recentMessages) {
+    QJsonObject item;
+    item["kind"] = message.kind;
+    item["from"] = message.from;
+    item["text"] = message.text;
+    item["atMs"] = static_cast<double>(message.atMs);
+    recent.append(item);
+  }
+  QJsonObject messages;
+  messages["recent"] = recent;
+  if (!data_.lastInbound.kind.isEmpty()) {
+    QJsonObject last;
+    last["kind"] = data_.lastInbound.kind;
+    last["from"] = data_.lastInbound.from;
+    last["text"] = data_.lastInbound.text;
+    last["atMs"] = static_cast<double>(data_.lastInbound.atMs);
+    messages["lastInbound"] = last;
+  }
+  root["messages"] = messages;
 
   root["lastError"] = data_.lastError;
   return root;

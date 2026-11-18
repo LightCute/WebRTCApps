@@ -198,6 +198,10 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
   UpdateRail(AppStateData{});
 }
 
+int DiagnosticsPanel::currentPage() const {
+  return stack_ != nullptr ? stack_->currentIndex() : 0;
+}
+
 void DiagnosticsPanel::SetPage(int index) {
   if (index < 0 || index >= pages_.size()) return;
   stack_->setCurrentIndex(index);

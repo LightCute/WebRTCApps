@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include <QDir>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -24,6 +25,7 @@ class TestBackendClient : public QObject {
   void fallsBackToTextEncoding();
   void reportsDisconnect();
   void sendFailsWhenDisconnected();
+  void writesCommandLog();
 
  private:
   QByteArray ReadOneLine();
@@ -154,6 +156,40 @@ void TestBackendClient::sendFailsWhenDisconnected() {
   QTRY_VERIFY_WITH_TIMEOUT(!client_->isConnected(), 3000);
   QVERIFY(!client_->sendCommand(QStringLiteral("video_on"), {}));
   QVERIFY(!client_->sendText(QStringLiteral("video_on")));
+}
+
+void TestBackendClient::writesCommandLog() {
+  const QString path =
+      QDir::tempPath() + QStringLiteral("/tst_bc_cmdlog_%1.jsonl")
+                             .arg(QCoreApplication::applicationPid());
+  QFile::remove(path);
+  client_->setCommandLogPath(path);
+  client_->setJsonSupported(true);
+  QVERIFY(client_->sendCommand(
+      QStringLiteral("set_audio_device"),
+      {{QStringLiteral("id"), QStringLiteral("USB MIC Mono")}}));
+  QVERIFY(client_->sendText(QStringLiteral("get_video_status")));
+
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QList<QByteArray> lines = file.readAll().split('\n');
+  file.close();
+  QFile::remove(path);
+
+  QVector<QJsonObject> entries;
+  for (const QByteArray& line : lines) {
+    if (line.trimmed().isEmpty()) continue;
+    entries.append(QJsonDocument::fromJson(line).object());
+  }
+  QCOMPARE(entries.size(), 2);
+  QCOMPARE(entries[0].value("transport").toString(), QStringLiteral("json"));
+  QCOMPARE(entries[0].value("cmd").toString(), QStringLiteral("set_audio_device"));
+  QCOMPARE(entries[0].value("params").toObject().value("id").toString(),
+           QStringLiteral("USB MIC Mono"));
+  QVERIFY(entries[0].value("id").toInt() >= 1);
+  QCOMPARE(entries[1].value("transport").toString(), QStringLiteral("text"));
+  QCOMPARE(entries[1].value("cmd").toString(),
+           QStringLiteral("get_video_status"));
 }
 
 QTEST_MAIN(TestBackendClient)

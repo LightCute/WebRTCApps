@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -26,6 +27,7 @@ class TestMainWindow : public QObject {
   void capabilitiesRequestedOncePerDevice();
   void signedInHydrationRequestsRoster();
   void collectStatsSendsGetStats();
+  void writesStateJsonOnChange();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -220,6 +222,54 @@ void TestMainWindow::collectStatsSendsGetStats() {
   collect->click();
   const QStringList lines = ReadFor(300);
   QVERIFY(ContainsCommand(lines, QStringLiteral("get_stats")));
+}
+
+void TestMainWindow::writesStateJsonOnChange() {
+  const QString path =
+      QDir::tempPath() + QStringLiteral("/tst_state_%1.json")
+                             .arg(QCoreApplication::applicationPid());
+  QFile::remove(path);
+  window_->setStateJsonPath(path);
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->write("{\"event\":\"signal_client.signed_in\",\"id\":7}\n");
+  peer_->write("{\"event\":\"signal_client.roster\",\"peers\":["
+               "{\"id\":2,\"name\":\"beta\",\"state\":\"idle\"}]}\n");
+  peer_->flush();
+
+  auto read_state = [&]() -> QJsonObject {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(read_state().value("schema").toInt() == 1, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      read_state().value("connection").toObject().value("signedIn").toBool(),
+      3000);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      read_state().value("roster").toArray().size() == 1, 3000);
+  QCOMPARE(read_state().value("roster").toArray().at(0).toObject()
+               .value("name").toString(),
+           QStringLiteral("beta"));
+
+  const QString explicit_path =
+      QDir::tempPath() + QStringLiteral("/tst_state_explicit_%1.json")
+                             .arg(QCoreApplication::applicationPid());
+  QFile::remove(explicit_path);
+  QVERIFY(window_->writeStateJson(explicit_path));
+  QFile file(explicit_path);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QJsonObject explicit_state =
+      QJsonDocument::fromJson(file.readAll()).object();
+  QCOMPARE(explicit_state.value("schema").toInt(), 1);
+  QCOMPARE(explicit_state.value("connection").toObject()
+               .value("signedIn").toBool(),
+           true);
+
+  QFile::remove(path);
+  QFile::remove(explicit_path);
 }
 
 QTEST_MAIN(TestMainWindow)

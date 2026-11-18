@@ -48,6 +48,14 @@ int main(int argc, char* argv[]) {
   if (!socket.empty()) window.setSocketPath(QString::fromStdString(socket));
   if (!server.empty()) window.setServer(QString::fromStdString(server));
   if (!name.empty()) window.setClientName(QString::fromStdString(name));
+  const std::string state_json = ParseStr(argc, argv, "state-json", "");
+  if (!state_json.empty()) {
+    window.setStateJsonPath(QString::fromStdString(state_json));
+  }
+  const std::string command_log = ParseStr(argc, argv, "command-log", "");
+  if (!command_log.empty()) {
+    window.setCommandLogPath(QString::fromStdString(command_log));
+  }
 
   // 测试钩子：--size 1280x720（最小尺寸冒烟）。
   const std::string size = ParseStr(argc, argv, "size", "");
@@ -90,6 +98,8 @@ int main(int argc, char* argv[]) {
       std::fprintf(stderr, "qt_console: %s\n", qPrintable(error));
       return 2;
     }
+    runner->setDumpStateCallback(
+        [&window](const QString& path) { return window.writeStateJson(path); });
     QObject::connect(runner, &ScriptRunner::finished, &app,
                      [&app](int code) { app.exit(code); });
     QTimer::singleShot(0, runner, &ScriptRunner::start);

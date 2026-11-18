@@ -1,5 +1,7 @@
 #include "backend_client.h"
 
+#include <QDateTime>
+#include <QFile>
 #include <QJsonDocument>
 
 #include "command_registry.h"
@@ -50,15 +52,21 @@ bool BackendClient::sendCommand(const QString& cmd, const QVariantMap& params) {
   if (json_supported_) {
     QJsonObject object;
     QString error;
-    if (!CommandRegistry::encodeJson(cmd, params, next_id_++, &object,
-                                     &error)) {
+    const int id = next_id_;
+    if (!CommandRegistry::encodeJson(cmd, params, id, &object, &error)) {
       emit localError(error);
       return false;
     }
+    ++next_id_;
     const QByteArray line =
         QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
     const bool ok = socket_.write(line) == line.size();
     socket_.flush();
+    if (ok) {
+      LogCommand(QStringLiteral("json"), cmd,
+                 QJsonObject::fromVariantMap(params),
+                 QString::fromUtf8(line).trimmed(), id);
+    }
     return ok;
   }
   QString text;
@@ -75,7 +83,42 @@ bool BackendClient::sendText(const QString& line) {
   const QByteArray bytes = line.toUtf8() + '\n';
   const bool ok = socket_.write(bytes) == bytes.size();
   socket_.flush();
+  if (ok && !command_log_path_.isEmpty()) {
+    const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8());
+    if (doc.isObject() && doc.object().value("cmd").isString()) {
+      const QJsonObject object = doc.object();
+      const QJsonObject params = object.value("params").toObject();
+      LogCommand(QStringLiteral("json"), object.value("cmd").toString(), params,
+                 line, object.value("id").toInt(-1));
+    } else {
+      const QString cmd = line.trimmed().section(QLatin1Char(' '), 0, 0);
+      LogCommand(QStringLiteral("text"), cmd, {}, line, -1);
+    }
+  }
   return ok;
+}
+
+void BackendClient::setCommandLogPath(const QString& path) {
+  command_log_path_ = path;
+}
+
+void BackendClient::LogCommand(const QString& transport, const QString& cmd,
+                               const QJsonObject& params, const QString& line,
+                               int id) {
+  if (command_log_path_.isEmpty()) return;
+  QJsonObject entry;
+  entry["ts"] = static_cast<double>(QDateTime::currentMSecsSinceEpoch());
+  entry["transport"] = transport;
+  if (id >= 0) entry["id"] = id;
+  entry["cmd"] = cmd;
+  if (!params.isEmpty()) entry["params"] = params;
+  entry["line"] = line;
+  QFile file(command_log_path_);
+  if (!file.open(QIODevice::Append | QIODevice::WriteOnly)) return;
+  file.write(QJsonDocument(entry).toJson(QJsonDocument::Compact));
+  file.write("\n");
+  file.flush();
+  file.close();
 }
 
 void BackendClient::OnReadyRead() {

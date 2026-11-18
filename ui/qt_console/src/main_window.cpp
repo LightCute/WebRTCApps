@@ -10,6 +10,8 @@
 #include <QLabel>
 #include <QListView>
 #include <QPushButton>
+#include <QJsonDocument>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
 #include <QStatusBar>
@@ -51,6 +53,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       [this](const QString& cmd, const QVariantMap& params) {
         return backend_->sendCommand(cmd, params);
       });
+  state_write_timer_ = new QTimer(this);
+  state_write_timer_->setSingleShot(true);
+  state_write_timer_->setInterval(100);
+  connect(state_write_timer_, &QTimer::timeout, this, [this] {
+    writeStateJson(state_json_path_);
+  });
   reconnect_timer_ = new QTimer(this);
   reconnect_timer_->setSingleShot(true);
   connect(reconnect_timer_, &QTimer::timeout, this, [this] {
@@ -385,6 +393,9 @@ void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
                    QStringLiteral("命令未发送：%1").arg(cmd));
     return;
   }
+  if (cmd == QStringLiteral("call")) {
+    app_state_->setOutgoingCallPeer(params.value("peer_id").toInt());
+  }
   // 消息类命令本地回显：daemon 不会把“自己发出的消息”广播回来。
   if (cmd == QStringLiteral("data_channel_msg")) {
     AppendLocalLog(
@@ -506,6 +517,58 @@ void MainWindow::ApplyState() {
                          ? QStringLiteral("level %1").arg(
                                state.audioStats.recvLevel, 0, 'f', 2)
                          : QStringLiteral("level –"));
+  ScheduleStateWrite();
+}
+
+void MainWindow::setStateJsonPath(const QString& path) {
+  state_json_path_ = path;
+  if (!state_json_path_.isEmpty()) ScheduleStateWrite();
+}
+
+void MainWindow::setCommandLogPath(const QString& path) {
+  backend_->setCommandLogPath(path);
+}
+
+void MainWindow::ScheduleStateWrite() {
+  if (state_json_path_.isEmpty() || state_write_timer_ == nullptr) return;
+  state_write_timer_->start();
+}
+
+QJsonObject MainWindow::BuildStateJson() const {
+  QJsonObject root = app_state_->snapshot();
+
+  QJsonObject video = root.value("video").toObject();
+  QJsonObject video_stats;
+  video_stats["continuous"] = stats_controller_->videoContinuous();
+  video_stats["intervalMs"] = stats_controller_->videoIntervalMs();
+  video_stats["fresh"] = stats_controller_->videoFresh();
+  video_stats["ageMs"] = stats_controller_->videoAgeMs();
+  video["stats"] = video_stats;
+  root["video"] = video;
+
+  QJsonObject audio = root.value("audio").toObject();
+  QJsonObject audio_stats;
+  audio_stats["continuous"] = stats_controller_->audioContinuous();
+  audio_stats["intervalMs"] = stats_controller_->audioIntervalMs();
+  audio_stats["fresh"] = stats_controller_->audioFresh();
+  audio_stats["ageMs"] = stats_controller_->audioAgeMs();
+  audio["stats"] = audio_stats;
+  root["audio"] = audio;
+
+  QJsonObject ui;
+  ui["tab"] = tabs_ != nullptr ? tabs_->currentIndex() : 0;
+  ui["diagPage"] =
+      diagnostics_panel_ != nullptr ? diagnostics_panel_->currentPage() : 0;
+  root["ui"] = ui;
+  return root;
+}
+
+bool MainWindow::writeStateJson(const QString& path) {
+  if (path.isEmpty()) return false;
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) return false;
+  file.write(QJsonDocument(BuildStateJson()).toJson(QJsonDocument::Indented));
+  return file.commit();
 }
 
 void MainWindow::setSocketPath(const QString& path) {
@@ -544,6 +607,7 @@ void MainWindow::SaveSettings() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
   SaveSettings();
+  if (!state_json_path_.isEmpty()) writeStateJson(state_json_path_);
   backend_->disconnectFromDaemon();
   QMainWindow::closeEvent(event);
 }

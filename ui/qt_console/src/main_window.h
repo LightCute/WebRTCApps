@@ -44,6 +44,9 @@ class MainWindow : public QMainWindow {
   void StartAutoConnect();
   void StartAutoRegister();
   void setReconnectDelayMs(int ms) { reconnect_delay_ms_ = ms; }
+  void setStateJsonPath(const QString& path);
+  void setCommandLogPath(const QString& path);
+  bool writeStateJson(const QString& path);
 
  private:
   void BuildUi();
@@ -55,6 +58,8 @@ class MainWindow : public QMainWindow {
 
   void OnEvent(const QJsonObject& event);
   void Hydrate();
+  QJsonObject BuildStateJson() const;
+  void ScheduleStateWrite();
   void OnRawCommand(const QString& line, bool jsonMode);
   void SendCommand(const QString& cmd, const QVariantMap& params = {});
   void RegisterFromBar();
@@ -94,6 +99,8 @@ class MainWindow : public QMainWindow {
   QTimer* reconnect_timer_ = nullptr;
   int reconnect_delay_ms_ = 2000;
   QString caps_requested_for_;
+  QString state_json_path_;
+  QTimer* state_write_timer_ = nullptr;
 };
 
 #endif  // QT_CONSOLE_MAIN_WINDOW_H_

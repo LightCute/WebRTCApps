@@ -29,6 +29,9 @@ class BackendClient : public QObject {
   // 原样发送一行（文本通道 / 完整 JSON 对象）。
   bool sendText(const QString& line);
 
+  // 测试可观测出口：把 UI 实际发出的命令追加到 JSONL 文件。
+  void setCommandLogPath(const QString& path);
+
  signals:
   void connected();
   void disconnected();
@@ -43,11 +46,14 @@ class BackendClient : public QObject {
 
  private:
   void ResetBuffer();
+  void LogCommand(const QString& transport, const QString& cmd,
+                  const QJsonObject& params, const QString& line, int id);
 
   QLocalSocket socket_;
   QByteArray buffer_;
   bool json_supported_ = true;
   int next_id_ = 1;
+  QString command_log_path_;
 };
 
 #endif  // QT_CONSOLE_BACKEND_CLIENT_H_

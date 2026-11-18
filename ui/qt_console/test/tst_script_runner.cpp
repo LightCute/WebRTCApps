@@ -4,16 +4,33 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QSignalSpy>
+#include <QSlider>
 #include <QTabWidget>
 #include <QWidget>
 
 #include "app_state.h"
 #include "backend_client.h"
 #include "script_runner.h"
+
+class ClickableWidget : public QWidget {
+ public:
+  explicit ClickableWidget(QWidget* parent = nullptr) : QWidget(parent) {}
+  int clicks() const { return clicks_; }
+
+ protected:
+  void mousePressEvent(QMouseEvent*) override { ++clicks_; }
+
+ private:
+  int clicks_ = 0;
+};
 
 class TestScriptRunner : public QObject {
   Q_OBJECT
@@ -27,7 +44,14 @@ class TestScriptRunner : public QObject {
   void expectTimesOut();
   void screenshotWritesFile();
   void clickInvokesButton();
+  void clickWorksOnNonButton();
   void tabSwitchesIndex();
+  void setVerbSetsText();
+  void selectVerbSelectsCombo();
+  void sliderVerbSetsValue();
+  void checkVerbSetsChecked();
+  void dumpstateCallsCallback();
+  void expectSupportsArrayIndex();
 
  private:
   QString WriteScript(const QByteArray& body);
@@ -40,6 +64,7 @@ class TestScriptRunner : public QObject {
   QLocalSocket* peer_ = nullptr;
   AppState* state_ = nullptr;
   QWidget* root_ = nullptr;
+  ClickableWidget* clickable_ = nullptr;
 };
 
 void TestScriptRunner::init() {
@@ -67,6 +92,18 @@ void TestScriptRunner::init() {
   tabs->setObjectName(QStringLiteral("tabWidget"));
   tabs->addTab(new QWidget(tabs), QStringLiteral("a"));
   tabs->addTab(new QWidget(tabs), QStringLiteral("b"));
+  auto* edit = new QLineEdit(root_);
+  edit->setObjectName(QStringLiteral("testEdit"));
+  auto* combo = new QComboBox(root_);
+  combo->setObjectName(QStringLiteral("testCombo"));
+  combo->addItems({"alpha", "beta"});
+  auto* slider = new QSlider(Qt::Horizontal, root_);
+  slider->setObjectName(QStringLiteral("testSlider"));
+  slider->setRange(0, 100);
+  auto* check = new QCheckBox(root_);
+  check->setObjectName(QStringLiteral("testCheck"));
+  clickable_ = new ClickableWidget(root_);
+  clickable_->setObjectName(QStringLiteral("testWidget"));
   root_->show();
 }
 
@@ -200,6 +237,105 @@ void TestScriptRunner::tabSwitchesIndex() {
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
   QCOMPARE(spy.at(0).at(0).toInt(), 0);
   QCOMPARE(tabs->currentIndex(), 1);
+}
+
+void TestScriptRunner::clickWorksOnNonButton() {
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("click testWidget\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(clickable_->clicks(), 1);
+}
+
+void TestScriptRunner::setVerbSetsText() {
+  auto* edit = root_->findChild<QLineEdit*>(QStringLiteral("testEdit"));
+  QVERIFY(edit != nullptr);
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("set testEdit hello world\nexit 0\n"),
+                      &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(edit->text(), QStringLiteral("hello world"));
+}
+
+void TestScriptRunner::selectVerbSelectsCombo() {
+  auto* combo = root_->findChild<QComboBox*>(QStringLiteral("testCombo"));
+  QVERIFY(combo != nullptr);
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("select testCombo beta\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(combo->currentText(), QStringLiteral("beta"));
+}
+
+void TestScriptRunner::sliderVerbSetsValue() {
+  auto* slider = root_->findChild<QSlider*>(QStringLiteral("testSlider"));
+  QVERIFY(slider != nullptr);
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("slider testSlider 42\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QCOMPARE(slider->value(), 42);
+}
+
+void TestScriptRunner::checkVerbSetsChecked() {
+  auto* check = root_->findChild<QCheckBox*>(QStringLiteral("testCheck"));
+  QVERIFY(check != nullptr);
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(WriteScript("check testCheck on\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QVERIFY(check->isChecked());
+}
+
+void TestScriptRunner::dumpstateCallsCallback() {
+  bool called = false;
+  QString path;
+  ScriptRunner runner(client_, state_, root_);
+  runner.setDumpStateCallback([&called, &path](const QString& value) {
+    called = true;
+    path = value;
+    return true;
+  });
+  QString error;
+  QVERIFY(runner.load(WriteScript("dumpstate /tmp/state.json\nexit 0\n"),
+                      &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QVERIFY(called);
+  QCOMPARE(path, QStringLiteral("/tmp/state.json"));
+}
+
+void TestScriptRunner::expectSupportsArrayIndex() {
+  state_->apply(QJsonDocument::fromJson(
+                    QByteArray(R"({"event":"signal_client.roster","peers":[
+                        {"id":2,"name":"beta","state":"idle"}]})"))
+                    .object());
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(runner.load(
+      WriteScript("expect state.roster.0.name == beta\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
 }
 
 QTEST_MAIN(TestScriptRunner)

@@ -53,6 +53,7 @@ class DiagnosticsPanel : public QWidget {
   void applyState(const AppStateData& state);
   void setSnapshot(const QJsonObject& snapshot);
   void selectPage(int index) { SetPage(index); }
+  int currentPage() const;
 
  signals:
   void commandRequested(const QString& cmd, const QVariantMap& params);

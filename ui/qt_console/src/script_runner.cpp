@@ -1,11 +1,19 @@
 #include "script_runner.h"
 
 #include <QAbstractButton>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QRegularExpression>
+#include <QSlider>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
 #include <QWidget>
@@ -97,13 +105,131 @@ void ScriptRunner::RunNext() {
       continue;
     }
     if (keyword == "click") {
+      auto* widget = root_->findChild<QWidget*>(rest);
+      if (widget == nullptr) {
+        Finish(2);
+        return;
+      }
+      if (auto* button = qobject_cast<QAbstractButton*>(widget)) {
+        button->click();
+      } else {
+        const QPointF center(widget->width() / 2.0, widget->height() / 2.0);
+        QMouseEvent press(QEvent::MouseButtonPress, center, Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(widget, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, center,
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(widget, &release);
+      }
+      continue;
+    }
+    if (keyword == "set") {
+      const int space = rest.indexOf(QLatin1Char(' '));
+      const QString object_name = space < 0 ? rest : rest.left(space);
+      const QString value = space < 0 ? QString() : rest.mid(space + 1);
+      auto* widget = root_->findChild<QWidget*>(object_name);
+      if (auto* edit = qobject_cast<QLineEdit*>(widget)) {
+        edit->setText(value);
+      } else if (auto* text = qobject_cast<QPlainTextEdit*>(widget)) {
+        text->setPlainText(value);
+      } else {
+        Finish(2);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "select") {
+      auto* widget = root_->findChild<QWidget*>(rest.section(' ', 0, 0));
+      const QString value = rest.section(' ', 1).trimmed();
+      if (auto* combo = qobject_cast<QComboBox*>(widget)) {
+        int index = combo->findText(value);
+        if (index < 0) index = combo->findData(value);
+        if (index < 0) {
+          for (int i = 0; i < combo->count(); ++i) {
+            if (combo->itemText(i).contains(value, Qt::CaseInsensitive)) {
+              index = i;
+              break;
+            }
+          }
+        }
+        if (index < 0) {
+          bool ok = false;
+          const int numeric = value.toInt(&ok);
+          if (ok) index = numeric;
+        }
+        if (index < 0) {
+          Finish(2);
+          return;
+        }
+        combo->setCurrentIndex(index);
+      } else if (auto* list = qobject_cast<QListWidget*>(widget)) {
+        int row = -1;
+        for (int i = 0; i < list->count(); ++i) {
+          auto* item = list->item(i);
+          if (item->text() == value ||
+              item->data(Qt::UserRole).toString() == value ||
+              item->text().contains(value, Qt::CaseInsensitive)) {
+            row = i;
+            break;
+          }
+        }
+        if (row < 0) {
+          bool ok = false;
+          const int numeric = value.toInt(&ok);
+          if (ok) row = numeric;
+        }
+        if (row < 0 || row >= list->count()) {
+          Finish(2);
+          return;
+        }
+        list->setCurrentRow(row);
+      } else {
+        Finish(2);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "slider") {
+      auto* widget = root_->findChild<QWidget*>(rest.section(' ', 0, 0));
+      bool ok = false;
+      const int value = rest.section(' ', 1).trimmed().toInt(&ok);
+      if (!ok) {
+        Finish(2);
+        return;
+      }
+      if (auto* slider = qobject_cast<QSlider*>(widget)) {
+        slider->setValue(value);
+      } else if (auto* spin = qobject_cast<QSpinBox*>(widget)) {
+        spin->setValue(value);
+      } else {
+        Finish(2);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "check") {
       auto* button = qobject_cast<QAbstractButton*>(
-          root_->findChild<QWidget*>(rest));
+          root_->findChild<QWidget*>(rest.section(' ', 0, 0)));
+      const QString value = rest.section(' ', 1).trimmed().toLower();
       if (button == nullptr) {
         Finish(2);
         return;
       }
-      button->click();
+      if (value == "on" || value == "true") {
+        button->setChecked(true);
+      } else if (value == "off" || value == "false") {
+        button->setChecked(false);
+      } else {
+        Finish(2);
+        return;
+      }
+      continue;
+    }
+    if (keyword == "dumpstate") {
+      if (rest.isEmpty() || !dump_state_ || !dump_state_(rest)) {
+        Finish(2);
+        return;
+      }
       continue;
     }
     if (keyword == "tab") {
@@ -162,8 +288,16 @@ bool ScriptRunner::MatchesExpect(const QString& path, const QString& op,
   QJsonValue current = state_->snapshot();
   for (const QString& part :
        normalized.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
-    if (!current.isObject()) return false;
-    current = current.toObject().value(part);
+    if (current.isObject()) {
+      current = current.toObject().value(part);
+    } else if (current.isArray()) {
+      bool ok = false;
+      const int index = part.toInt(&ok);
+      if (!ok || index < 0 || index >= current.toArray().size()) return false;
+      current = current.toArray().at(index);
+    } else {
+      return false;
+    }
   }
   if (current.isUndefined()) return false;
 

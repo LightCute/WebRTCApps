@@ -36,6 +36,8 @@ make -j$(nproc)
 | `--size <WxH>` | 初始窗口尺寸（测试用） |
 | `--tab <n>` | 启动时切到指定 tab（测试用） |
 | `--diag-page <n>` | 诊断页启动时选中第 n 张导航卡（测试用） |
+| `--state-json <path>` | 状态变化时原子写 AppState 快照（测试用） |
+| `--command-log <path>` | 追加 UI 实际发出的命令（JSONL，测试用） |
 
 ## 命令面板
 
@@ -60,12 +62,20 @@ wait 500
 cmd video_on
 cmdtext get_video_status
 expect state.video.enabled == true
+expect state.roster.0.name == beta
+set rawConsoleEdit get_video_status
+click rawSendButton
+select rosterCombo beta
+slider volumeSlider 60
+check aecCheck off
+dumpstate /tmp/state.json
 screenshot /tmp/ui.png
 exit 0
 ```
 
-- `click <objectName>` 点击按钮/复选框；`tab <n>` 切换主 tab（测试用）。
-- `expect` 路径来自 `AppState::snapshot()`（`state.` 前缀可省略），操作符 `==` / `!=`，默认 5 秒超时。
+- `click <objectName>`：按钮/复选框走 click()，其他控件发送鼠标事件（含诊断导航卡）；`tab <n>` 切换主 tab。
+- `set` 填 QLineEdit/QPlainTextEdit；`select` 选 QComboBox/QListWidget（文本/数据/索引）；`slider` 设 QSlider/QSpinBox；`check` 设勾选。
+- `dumpstate <path>` 立即写状态快照；`expect` 支持数组下标，路径来自 `AppState::snapshot()`（`state.` 前缀可省略），默认 5 秒超时。
 - 退出码：0 成功，2 脚本/命令错误，3 expect 超时，4 截图失败。
 
 ## 测试
@@ -79,18 +89,24 @@ python3 test/engine/ipc/ipc_json_test.py
 cd apps/ui/qt_console/test/build
 qmake ../tst_command_registry.pro && make -j && QT_QPA_PLATFORM=offscreen ./tst_command_registry
 # 同法：tst_backend_client / tst_app_state / tst_event_log / tst_panels /
-#       tst_video_stage / tst_script_runner
+#       tst_video_stage / tst_script_runner / tst_main_window /
+#       tst_device_label / tst_diagnostics / tst_stats_controller
 
 # 端到端 / JSON 接口覆盖
 cd apps/webrtc_client-26-11-4
 python3 test/integration/ui_console_e2e_test.py   # UI E2E（2 daemon + qt_console）
 python3 test/integration/stress_json_test.py      # JSON 41 命令/错误码/风暴（3 daemon）
+
+# UI 黑盒脚手架冒烟（Phase 0：state-json / command-log / 脚本动词）
+python3 test/ui/smoke/ui_smoke_test.py
 ```
 
 `ui_console_e2e_test.py` 只覆盖 UI E2E（连接/注册/呼叫/音视频/截图/attach 不重注册）；
 `stress_json_test.py` 是 `stress_text_test.py` 的 JSON 版本（41 命令、全部确定性错误码、
 信封错误、name_taken/connect/quit、视频开关与 bitrate 刷屏、100 条非法命令、
 双客户端定向回执、call/leave 循环），运行约 1–2 分钟。
+`test/ui/smoke/ui_smoke_test.py` 验证 UI 黑盒脚手架：状态快照、命令日志、脚本动词，
+以及运行中注册新客户端时的 roster 变化。
 
 ## 已知限制
 

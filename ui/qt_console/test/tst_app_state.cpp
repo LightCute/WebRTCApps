@@ -43,6 +43,9 @@ class TestAppState : public QObject {
   void statsSnapshotParsed();
   void renderAndKeyframeParsed();
   void audioAvailabilityParsed();
+  void snapshotIncludesRosterDevicesMessages();
+  void messageEventsRecorded();
+  void outgoingCallPeerSetAndClearedOnFailure();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -335,6 +338,61 @@ void TestAppState::audioAvailabilityParsed() {
   QVERIFY(state.data().audioInDevices[0].available);
   QCOMPARE(state.data().audioInDevices[1].availability, QStringLiteral("no"));
   QVERIFY(!state.data().audioInDevices[1].available);
+}
+
+void TestAppState::snapshotIncludesRosterDevicesMessages() {
+  AppState state;
+  state.apply(Ev(R"({"event":"signal_client.roster","peers":[
+      {"id":2,"name":"beta","state":"idle"}]})"));
+  state.apply(Ev(R"({"event":"video_devices","current":"synthetic",
+      "devices":[{"id":"synthetic","name":"Synthetic","synthetic":true}]})"));
+  state.apply(Ev(R"({"event":"audio_devices","current":"",
+      "devices":[{"id":"mic1","name":"USB MIC","available":"yes"}]})"));
+  state.apply(Ev(R"({"event":"audio_output_devices","current":"default",
+      "devices":[{"id":"sink1","name":"Speaker","available":"yes",
+                  "is_default":true}]})"));
+
+  const QJsonObject snapshot = state.snapshot();
+  QCOMPARE(snapshot.value("schema").toInt(), 1);
+  QCOMPARE(snapshot.value("roster").toArray().size(), 1);
+  QCOMPARE(snapshot.value("roster").toArray().at(0).toObject()
+               .value("name").toString(),
+           QStringLiteral("beta"));
+  QCOMPARE(snapshot.value("devices").toObject().value("video").toArray()
+               .at(0).toObject().value("id").toString(),
+           QStringLiteral("synthetic"));
+  QCOMPARE(snapshot.value("devices").toObject().value("audioOut").toArray()
+               .at(0).toObject().value("default").toBool(),
+           true);
+}
+
+void TestAppState::messageEventsRecorded() {
+  AppState state;
+  state.apply(Ev(R"({"event":"data_channel_msg","text":"hello"})"));
+  state.apply(Ev(R"({"event":"signal_client.message","from":2,
+                     "text":"hi there"})"));
+  QCOMPARE(state.data().recentMessages.size(), 2);
+  QCOMPARE(state.data().lastInbound.kind, QStringLiteral("signal"));
+  QCOMPARE(state.data().lastInbound.from, 2);
+  const QJsonObject snapshot = state.snapshot();
+  QCOMPARE(snapshot.value("messages").toObject().value("lastInbound")
+               .toObject().value("text").toString(),
+           QStringLiteral("hi there"));
+  QCOMPARE(snapshot.value("messages").toObject().value("recent")
+               .toArray().size(), 2);
+}
+
+void TestAppState::outgoingCallPeerSetAndClearedOnFailure() {
+  AppState state;
+  state.setOutgoingCallPeer(7);
+  QVERIFY(state.data().inCall);
+  QCOMPARE(state.data().peerId, 7);
+
+  state.apply(Ev(R"({"event":"command.result","id":1,"cmd":"call",
+                     "ok":false,"code":"peer_busy","msg":"busy"})"));
+  QVERIFY(!state.data().inCall);
+  QCOMPARE(state.data().peerId, 0);
+  QVERIFY(state.data().lastError.contains(QStringLiteral("peer_busy")));
 }
 
 QTEST_MAIN(TestAppState)
