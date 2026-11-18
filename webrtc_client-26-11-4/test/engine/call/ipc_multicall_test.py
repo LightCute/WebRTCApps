@@ -107,6 +107,15 @@ def main():
         if b.wait_for_event("signal_client.signed_in") is None:
             fail("answerer 未 signed_in")
 
+        # 等 offerer 的 roster 缓存里出现 answerer，避免首轮 call 被 peer_offline 拒绝。
+        while a.wait_for_event("signal_client.roster", timeout=0.1) is not None:
+            pass
+        a.send("get_roster")
+        roster = a.wait_for_event("signal_client.roster", timeout=5)
+        if roster is None or not any(
+                p.get("name") == "answerer" for p in roster.get("peers", [])):
+            fail("roster 未刷新出 answerer")
+
         for rnd in range(ROUNDS):
             # 通话
             a.send("call 2")

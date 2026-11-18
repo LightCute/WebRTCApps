@@ -204,14 +204,16 @@ def main():
             fail("T2 call not connected")
         print("T2 call connected")
 
-        # T3: 双方开视频，互收远端视频
+        # T3: 双方开视频，互收远端视频。
+        # 必须错开发起重协商：同时 video_on 会双方都处于 have-local-offer，
+        # SetRemoteDescription 会因 glare 失败（引擎当前不做 rollback）。
         offerer.send("video_on")
+        if not answerer.wait("remote_video.started", timeout=20):
+            fail("T3 answerer 未收到 offerer 视频轨")
         answerer.send("video_on")
         if not offerer.wait("remote_video.started", timeout=20):
-            fail("T3 offerer 未收到远端视频轨")
-        if not answerer.wait("remote_video.started", timeout=20):
-            fail("T3 answerer 未收到远端视频轨")
-        print("T3 双方均收到远端视频轨")
+            fail("T3 offerer 未收到 answerer 视频轨")
+        print("T3 双方均收到远端视频轨（错开重协商）")
 
         # T4: 帧持续流动（等待 5 秒，两边帧计数都应 > 60）
         time.sleep(5)
