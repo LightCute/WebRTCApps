@@ -21,6 +21,17 @@
 | 参数类型（string/int/on-off）、缺参/多参/坏 JSON | 通过 |
 | `peer_connection_status.name` 字段 | 通过 |
 
+#### `ipc_fault_events_test.py`
+
+测试专用隐藏命令 `__test_fault <code>` 注入失败事件，覆盖：
+
+| 覆盖 | 结果 |
+|---|---|
+| `engine.error` 缺失的 3 个 code：`peer_connection_factory_failed` / `sdp_create_failed` / `set_local_desc_failed` | 通过 |
+| 失败事件：`video_switched` / `audio_switched` / `video_profile` / `audio_device` / `speaker_state` / `ice_switched` / `reconnected` = failed | 通过 |
+
+> `__test_fault` 不进入 `command_spec`/`ipc.connected.commands`，仅用于测试事件形状，不改变真实状态。
+
 #### `ipc_signaling_test.py`
 
 | 覆盖 | 结果 |
@@ -166,6 +177,7 @@
 |---|---|---|
 | `audio_device_switch_test.py` | 空闲选择、通话中切设备（收流恢复）、非法设备保留原设备继续收流 | 通过 |
 | `audio_hotplug_test.py` | 拔当前麦克风 → device_lost + 关音频轨 + 通话保持；插回只通知；重新 audio_on 恢复 | 通过（需 `SUDO_PASS`） |
+| `audio_output_hotplug_test.py` | 拔当前 USB 输出 sink → `audio_output_devices_changed(device_removed)` + lost + 回退 default；插回 `device_added`；重新选择恢复 | 通过（需 `SUDO_PASS`，netlink 路径） |
 
 ### 3.3 `media/audio/playback/`
 
@@ -219,7 +231,7 @@
 | 41 命令 JSON 控制、全部确定性错误码、信封/参数错误 | 通过 |
 | name_taken / connect / quit、双客户端定向回执 | 通过 |
 | 视频开关抖动、bitrate ×20、非法命令 ×100、call/leave 循环 | 通过 |
-| **158 项检查** | 通过 |
+| **159 项检查**（含输出设备失败事件） | 通过 |
 
 ### 5.3 `ui_console_e2e_test.py`
 
@@ -249,6 +261,7 @@
 | `teardown_integration_main.cc/.sh` | `engine/reconnect/ipc_disconnect_test.py`（peer_gone 已并入） |
 | `stun_integration_main.cc/.sh`、`STUN_TEST.md` | `engine/transport/ice_switch_test.py` T4.7（srflx） |
 | `ui_console_test.py` | 已拆为 `integration/stress_json_test.py` + `ui_console_e2e_test.py` |
+| `ice_failure_test.py` | 实验性 iptables 屏蔽 TURN 用例：PC 长时间停在 connecting，未稳定产生 `ice_switched failed`；改由 `ipc_fault_events_test.py` 覆盖 |
 
 归档文件仅作历史参考，路径/import 不保证可运行。
 

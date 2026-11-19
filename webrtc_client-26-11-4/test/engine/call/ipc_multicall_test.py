@@ -116,6 +116,12 @@ def main():
                 p.get("name") == "answerer" for p in roster.get("peers", [])):
             fail("roster 未刷新出 answerer")
 
+        # 本地 20 轮通话用 host 直连，避免 TURN allocation 抖动影响。
+        for d in (a, b):
+            d.send("set_ice_transports host")
+            if d.wait_for_event("ice_config", timeout=5) is None:
+                fail("set_ice_transports host 无回显")
+
         for rnd in range(ROUNDS):
             # 通话
             a.send("call 2")

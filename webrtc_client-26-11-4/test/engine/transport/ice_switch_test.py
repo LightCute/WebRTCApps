@@ -197,6 +197,8 @@ def main():
 
         # T2: offerer switch_ice host（relay->host；answerer 保持 auto）
         offerer.send("switch_ice host")
+        if answerer.wait("signal_client.switch_ice", timeout=10) is None:
+            fail("T2 answerer 未收到 signal_client.switch_ice")
         if not wait_switched(offerer, answerer):
             fail("T2 switch_ice host: no ice_switched")
         if not wait_selected(offerer, "host"):
@@ -212,6 +214,8 @@ def main():
 
         # T3: offerer switch_ice relay（host->relay）
         offerer.send("switch_ice relay")
+        if answerer.wait("signal_client.switch_ice", timeout=10) is None:
+            fail("T3 answerer 未收到 signal_client.switch_ice")
         if not wait_switched(offerer, answerer):
             fail("T3 switch_ice relay: no ice_switched")
         if not wait_selected(offerer, "relay"):
@@ -221,6 +225,8 @@ def main():
 
         # T4: answerer switch_ice relay（auto->relay；offerer 保持 relay）
         answerer.send("switch_ice relay")
+        if offerer.wait("signal_client.switch_ice", timeout=10) is None:
+            fail("T4 offerer 未收到 signal_client.switch_ice")
         if not wait_switched(offerer, answerer):
             fail("T4 switch_ice relay (answerer): no ice_switched")
         if not wait_selected(answerer, "relay"):
@@ -243,6 +249,8 @@ def main():
 
         # T4.6: answerer reconnect（answerer 被命令 → 通知 offerer 发起 ICE 重启）
         answerer.send("reconnect")
+        if offerer.wait("signal_client.reconnect", timeout=10) is None:
+            fail("T4.6 offerer 未收到 signal_client.reconnect")
         if not wait_reconnected(answerer, offerer):
             fail("T4.6 answerer reconnect: no reconnected")
         if ice_mode(answerer) != "relay":

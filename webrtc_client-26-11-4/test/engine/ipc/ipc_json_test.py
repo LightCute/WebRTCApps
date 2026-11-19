@@ -295,6 +295,19 @@ def main():
         if ev is None or ev.get("code") != "not_in_call":
             fail("enum 合法值未到达 Dispatch: %r" % (ev,))
 
+        # ---- usage 边界（文本通道） ----
+        for line, label in (
+                ("speaker_mute bogus", "speaker_mute 非法值"),
+                ("speaker_mute", "speaker_mute 缺参"),
+                ("get_video_render bogus", "get_video_render 非法 channel"),
+                ("set_audio_output_device", "set_audio_output_device 缺参"),
+        ):
+            c.send(line)
+            ev = c.poll_event("ipc.error", "code", "usage", timeout=3.0)
+            if ev is None:
+                fail(f"{label} 未回 usage")
+        print("PASS: ipc_json_test (usage edges)")
+
         print("PASS: ipc_json_test (text + json envelope + params)")
     finally:
         if c is not None:

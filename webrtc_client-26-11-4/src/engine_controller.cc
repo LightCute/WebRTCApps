@@ -1151,6 +1151,12 @@ void EngineController::Dispatch(const std::vector<std::string>& args,
     return v;
   };
 
+  // 测试专用隐藏命令：注入失败事件（不在 command_spec / 不对外广播）。
+  if (cmd == "__test_fault") {
+    engine_->InjectTestFault(arg(1));
+    return;
+  }
+
   if (cmd == "register") {
     const std::string name = arg(1);
     if (name.empty()) {

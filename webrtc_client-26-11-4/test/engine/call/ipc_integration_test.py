@@ -147,6 +147,10 @@ def main():
 
         # 3. A 呼叫 B（B id=2）
         a.send("call 2")
+        ev = b.wait_for_event("signal_client.incoming_call", "from", 1,
+                              timeout=10)
+        if ev is None:
+            fail("answerer 未收到 signal_client.incoming_call")
         if a.wait_for_event("peer_connection.state", "state", "connected",
                             timeout=15) is None:
             fail("offerer 未 connected")

@@ -6,7 +6,7 @@
 test/
 ├── common/                          # paths.py（路径常量）、harness.py（Daemon/等待/断言）
 ├── engine/                          # WebRTC 引擎
-│   ├── ipc/                         # 控制通道/命令协议（ipc_json、ipc_signaling）
+│   ├── ipc/                         # 控制通道/命令协议（ipc_json、ipc_signaling、ipc_fault_events）
 │   ├── call/                        # 通话构建/多轮（ipc_integration、ipc_multicall）
 │   ├── reconnect/                   # 断连重建（reconnect_integration、ipc_disconnect）
 │   ├── transport/                   # ICE/TURN（ice_switch、turn_local）
@@ -20,7 +20,7 @@ test/
 │   │   └── stress/                  # video_media_stress_test
 │   └── audio/
 │       ├── basic/                   # audio_test / config / mute_volume / stats
-│       ├── devices/                 # audio_device_switch / audio_hotplug
+│       ├── devices/                 # audio_device_switch / audio_hotplug / audio_output_hotplug
 │       └── playback/                # audio_render_test
 ├── network/                         # 网络模拟：weaknet（tc）、netdrop（iptables）
 ├── integration/                     # 综合
@@ -37,7 +37,7 @@ test/
 |---|---|
 | `engine/ipc`、`engine/call`、`engine/native`、`integration/*` | 本地信令服务器（脚本/测试自己启动） |
 | `engine/transport`、`media/*`、`network/*`、`engine/reconnect/reconnect_integration` | 云信令 `120.79.210.6:8888` + `.env` 里的 TURN；本地 daemon |
-| `media/video/hotplug`、`media/audio/devices/audio_hotplug`、`network/*`、`media/video/stress` | 额外 `SUDO_PASS=<密码>`（临时改 sysfs/tc/iptables，脚本 finally 恢复） |
+| `media/video/hotplug`、`media/audio/devices/audio_hotplug`、`media/audio/devices/audio_output_hotplug`、`network/*`、`media/video/stress` | 额外 `SUDO_PASS=<密码>`（临时改 sysfs/tc/iptables，脚本 finally 恢复） |
 | `media/video/devices/video_dual_camera` | ≥2 个真实摄像头 |
 | `media/video/stress/video_media_stress` | 3 个真实摄像头 |
 | `media/audio/*` | PulseAudio/PipeWire + 麦克风；`audio_render` 用 null-sink/pipe-source |

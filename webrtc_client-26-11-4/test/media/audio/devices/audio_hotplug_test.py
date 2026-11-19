@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,6 +40,21 @@ def sudo_shell(script):
                        capture_output=True)
     if r.returncode != 0:
         fail(f"sudo failed: {script}\n{r.stderr.strip()}")
+
+
+def source_usb_device(source_id):
+    """从 pactl source 的 sysfs.path 推导 USB 设备名，如 1-5。"""
+    try:
+        out = subprocess.check_output(["pactl", "list", "sources"], text=True)
+    except subprocess.CalledProcessError:
+        return None
+    for block in out.split("Source #")[1:]:
+        if f"Name: {source_id}" not in block:
+            continue
+        m = re.search(r'sysfs\.path = "[^"]*usb\d+/(\d+-\d+)', block)
+        if m:
+            return m.group(1)
+    return None
 
 
 def find_usb_device(product_substr):
@@ -74,10 +90,6 @@ def main():
     usb_dev = None
     unbound = False
     try:
-        usb_dev = find_usb_device("USB MIC")
-        if usb_dev is None:
-            fail("找不到 product=USB MIC 的 USB 设备")
-
         offerer.start()
         answerer.start()
         offerer.connect()
@@ -104,6 +116,9 @@ def main():
         if other is None:
             fail(f"找不到第二个录音设备: {[d['name'] for d in devices]}")
         mic_id = mic_device["id"]
+        usb_dev = source_usb_device(mic_id) or find_usb_device("USB MIC")
+        if usb_dev is None:
+            fail(f"无法从 {mic_id} 推导 USB 设备")
         set_device(offerer, mic_id)
         set_device(answerer, other["id"])
         print(f"offerer 用 {mic_device['name']} ({mic_id})，"

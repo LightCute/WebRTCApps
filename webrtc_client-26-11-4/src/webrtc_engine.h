@@ -146,6 +146,10 @@ class webrtc_engine : public SignalingClientObserver,
     return callback_on_signaling_thread_;
   }
 
+  // 测试专用：注入一个失败事件（不改变真实状态）。
+  // 仅由隐藏命令 __test_fault 调用，用于覆盖协议失败事件。
+  void InjectTestFault(const std::string& code);
+
   bool InitializePeerConnectionFactory();
   bool CreatePeerConnection();
   bool CreateDataChannel();

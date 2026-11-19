@@ -312,6 +312,9 @@ def json_coverage(a, b, c, c_proc):
     chk.err(c, "set_audio_device", {"id": "nonsense"}, "device_not_found")
     chk.err(c, "set_audio_output_device", {"id": "nonsense"},
             "device_not_found")
+    ev = c.poll_event("audio_output_device", "result", "failed", timeout=3)
+    chk.check("set_audio_output_device failed 事件",
+              ev is not None and ev.get("id") == "nonsense", str(ev))
     chk.err(c, "request_keyframe", {}, "not_in_call")
     chk.err(c, "set_bitrate", {"kbps": 500}, "not_in_call")
     chk.err(c, "set_framerate", {"fps": 15}, "not_in_call")

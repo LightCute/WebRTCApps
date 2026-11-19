@@ -182,6 +182,36 @@ void webrtc_engine::Stop() {
   }
 }
 
+// 测试专用失败事件注入。只发事件，不改真实状态；由隐藏命令 __test_fault 触发。
+void webrtc_engine::InjectTestFault(const std::string& code) {
+  if (!signaling_thread_) return;
+  signaling_thread_->PostTask([this, code] {
+    if (!engine_observer_) return;
+    if (code == "peer_connection_factory_failed" ||
+        code == "sdp_create_failed" ||
+        code == "set_local_desc_failed") {
+      engine_observer_->OnEngineError(code, "injected test fault");
+    } else if (code == "video_switched_failed") {
+      engine_observer_->OnVideoSwitched(video_enabled_, false);
+    } else if (code == "audio_switched_failed") {
+      engine_observer_->OnAudioSwitched(audio_enabled_, false);
+    } else if (code == "video_profile_failed") {
+      engine_observer_->OnVideoProfile(capture_width_, capture_height_,
+                                       capture_fps_, false);
+    } else if (code == "audio_device_failed") {
+      engine_observer_->OnAudioDeviceChanged(audio_device_id_,
+                                             audio_device_name_, false);
+    } else if (code == "speaker_state_failed") {
+      engine_observer_->OnSpeakerState(speaker_playout_enabled_,
+                                       speaker_muted_, false);
+    } else if (code == "ice_switched_failed") {
+      engine_observer_->OnIceSwitched(false);
+    } else if (code == "reconnected_failed") {
+      engine_observer_->OnReconnected(false);
+    }
+  });
+}
+
 // ============================================================================
 //  信令连接管理
 // ============================================================================
