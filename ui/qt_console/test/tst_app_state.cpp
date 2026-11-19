@@ -52,6 +52,8 @@ class TestAppState : public QObject {
   void snapshotIncludesLinkState();
   void videoParamsRecordDeviceAndFormat();
   void audioStatusAndConfigRecordDetails();
+  void paramsTimestampsSdpAndCandidates();
+  void videoDevicesRecordDefaultProfile();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -538,6 +540,69 @@ void TestAppState::audioStatusAndConfigRecordDetails() {
   const QJsonObject speaker = audio.value("speaker").toObject();
   QCOMPARE(speaker.value("volumeAvailable").toBool(), false);
   QCOMPARE(speaker.value("muteAvailable").toBool(), true);
+}
+
+void TestAppState::paramsTimestampsSdpAndCandidates() {
+  AppState state;
+  state.apply(Ev(R"({"event":"ipc.connected","json":true,
+      "commands":["call","get_stats"]})"));
+  QCOMPARE(state.data().availableCommands.size(), 2);
+
+  state.apply(Ev(R"({"event":"peer_connection_status","signed_in":true,
+      "my_id":1,"name":"robot01","connected":false,
+      "data_channel_open":false,"peer_id":0})"));
+  QVERIFY(state.data().connectionParamsAtMs > 0);
+  state.apply(Ev(R"({"event":"video_params","enabled":true})"));
+  QVERIFY(state.data().videoParamsAtMs > 0);
+  state.apply(Ev(R"({"event":"audio_status","enabled":false})"));
+  QVERIFY(state.data().audioParamsAtMs > 0);
+
+  state.apply(Ev(R"({"event":"signal_client.local_sdp","type":"offer",
+      "sdp":"v=0 local"})"));
+  state.apply(Ev(R"({"event":"signal_client.remote_sdp","type":"answer",
+      "sdp":"v=0 remote"})"));
+  QCOMPARE(state.data().lastLocalSdp.type, QStringLiteral("offer"));
+  QCOMPARE(state.data().lastLocalSdp.sdp, QStringLiteral("v=0 local"));
+  QCOMPARE(state.data().lastRemoteSdp.type, QStringLiteral("answer"));
+
+  state.apply(Ev(R"({"event":"signal_client.local_candidate",
+      "candidate":"candidate:1 1 udp 1 10.0.0.1 5000 typ host","mid":"0",
+      "index":1})"));
+  state.apply(Ev(R"({"event":"signal_client.remote_candidate",
+      "candidate":"candidate:2 1 udp 1 10.0.0.2 6000 typ host","mid":"0",
+      "index":2})"));
+  QCOMPARE(state.data().recentLocalCandidates.size(), 1);
+  QCOMPARE(state.data().recentRemoteCandidates.size(), 1);
+  QCOMPARE(state.data().recentLocalCandidates[0].mid, QStringLiteral("0"));
+
+  const QJsonObject connection = Sub(state, "connection");
+  QVERIFY(connection.value("paramsAtMs").toDouble() > 0);
+  QCOMPARE(connection.value("commands").toArray().size(), 2);
+  QCOMPARE(connection.value("localSdp").toObject().value("type").toString(),
+           QStringLiteral("offer"));
+  QCOMPARE(connection.value("remoteSdp").toObject().value("type").toString(),
+           QStringLiteral("answer"));
+  QCOMPARE(connection.value("localCandidates").toArray().size(), 1);
+  QCOMPARE(connection.value("remoteCandidates").toArray().size(), 1);
+
+  QVERIFY(Sub(state, "video").value("paramsAtMs").toDouble() > 0);
+  QVERIFY(Sub(state, "audio").value("paramsAtMs").toDouble() > 0);
+}
+
+void TestAppState::videoDevicesRecordDefaultProfile() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_devices","current":"cam",
+      "devices":[{"id":"synthetic","name":"Synthetic","synthetic":true,
+                  "width":640,"height":480,"fps":30}]})"));
+  QCOMPARE(state.data().videoDevices.size(), 1);
+  QCOMPARE(state.data().videoDevices[0].defaultWidth, 640);
+  QCOMPARE(state.data().videoDevices[0].defaultHeight, 480);
+  QCOMPARE(state.data().videoDevices[0].defaultFps, 30);
+  const QJsonObject device = state.snapshot().value("devices").toObject()
+                                 .value("video").toArray().at(0).toObject();
+  QCOMPARE(device.value("defaultWidth").toInt(), 640);
+  QCOMPARE(device.value("defaultHeight").toInt(), 480);
+  QCOMPARE(device.value("defaultFps").toInt(), 30);
 }
 
 QTEST_MAIN(TestAppState)

@@ -1,28 +1,19 @@
 #include "diagnostics_pages.h"
 
-#include <QCheckBox>
-#include <QClipboard>
 #include <QComboBox>
+#include <QDateTime>
 #include <QFormLayout>
-#include <QGridLayout>
 #include <QGroupBox>
-#include <QGuiApplication>
-#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
-#include <QTabWidget>
-#include <QTextEdit>
 #include <QVBoxLayout>
 
-#include <QAbstractButton>
-#include <QDateTime>
-
 #include "device_label.h"
-#include "sparkline.h"
 #include "stats_controller.h"
 
 namespace {
@@ -37,117 +28,71 @@ QLabel* Value(const QString& object_name) {
   auto* label = new QLabel(QStringLiteral("–"));
   label->setObjectName(object_name);
   label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  label->setWordWrap(true);
   label->setStyleSheet("QLabel { color:#E6EDF3; font-size:13px; }");
   return label;
 }
 
-QWidget* MakeTile(const QString& caption, QLabel** value_out,
-                  const QString& object_name) {
-  auto* frame = new QFrame;
-  frame->setObjectName(object_name + QStringLiteral("Frame"));
-  frame->setStyleSheet(
-      QStringLiteral("QFrame#%1 { background:#12171D;"
-                     " border:1px solid #232C37; border-radius:4px; }")
-          .arg(frame->objectName()));
-  frame->setMinimumHeight(56);
-  auto* layout = new QVBoxLayout(frame);
-  layout->setContentsMargins(8, 6, 8, 6);
-  layout->setSpacing(0);
-  auto* value = new QLabel(QStringLiteral("–"));
-  value->setObjectName(object_name);
-  value->setMinimumHeight(24);
-  value->setStyleSheet(
-      "QLabel { color:#E6EDF3; font-family:monospace; font-size:19px; }");
-  auto* label = new QLabel(caption);
-  label->setStyleSheet("QLabel { color:#8B98A5; font-size:11px; }");
-  layout->addWidget(value);
-  layout->addWidget(label);
-  *value_out = value;
-  return frame;
+QGroupBox* Section(const QString& title, QVBoxLayout** body, QWidget* parent) {
+  auto* box = new QGroupBox(title, parent);
+  auto* layout = new QVBoxLayout(box);
+  layout->setContentsMargins(10, 10, 10, 10);
+  layout->setSpacing(6);
+  *body = layout;
+  return box;
 }
 
-QWidget* MakeSparkRow(const QString& caption, Sparkline** out,
-                      QWidget* parent) {
-  auto* row = new QWidget(parent);
-  auto* layout = new QHBoxLayout(row);
-  layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(8);
-  auto* label = new QLabel(caption, row);
-  label->setFixedWidth(40);
-  label->setStyleSheet("QLabel { color:#8B98A5; font-size:11px; }");
-  auto* spark = new Sparkline(row);
-  layout->addWidget(label);
-  layout->addWidget(spark, 1);
-  *out = spark;
-  return row;
+QTableWidget* MakeTable(const QStringList& headers, const QString& object_name,
+                        QWidget* parent) {
+  auto* table = new QTableWidget(parent);
+  table->setObjectName(object_name);
+  table->setColumnCount(headers.size());
+  table->setHorizontalHeaderLabels(headers);
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->verticalHeader()->setVisible(false);
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->setSelectionMode(QAbstractItemView::SingleSelection);
+  table->setMinimumHeight(110);
+  return table;
 }
 
-QString FormatBitrate(int bps) {
-  if (bps <= 0) return QStringLiteral("–");
-  if (bps >= 1000000) {
-    return QStringLiteral("%1 Mbps").arg(bps / 1000000.0, 0, 'f', 1);
+void SetCell(QTableWidget* table, int row, int column, const QString& text) {
+  auto* item = table->item(row, column);
+  if (item == nullptr) {
+    item = new QTableWidgetItem();
+    table->setItem(row, column, item);
   }
-  return QStringLiteral("%1 kbps").arg(bps / 1000);
+  item->setText(text);
 }
 
-QString ShortBitrate(int bps) {
-  if (bps <= 0) return QStringLiteral("–");
-  if (bps >= 1000000) {
-    return QStringLiteral("%1M").arg(bps / 1000000.0, 0, 'f', 1);
+void FillRows(QTableWidget* table,
+              const QVector<QStringList>& rows) {
+  table->setRowCount(rows.size());
+  for (int row = 0; row < rows.size(); ++row) {
+    for (int column = 0; column < rows[row].size(); ++column) {
+      SetCell(table, row, column, rows[row].at(column));
+    }
   }
-  return QStringLiteral("%1k").arg(bps / 1000);
 }
 
-QString FormatConnectionStats(const QJsonObject& stats) {
-  if (stats.isEmpty()) return QStringLiteral("未采集");
-  const QJsonObject pair = stats.value("candidate_pair").toObject();
-  const QJsonObject local = pair.value("local_candidate").toObject();
-  const QJsonObject remote = pair.value("remote_candidate").toObject();
-  const QJsonObject transport = stats.value("transport").toObject();
-  const QJsonObject dc = stats.value("data_channel").toObject();
-
-  QStringList lines;
-  lines << QStringLiteral("候选对：%1 %2 %3:%4  →  %5 %6 %7:%8")
-               .arg(local.value("candidate_type").toString(),
-                    local.value("protocol").toString(),
-                    local.value("ip").toString())
-               .arg(local.value("port").toInt())
-               .arg(remote.value("candidate_type").toString(),
-                    remote.value("protocol").toString(),
-                    remote.value("ip").toString())
-               .arg(remote.value("port").toInt());
-  lines << QStringLiteral("RTT %1 ms · 出向可用 %2 · 入向可用 %3")
-               .arg(pair.value("current_round_trip_time").toDouble(), 0, 'f',
-                    1)
-               .arg(FormatBitrate(
-                   pair.value("available_outgoing_bitrate").toInt()))
-               .arg(FormatBitrate(
-                   pair.value("available_incoming_bitrate").toInt()));
-  lines << QStringLiteral(
-               "传输：dtls=%1 · ice=%2 · role=%3 · 收 %4 包 / 发 %5 包")
-               .arg(transport.value("dtls_state").toString(),
-                    transport.value("ice_state").toString(),
-                    transport.value("ice_role").toString())
-               .arg(transport.value("packets_received").toInt())
-               .arg(transport.value("packets_sent").toInt());
-  lines << QStringLiteral(
-               "DataChannel：%1 · 收 %2 消息/%3 B · 发 %4 消息/%5 B")
-               .arg(dc.value("state").toString())
-               .arg(dc.value("messages_received").toInt())
-               .arg(dc.value("bytes_received").toInt())
-               .arg(dc.value("messages_sent").toInt())
-               .arg(dc.value("bytes_sent").toInt());
-  lines << QStringLiteral("RTP 通道：本地入 %1 · 本地出 %2 · 远端入 %3")
-               .arg(stats.value("inbound_rtp").toArray().size())
-               .arg(stats.value("outbound_rtp").toArray().size())
-               .arg(stats.value("remote_inbound_rtp").toArray().size());
-  return lines.join(QLatin1Char('\n'));
+QComboBox* MakeIntervalCombo(QWidget* parent, const QString& object_name) {
+  auto* combo = new QComboBox(parent);
+  combo->setObjectName(object_name);
+  combo->addItem(QStringLiteral("0.5s"), 500);
+  combo->addItem(QStringLiteral("1s"), 1000);
+  combo->addItem(QStringLiteral("2s"), 2000);
+  combo->addItem(QStringLiteral("5s"), 5000);
+  combo->addItem(QStringLiteral("10s"), 10000);
+  combo->setCurrentIndex(1);
+  return combo;
 }
 
-QString FormatAge(int ms) {
-  if (ms < 0) return QStringLiteral("–");
-  if (ms < 1000) return QStringLiteral("刚刚");
-  return QStringLiteral("%1 s 前").arg(ms / 1000.0, 0, 'f', 1);
+QString YesNo(bool value) {
+  return value ? QStringLiteral("是") : QStringLiteral("否");
+}
+
+QString DashText(const QString& text) {
+  return text.isEmpty() ? QStringLiteral("–") : text;
 }
 
 QString FormatBytes(qint64 bytes) {
@@ -160,33 +105,74 @@ QString FormatBytes(qint64 bytes) {
   return QStringLiteral("%1 B").arg(bytes);
 }
 
+QString FormatBitrate(int bps) {
+  if (bps <= 0) return QStringLiteral("–");
+  if (bps >= 1000000) {
+    return QStringLiteral("%1 Mbps").arg(bps / 1000000.0, 0, 'f', 1);
+  }
+  return QStringLiteral("%1 kbps").arg(bps / 1000);
+}
+
+QString FormatShortBitrate(int bps) {
+  if (bps <= 0) return QStringLiteral("–");
+  if (bps >= 1000000) {
+    return QStringLiteral("%1M").arg(bps / 1000000.0, 0, 'f', 1);
+  }
+  return QStringLiteral("%1k").arg(bps / 1000);
+}
+
+QString FormatParamsAt(qint64 at_ms) {
+  if (at_ms <= 0) return QStringLiteral("更新于 –");
+  return QStringLiteral("更新于 %1")
+      .arg(QDateTime::fromMSecsSinceEpoch(at_ms).toString("HH:mm:ss"));
+}
+
 QString FormatSnapshotAt(qint64 at_ms) {
   if (at_ms <= 0) return QStringLiteral("未采集");
   return QStringLiteral("采集于 %1")
       .arg(QDateTime::fromMSecsSinceEpoch(at_ms).toString("HH:mm:ss"));
 }
 
+QString FormatAge(int ms) {
+  if (ms < 0) return QStringLiteral("–");
+  if (ms < 1000) return QStringLiteral("刚刚");
+  return QStringLiteral("%1s 前").arg(ms / 1000.0, 0, 'f', 1);
+}
+
+QString AvailabilityLabel(const AudioDeviceInfo& device) {
+  if (device.availability == "yes") return QStringLiteral("是");
+  if (device.availability == "no") return QStringLiteral("否");
+  return QStringLiteral("未知");
+}
+
+QString JsonText(const QJsonObject& object) {
+  if (object.isEmpty()) return QString();
+  return QString::fromUtf8(
+      QJsonDocument(object).toJson(QJsonDocument::Indented));
+}
+
 QString FormatVideoInbound(const SnapshotVideoInbound& in) {
   if (!in.present) return QStringLiteral("无视频 RTP（未通话或本机未收视频）");
-  return QStringLiteral("%1 · %2×%3@%4\n"
-                        "解码 %5 帧 / 丢弃 %6 · 收 %7 包 / %8 · 丢 %9 · jitter %10 ms")
+  return QStringLiteral("%1 · %2×%3@%4 · 收 %5 包 / %6 · 丢 %7 · jitter %8 ms\n"
+                        "解码 %9 帧 / 丢弃 %10")
       .arg(in.codec)
       .arg(in.width)
       .arg(in.height)
       .arg(in.fps)
-      .arg(in.framesDecoded)
-      .arg(in.framesDropped)
       .arg(in.packetsReceived)
       .arg(FormatBytes(in.bytesReceived))
       .arg(in.packetsLost)
-      .arg(in.jitterMs, 0, 'f', 1);
+      .arg(in.jitterMs, 0, 'f', 1)
+      .arg(in.framesDecoded)
+      .arg(in.framesDropped);
 }
 
 QString FormatVideoOutbound(const SnapshotVideoOutbound& out) {
   if (!out.present) return QStringLiteral("本机未发送视频");
-  return QStringLiteral("%1 · 目标 %2 · 发 %3 包 / %4 · 编码 %5 帧 @%6 fps · 限制 %7")
+  return QStringLiteral("%1 · 目标 %2 · 发 %3 包 / %4 · 编码 %5 帧 @%6 fps\n"
+                        "质量限制 %7")
       .arg(out.codec)
-      .arg(ShortBitrate(static_cast<int>(out.targetBitrateBps)))
+      .arg(FormatShortBitrate(static_cast<int>(out.targetBitrateBps)))
       .arg(out.packetsSent)
       .arg(FormatBytes(out.bytesSent))
       .arg(out.framesEncoded)
@@ -218,41 +204,9 @@ QString FormatAudioOutbound(const SnapshotAudioOutbound& out) {
   if (!out.present) return QStringLiteral("本机未发送音频");
   return QStringLiteral("%1 · 目标 %2 · 发 %3 包 / %4")
       .arg(out.codec)
-      .arg(ShortBitrate(static_cast<int>(out.targetBitrateBps)))
+      .arg(FormatShortBitrate(static_cast<int>(out.targetBitrateBps)))
       .arg(out.packetsSent)
       .arg(FormatBytes(out.bytesSent));
-}
-
-QString AvailabilityLabel(const AudioDeviceInfo& device) {
-  if (device.availability == "yes") return QStringLiteral("是");
-  if (device.availability == "no") return QStringLiteral("否");
-  return QStringLiteral("未知");
-}
-
-QString JsonText(const QJsonObject& object) {
-  if (object.isEmpty()) return QString();
-  return QString::fromUtf8(
-      QJsonDocument(object).toJson(QJsonDocument::Indented));
-}
-
-QComboBox* MakeIntervalCombo(QWidget* parent, const QString& object_name) {
-  auto* combo = new QComboBox(parent);
-  combo->setObjectName(object_name);
-  combo->addItem(QStringLiteral("0.5s"), 500);
-  combo->addItem(QStringLiteral("1s"), 1000);
-  combo->addItem(QStringLiteral("2s"), 2000);
-  combo->addItem(QStringLiteral("5s"), 5000);
-  combo->setCurrentIndex(1);
-  return combo;
-}
-
-QGroupBox* Section(const QString& title, QVBoxLayout** body, QWidget* parent) {
-  auto* box = new QGroupBox(title, parent);
-  auto* layout = new QVBoxLayout(box);
-  layout->setContentsMargins(10, 10, 10, 10);
-  layout->setSpacing(6);
-  *body = layout;
-  return box;
 }
 
 }  // namespace
@@ -263,102 +217,285 @@ void DiagPage::Emit(const QString& cmd, const QVariantMap& params) {
   emit commandRequested(cmd, params);
 }
 
-// ===== 连接与 ICE =====
+// ===== 连接 =====
 
-ConnectionPage::ConnectionPage(QWidget* parent) : DiagPage(parent) {
+ConnDiagPage::ConnDiagPage(QWidget* parent) : DiagPage(parent) {
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(12, 12, 12, 12);
   layout->setSpacing(10);
 
-  auto* grid = new QGridLayout();
-  grid->setHorizontalSpacing(10);
+  params_at_ = new QLabel(QStringLiteral("更新于 –"), this);
+  params_at_->setObjectName(QStringLiteral("diagConnParamsAt"));
+  params_at_->setStyleSheet("QLabel { color:#8B98A5; }");
+  layout->addWidget(params_at_);
 
-  auto* session = new QGroupBox(QStringLiteral("会话"), this);
-  auto* session_form = new QFormLayout(session);
+  QVBoxLayout* body = nullptr;
+  auto* status_box = Section(QStringLiteral("连接状态"), &body, this);
+  auto* status_form = new QFormLayout();
   signed_in_ = Value(QStringLiteral("diagSignedIn"));
   my_id_ = Value(QStringLiteral("diagMyId"));
   name_ = Value(QStringLiteral("diagName"));
   peer_id_ = Value(QStringLiteral("diagPeerId"));
-  call_state_ = Value(QStringLiteral("diagCallState"));
+  connected_ = Value(QStringLiteral("diagConnected"));
+  dc_open_ = Value(QStringLiteral("diagDcOpen"));
+  pc_state_ = Value(QStringLiteral("diagPcState"));
   dc_state_ = Value(QStringLiteral("diagDcState"));
-  session_form->addRow(Caption(QStringLiteral("登录")), signed_in_);
-  session_form->addRow(Caption(QStringLiteral("id")), my_id_);
-  session_form->addRow(Caption(QStringLiteral("名字")), name_);
-  session_form->addRow(Caption(QStringLiteral("对端")), peer_id_);
-  session_form->addRow(Caption(QStringLiteral("通话")), call_state_);
-  session_form->addRow(Caption(QStringLiteral("数据通道")), dc_state_);
-  grid->addWidget(session, 0, 0);
+  status_form->addRow(Caption(QStringLiteral("登录")), signed_in_);
+  status_form->addRow(Caption(QStringLiteral("id")), my_id_);
+  status_form->addRow(Caption(QStringLiteral("名字")), name_);
+  status_form->addRow(Caption(QStringLiteral("对端")), peer_id_);
+  status_form->addRow(Caption(QStringLiteral("PC 已连接")), connected_);
+  status_form->addRow(Caption(QStringLiteral("DC open")), dc_open_);
+  status_form->addRow(Caption(QStringLiteral("PC 状态")), pc_state_);
+  status_form->addRow(Caption(QStringLiteral("DC 状态")), dc_state_);
+  body->addLayout(status_form);
+  layout->addWidget(status_box);
 
-  auto* ice = new QGroupBox(QStringLiteral("ICE"), this);
-  auto* ice_form = new QFormLayout(ice);
+  auto* ice_box = Section(QStringLiteral("ICE 配置"), &body, this);
+  auto* ice_form = new QFormLayout();
   ice_mode_ = Value(QStringLiteral("diagIceMode"));
   ice_stun_ = Value(QStringLiteral("diagIceStun"));
   ice_turn_ = Value(QStringLiteral("diagIceTurn"));
   ice_user_ = Value(QStringLiteral("diagIceUser"));
+  ice_pass_ = Value(QStringLiteral("diagIcePass"));
   ice_form->addRow(Caption(QStringLiteral("模式")), ice_mode_);
   ice_form->addRow(Caption(QStringLiteral("STUN")), ice_stun_);
   ice_form->addRow(Caption(QStringLiteral("TURN")), ice_turn_);
   ice_form->addRow(Caption(QStringLiteral("TURN 用户")), ice_user_);
-  grid->addWidget(ice, 0, 1);
-  grid->setColumnStretch(0, 1);
-  grid->setColumnStretch(1, 1);
-  layout->addLayout(grid);
+  ice_form->addRow(Caption(QStringLiteral("TURN 密码")), ice_pass_);
+  body->addLayout(ice_form);
+  layout->addWidget(ice_box);
 
-  auto* refresh = new QPushButton(QStringLiteral("刷新"), this);
-  refresh->setObjectName(QStringLiteral("diagRefreshConn"));
-  layout->addWidget(refresh, 0, Qt::AlignLeft);
+  auto* snapshot_box =
+      Section(QStringLiteral("传输与候选对（get_stats 快照）"), &body, this);
+  transport_ = Value(QStringLiteral("diagTransport"));
+  pair_ = Value(QStringLiteral("diagPair"));
+  body->addWidget(transport_);
+  body->addWidget(pair_);
+  body->addWidget(Caption(QStringLiteral("本地候选")));
+  local_candidates_ = MakeTable(
+      {QStringLiteral("ip"), QStringLiteral("port"), QStringLiteral("协议"),
+       QStringLiteral("类型"), QStringLiteral("选中")},
+      QStringLiteral("diagLocalCandidates"), this);
+  body->addWidget(local_candidates_);
+  body->addWidget(Caption(QStringLiteral("远端候选")));
+  remote_candidates_ = MakeTable(
+      {QStringLiteral("ip"), QStringLiteral("port"), QStringLiteral("协议"),
+       QStringLiteral("类型"), QStringLiteral("选中")},
+      QStringLiteral("diagRemoteCandidates"), this);
+  body->addWidget(remote_candidates_);
+  layout->addWidget(snapshot_box);
+
+  auto* rtp_box = Section(QStringLiteral("RTP 切片"), &body, this);
+  body->addWidget(Caption(QStringLiteral("本机接收")));
+  inbound_rtp_ = MakeTable(
+      {QStringLiteral("kind"), QStringLiteral("codec"),
+       QStringLiteral("ssrc"), QStringLiteral("收包"),
+       QStringLiteral("字节"), QStringLiteral("丢包"),
+       QStringLiteral("jitter"), QStringLiteral("fps"),
+       QStringLiteral("尺寸"), QStringLiteral("解码"),
+       QStringLiteral("丢弃"), QStringLiteral("level")},
+      QStringLiteral("diagInboundRtp"), this);
+  body->addWidget(inbound_rtp_);
+  body->addWidget(Caption(QStringLiteral("本机发送")));
+  outbound_rtp_ = MakeTable(
+      {QStringLiteral("kind"), QStringLiteral("codec"),
+       QStringLiteral("ssrc"), QStringLiteral("发包"),
+       QStringLiteral("字节"), QStringLiteral("目标码率"),
+       QStringLiteral("编码帧"), QStringLiteral("fps"),
+       QStringLiteral("尺寸"), QStringLiteral("质量限制")},
+      QStringLiteral("diagOutboundRtp"), this);
+  body->addWidget(outbound_rtp_);
+  body->addWidget(Caption(QStringLiteral("远端反馈")));
+  remote_rtp_ = MakeTable(
+      {QStringLiteral("kind"), QStringLiteral("ssrc"), QStringLiteral("RTT"),
+       QStringLiteral("丢包率"), QStringLiteral("jitter")},
+      QStringLiteral("diagRemoteRtp"), this);
+  body->addWidget(remote_rtp_);
+  layout->addWidget(rtp_box);
+
+  auto* sdp_box = Section(QStringLiteral("SDP 与候选"), &body, this);
+  body->addWidget(Caption(QStringLiteral("本地 SDP")));
+  local_sdp_ = new QPlainTextEdit(this);
+  local_sdp_->setObjectName(QStringLiteral("diagLocalSdp"));
+  local_sdp_->setReadOnly(true);
+  local_sdp_->setMinimumHeight(90);
+  body->addWidget(local_sdp_);
+  body->addWidget(Caption(QStringLiteral("远端 SDP")));
+  remote_sdp_ = new QPlainTextEdit(this);
+  remote_sdp_->setObjectName(QStringLiteral("diagRemoteSdp"));
+  remote_sdp_->setReadOnly(true);
+  remote_sdp_->setMinimumHeight(90);
+  body->addWidget(remote_sdp_);
+  candidate_log_ = Value(QStringLiteral("diagCandidateLog"));
+  candidate_log_->setStyleSheet(
+      "QLabel { color:#8B98A5; font-family:monospace; font-size:11px; }");
+  body->addWidget(candidate_log_);
+  layout->addWidget(sdp_box);
   layout->addStretch(1);
-  connect(refresh, &QPushButton::clicked, this, [this] {
-    Emit(QStringLiteral("peer_connection_status"));
-    Emit(QStringLiteral("get_ice_config"));
-  });
 }
 
-void ConnectionPage::applyState(const AppStateData& state) {
-  signed_in_->setText(state.signedIn ? QStringLiteral("是")
-                                     : QStringLiteral("否"));
+void ConnDiagPage::applyState(const AppStateData& state) {
+  params_at_->setText(FormatParamsAt(state.connectionParamsAtMs));
+  signed_in_->setText(YesNo(state.signedIn));
   my_id_->setText(QString::number(state.myId));
-  name_->setText(state.name.isEmpty() ? QStringLiteral("–") : state.name);
-  peer_id_->setText(QString::number(state.peerId));
-  call_state_->setText(state.inCall ? QStringLiteral("通话中")
-                                    : QStringLiteral("空闲"));
+  name_->setText(DashText(state.name));
+  peer_id_->setText(state.peerId > 0 ? QStringLiteral("#%1").arg(state.peerId)
+                                     : QStringLiteral("–"));
+  connected_->setText(YesNo(state.pcState == "connected" ||
+                            (state.inCall && state.dcOpen)));
+  dc_open_->setText(YesNo(state.dcOpen));
+  pc_state_->setText(DashText(state.pcState));
   dc_state_->setText(state.dcOpen ? QStringLiteral("open")
                                   : QStringLiteral("–"));
-  ice_mode_->setText(state.iceMode.isEmpty() ? QStringLiteral("–")
-                                             : state.iceMode);
-  ice_stun_->setText(state.iceStun.isEmpty() ? QStringLiteral("–")
-                                             : state.iceStun);
-  ice_turn_->setText(state.iceTurn.isEmpty() ? QStringLiteral("–")
-                                             : state.iceTurn);
-  ice_user_->setText(state.iceTurnUser.isEmpty() ? QStringLiteral("–")
-                                                 : state.iceTurnUser);
-}
+  ice_mode_->setText(DashText(state.iceMode));
+  ice_stun_->setText(DashText(state.iceStun));
+  ice_turn_->setText(DashText(state.iceTurn));
+  ice_user_->setText(DashText(state.iceTurnUser));
 
-// ===== 连接统计 =====
+  const QJsonObject stats = state.connStats;
+  const QJsonObject transport = stats.value("transport").toObject();
+  const QJsonObject pair = stats.value("candidate_pair").toObject();
+  if (stats.isEmpty()) {
+    transport_->setText(QStringLiteral("未采集（点击顶部“抓取性能快照”）"));
+    pair_->setText(QStringLiteral("–"));
+  } else {
+    transport_->setText(
+        QStringLiteral(
+            "dtls=%1 · ice=%2 · role=%3 · 候选对 id=%4\n"
+            "收 %5 包 / %6 · 发 %7 包 / %8")
+            .arg(DashText(transport.value("dtls_state").toString()),
+                 DashText(transport.value("ice_state").toString()),
+                 DashText(transport.value("ice_role").toString()))
+            .arg(transport.value("selected_candidate_pair_id").toInt())
+            .arg(transport.value("packets_received").toInt())
+            .arg(FormatBytes(transport.value("bytes_received").toVariant()
+                                 .toLongLong()))
+            .arg(transport.value("packets_sent").toInt())
+            .arg(FormatBytes(transport.value("bytes_sent").toVariant()
+                                 .toLongLong())));
+    const QJsonObject local = pair.value("local_candidate").toObject();
+    const QJsonObject remote = pair.value("remote_candidate").toObject();
+    pair_->setText(
+        QStringLiteral(
+            "state=%1 · nominated=%2 · writable=%3\n"
+            "RTT %4 ms · 出向可用 %5 · 入向可用 %6\n"
+            "%7:%8 → %9:%10")
+            .arg(DashText(pair.value("state").toString()))
+            .arg(YesNo(pair.value("nominated").toBool()))
+            .arg(YesNo(pair.value("writable").toBool()))
+            .arg(pair.value("current_round_trip_time").toDouble(), 0, 'f', 1)
+            .arg(FormatBitrate(
+                pair.value("available_outgoing_bitrate").toInt()))
+            .arg(FormatBitrate(
+                pair.value("available_incoming_bitrate").toInt()))
+            .arg(DashText(local.value("ip").toString()))
+            .arg(local.value("port").toInt())
+            .arg(DashText(remote.value("ip").toString()))
+            .arg(remote.value("port").toInt()));
+  }
 
-ConnStatsPage::ConnStatsPage(QWidget* parent) : DiagPage(parent) {
-  auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(12, 12, 12, 12);
-  layout->setSpacing(10);
-  QVBoxLayout* body = nullptr;
-  auto* box = Section(QStringLiteral("候选对 / 传输 / RTP"), &body, this);
-  info_ = new QLabel(this);
-  info_->setObjectName(QStringLiteral("diagStatsInfo"));
-  info_->setWordWrap(true);
-  info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  info_->setStyleSheet("QLabel { color:#C9D1D9; }");
-  body->addWidget(info_);
-  auto* collect = new QPushButton(QStringLiteral("采集一次"), this);
-  collect->setObjectName(QStringLiteral("diagCollectStats"));
-  body->addWidget(collect, 0, Qt::AlignLeft);
-  layout->addWidget(box);
-  layout->addStretch(1);
-  connect(collect, &QPushButton::clicked, this,
-          [this] { Emit(QStringLiteral("get_stats")); });
-}
+  QVector<QStringList> local_rows;
+  for (const auto& value : stats.value("local_candidates").toArray()) {
+    const QJsonObject candidate = value.toObject();
+    local_rows.append({candidate.value("ip").toString(),
+                       QString::number(candidate.value("port").toInt()),
+                       candidate.value("protocol").toString(),
+                       candidate.value("candidate_type").toString(),
+                       candidate.value("selected").toBool()
+                           ? QStringLiteral("是")
+                           : QString()});
+  }
+  FillRows(local_candidates_, local_rows);
+  QVector<QStringList> remote_rows;
+  for (const auto& value : stats.value("remote_candidates").toArray()) {
+    const QJsonObject candidate = value.toObject();
+    remote_rows.append({candidate.value("ip").toString(),
+                        QString::number(candidate.value("port").toInt()),
+                        candidate.value("protocol").toString(),
+                        candidate.value("candidate_type").toString(),
+                        candidate.value("selected").toBool()
+                            ? QStringLiteral("是")
+                            : QString()});
+  }
+  FillRows(remote_candidates_, remote_rows);
 
-void ConnStatsPage::applyState(const AppStateData& state) {
-  info_->setText(FormatConnectionStats(state.connStats));
+  QVector<QStringList> in_rows;
+  for (const auto& value : stats.value("inbound_rtp").toArray()) {
+    const QJsonObject rtp = value.toObject();
+    in_rows.append(
+        {rtp.value("kind").toString(), rtp.value("codec").toString(),
+         QString::number(rtp.value("ssrc").toInt()),
+         QString::number(rtp.value("packets_received").toInt()),
+         FormatBytes(rtp.value("bytes_received").toVariant().toLongLong()),
+         QString::number(rtp.value("packets_lost").toInt()),
+         QString::number(rtp.value("jitter").toDouble(), 'f', 3),
+         QString::number(rtp.value("frames_per_second").toDouble(), 'f', 1),
+         QStringLiteral("%1×%2")
+             .arg(rtp.value("frame_width").toInt())
+             .arg(rtp.value("frame_height").toInt()),
+         QString::number(rtp.value("frames_decoded").toInt()),
+         QString::number(rtp.value("frames_dropped").toInt()),
+         QString::number(rtp.value("audio_level").toDouble(), 'f', 3)});
+  }
+  FillRows(inbound_rtp_, in_rows);
+
+  QVector<QStringList> out_rows;
+  for (const auto& value : stats.value("outbound_rtp").toArray()) {
+    const QJsonObject rtp = value.toObject();
+    out_rows.append(
+        {rtp.value("kind").toString(), rtp.value("codec").toString(),
+         QString::number(rtp.value("ssrc").toInt()),
+         QString::number(rtp.value("packets_sent").toInt()),
+         FormatBytes(rtp.value("bytes_sent").toVariant().toLongLong()),
+         FormatBitrate(rtp.value("target_bitrate").toInt()),
+         QString::number(rtp.value("frames_encoded").toInt()),
+         QString::number(rtp.value("frames_per_second").toDouble(), 'f', 1),
+         QStringLiteral("%1×%2")
+             .arg(rtp.value("frame_width").toInt())
+             .arg(rtp.value("frame_height").toInt()),
+         rtp.value("quality_limitation_reason").toString()});
+  }
+  FillRows(outbound_rtp_, out_rows);
+
+  QVector<QStringList> remote_rtp_rows;
+  for (const auto& value : stats.value("remote_inbound_rtp").toArray()) {
+    const QJsonObject rtp = value.toObject();
+    remote_rtp_rows.append(
+        {rtp.value("kind").toString(),
+         QString::number(rtp.value("ssrc").toInt()),
+         QString::number(rtp.value("round_trip_time").toDouble(), 'f', 1),
+         QString::number(rtp.value("fraction_lost").toDouble(), 'f', 3),
+         QString::number(rtp.value("jitter").toDouble(), 'f', 3)});
+  }
+  FillRows(remote_rtp_, remote_rtp_rows);
+
+  auto sdp_text = [](const SdpInfo& info) {
+    if (info.sdp.isEmpty()) return QStringLiteral("–");
+    return QStringLiteral("%1 · %2\n%3")
+        .arg(info.type)
+        .arg(QDateTime::fromMSecsSinceEpoch(info.atMs).toString("HH:mm:ss"))
+        .arg(info.sdp);
+  };
+  local_sdp_->setPlainText(sdp_text(state.lastLocalSdp));
+  remote_sdp_->setPlainText(sdp_text(state.lastRemoteSdp));
+  QStringList candidates;
+  for (const auto& candidate : state.recentLocalCandidates) {
+    candidates << QStringLiteral("L mid=%1 #%2 %3")
+                      .arg(candidate.mid)
+                      .arg(candidate.index)
+                      .arg(candidate.candidate);
+  }
+  for (const auto& candidate : state.recentRemoteCandidates) {
+    candidates << QStringLiteral("R mid=%1 #%2 %3")
+                      .arg(candidate.mid)
+                      .arg(candidate.index)
+                      .arg(candidate.candidate);
+  }
+  candidate_log_->setText(candidates.isEmpty()
+                              ? QStringLiteral("最近候选：–")
+                              : QStringLiteral("最近候选：\n%1")
+                                    .arg(candidates.join(QLatin1Char('\n'))));
 }
 
 // ===== 视频 =====
@@ -369,282 +506,224 @@ VideoDiagPage::VideoDiagPage(StatsController* controller, QWidget* parent)
   layout->setContentsMargins(12, 12, 12, 12);
   layout->setSpacing(10);
 
-  // 顶部固定动作区：快照 + 周期开关/间隔 + 状态。
-  auto* actions = new QHBoxLayout();
-  collect_ = new QPushButton(QStringLiteral("采集一次"), this);
-  collect_->setObjectName(QStringLiteral("diagVideoCollect"));
-  stats_toggle_ = new QCheckBox(QStringLiteral("周期统计"), this);
-  stats_toggle_->setObjectName(QStringLiteral("diagVideoStatsToggle"));
-  interval_ = MakeIntervalCombo(this, QStringLiteral("diagVideoStatsInterval"));
-  status_ = new QLabel(QStringLiteral("周期统计：未开启"), this);
-  status_->setObjectName(QStringLiteral("diagVideoStatsStatus"));
-  status_->setStyleSheet("QLabel { color:#8B98A5; }");
-  actions->addWidget(collect_);
-  actions->addWidget(stats_toggle_);
-  actions->addWidget(interval_);
-  actions->addWidget(status_, 1);
-  layout->addLayout(actions);
+  params_at_ = new QLabel(QStringLiteral("更新于 –"), this);
+  params_at_->setObjectName(QStringLiteral("diagVideoParamsAt"));
+  params_at_->setStyleSheet("QLabel { color:#8B98A5; }");
+  layout->addWidget(params_at_);
 
-  QVBoxLayout* params_body = nullptr;
-  auto* params_box = Section(QStringLiteral("参数"), &params_body, this);
-  auto* params_form = new QFormLayout();
+  QVBoxLayout* body = nullptr;
+  auto* params_box = Section(QStringLiteral("参数"), &body, this);
+  auto* form = new QFormLayout();
+  enabled_ = Value(QStringLiteral("diagVideoEnabled"));
+  in_call_ = Value(QStringLiteral("diagVideoInCall"));
   device_ = Value(QStringLiteral("diagVideoDevice"));
+  device_name_ = Value(QStringLiteral("diagVideoDeviceName"));
+  synthetic_ = Value(QStringLiteral("diagVideoSynthetic"));
   capture_ = Value(QStringLiteral("diagVideoCapture"));
+  capture_format_ = Value(QStringLiteral("diagVideoCaptureFormat"));
   encode_ = Value(QStringLiteral("diagVideoEncode"));
-  params_form->addRow(Caption(QStringLiteral("设备")), device_);
-  params_form->addRow(Caption(QStringLiteral("采集")), capture_);
-  params_form->addRow(Caption(QStringLiteral("编码")), encode_);
-  params_body->addLayout(params_form);
+  bitrate_ = Value(QStringLiteral("diagVideoBitrate"));
+  degradation_ = Value(QStringLiteral("diagVideoDegradation"));
+  form->addRow(Caption(QStringLiteral("开关")), enabled_);
+  form->addRow(Caption(QStringLiteral("通话中")), in_call_);
+  form->addRow(Caption(QStringLiteral("设备 id")), device_);
+  form->addRow(Caption(QStringLiteral("设备名称")), device_name_);
+  form->addRow(Caption(QStringLiteral("合成设备")), synthetic_);
+  form->addRow(Caption(QStringLiteral("采集档位")), capture_);
+  form->addRow(Caption(QStringLiteral("采集格式")), capture_format_);
+  form->addRow(Caption(QStringLiteral("编码")), encode_);
+  form->addRow(Caption(QStringLiteral("码率")), bitrate_);
+  form->addRow(Caption(QStringLiteral("降级策略")), degradation_);
+  body->addLayout(form);
   layout->addWidget(params_box);
 
-  QVBoxLayout* render_body = nullptr;
-  auto* render_box = Section(QStringLiteral("渲染通道"), &render_body, this);
-  render_info_ = new QLabel(QStringLiteral("未接入"), this);
-  render_info_->setObjectName(QStringLiteral("diagRenderInfo"));
-  render_info_->setWordWrap(true);
-  render_info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  render_info_->setStyleSheet("QLabel { color:#C9D1D9; }");
-  render_refresh_ = new QPushButton(QStringLiteral("刷新通道"), this);
-  render_refresh_->setObjectName(QStringLiteral("diagRenderRefresh"));
-  render_body->addWidget(render_info_);
-  render_body->addWidget(render_refresh_, 0, Qt::AlignLeft);
+  auto* devices_box = Section(QStringLiteral("设备与能力"), &body, this);
+  body->addWidget(Caption(QStringLiteral("设备清单")));
+  devices_ = MakeTable(
+      {QStringLiteral("id"), QStringLiteral("名称"), QStringLiteral("合成"),
+       QStringLiteral("默认档位"), QStringLiteral("当前")},
+      QStringLiteral("diagVideoDevices"), this);
+  body->addWidget(devices_);
+  body->addWidget(Caption(QStringLiteral("当前设备能力")));
+  capabilities_ = MakeTable(
+      {QStringLiteral("格式"), QStringLiteral("尺寸"),
+       QStringLiteral("帧率"), QStringLiteral("selectable")},
+      QStringLiteral("diagVideoCapabilities"), this);
+  capabilities_->setMinimumHeight(160);
+  body->addWidget(capabilities_);
+  layout->addWidget(devices_box);
+
+  auto* render_box = Section(QStringLiteral("渲染通道"), &body, this);
+  render_remote_ = Value(QStringLiteral("diagRenderRemote"));
+  render_local_ = Value(QStringLiteral("diagRenderLocal"));
+  body->addWidget(Caption(QStringLiteral("remote")));
+  body->addWidget(render_remote_);
+  body->addWidget(Caption(QStringLiteral("local")));
+  body->addWidget(render_local_);
   layout->addWidget(render_box);
 
-  QVBoxLayout* snap_body = nullptr;
-  auto* snap_box = Section(QStringLiteral("性能快照（get_stats）"), &snap_body,
-                           this);
-  snapshot_at_ = new QLabel(QStringLiteral("未采集"), this);
-  snapshot_at_->setObjectName(QStringLiteral("diagSnapshotAt"));
-  snapshot_at_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
-  snap_body->addWidget(snapshot_at_);
-  auto add_snapshot = [this, snap_body](const QString& caption, QLabel** out,
-                                        const QString& object_name) {
-    auto* label = Caption(caption);
-    label->setStyleSheet("QLabel { color:#8B98A5; font-size:12px;"
-                         " margin-top:4px; }");
-    auto* value = new QLabel(QStringLiteral("–"), this);
-    value->setObjectName(object_name);
-    value->setWordWrap(true);
-    value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    value->setStyleSheet("QLabel { color:#C9D1D9; }");
-    snap_body->addWidget(label);
-    snap_body->addWidget(value);
-    *out = value;
-  };
-  add_snapshot(QStringLiteral("本机接收（inbound）"), &snapshot_in_,
-               QStringLiteral("diagSnapshotIn"));
-  add_snapshot(QStringLiteral("本机发送（outbound）"), &snapshot_out_,
-               QStringLiteral("diagSnapshotOut"));
-  add_snapshot(QStringLiteral("远端反馈（RTCP）"), &snapshot_remote_,
-               QStringLiteral("diagSnapshotRemote"));
-  layout->insertWidget(1, snap_box);
+  auto* stats_box = Section(QStringLiteral("周期统计"), &body, this);
+  auto* stats_row = new QHBoxLayout();
+  stats_toggle_ = new QPushButton(QStringLiteral("开始周期统计"), this);
+  stats_toggle_->setObjectName(QStringLiteral("diagVideoStatsToggle"));
+  interval_ = MakeIntervalCombo(this, QStringLiteral("diagVideoStatsInterval"));
+  stats_status_ = new QLabel(QStringLiteral("未开启"), this);
+  stats_status_->setObjectName(QStringLiteral("diagVideoStatsStatus"));
+  stats_status_->setStyleSheet("QLabel { color:#8B98A5; }");
+  stats_row->addWidget(stats_toggle_);
+  stats_row->addWidget(Caption(QStringLiteral("间隔")));
+  stats_row->addWidget(interval_);
+  stats_row->addWidget(stats_status_, 1);
+  body->addLayout(stats_row);
+  stats_text_ = Value(QStringLiteral("diagVideoStatsText"));
+  stats_text_->setStyleSheet(
+      "QLabel { color:#C9D1D9; font-family:monospace; font-size:12px; }");
+  body->addWidget(stats_text_);
+  layout->addWidget(stats_box);
 
-  QVBoxLayout* metrics_body = nullptr;
-  auto* metrics_box =
-      Section(QStringLiteral("实时指标（周期统计）"), &metrics_body, this);
-  auto* metrics = new QGridLayout();
-  metrics->setSpacing(6);
-  const struct {
-    const char* caption;
-    const char* object_name;
-    QLabel** target;
-  } tiles[] = {
-      {"fps", "diagVideoFps", &fps_},
-      {"码率", "diagVideoBitrate", &bitrate_},
-      {"丢包", "diagVideoLoss", &loss_},
-      {"RTT", "diagVideoRtt", &rtt_},
-      {"jitter", "diagVideoJitter", &jitter_},
-      {"质量限制", "diagVideoLimitation", &limitation_},
-      {"编码帧", "diagVideoFrames", &frames_},
-      {"关键帧", "diagVideoKeyframes", &keyframes_},
-      {"PLI", "diagVideoPli", &pli_},
-      {"NACK", "diagVideoNack", &nack_},
-      {"可用出向", "diagVideoAvail", &avail_},
-  };
-  int index = 0;
-  for (const auto& tile : tiles) {
-    metrics->addWidget(
-        MakeTile(QString::fromUtf8(tile.caption), tile.target,
-                 QString::fromLatin1(tile.object_name)),
-        index / 4, index % 4);
-    ++index;
-  }
-  metrics_body->addLayout(metrics);
-  layout->addWidget(metrics_box);
-
-  QVBoxLayout* trend_body = nullptr;
-  auto* trend_box = Section(QStringLiteral("60s 趋势"), &trend_body, this);
-  trend_body->addWidget(MakeSparkRow(QStringLiteral("fps"), &fps_spark_, this));
-  trend_body->addWidget(
-      MakeSparkRow(QStringLiteral("码率"), &bitrate_spark_, this));
-  trend_body->addWidget(
-      MakeSparkRow(QStringLiteral("丢包"), &loss_spark_, this));
-  layout->addWidget(trend_box);
-
-  auto* quick = new QHBoxLayout();
-  keyframe_ = new QPushButton(QStringLiteral("强制关键帧"), this);
-  keyframe_->setObjectName(QStringLiteral("diagKeyframe"));
-  keyframe_info_ = new QLabel(QStringLiteral("关键帧：未请求"), this);
-  keyframe_info_->setObjectName(QStringLiteral("diagKeyframeInfo"));
-  keyframe_info_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
-  auto* refresh = new QPushButton(QStringLiteral("刷新参数"), this);
-  refresh->setObjectName(QStringLiteral("diagRefreshVideo"));
-  quick->addWidget(keyframe_);
-  quick->addWidget(keyframe_info_);
-  quick->addWidget(refresh);
-  quick->addStretch(1);
-  layout->addLayout(quick);
+  auto* slice_box = Section(QStringLiteral("性能快照切片"), &body, this);
+  slice_in_ = Value(QStringLiteral("diagVideoSliceIn"));
+  slice_out_ = Value(QStringLiteral("diagVideoSliceOut"));
+  slice_remote_ = Value(QStringLiteral("diagVideoSliceRemote"));
+  body->addWidget(Caption(QStringLiteral("本机接收")));
+  body->addWidget(slice_in_);
+  body->addWidget(Caption(QStringLiteral("本机发送")));
+  body->addWidget(slice_out_);
+  body->addWidget(Caption(QStringLiteral("远端反馈")));
+  body->addWidget(slice_remote_);
+  layout->addWidget(slice_box);
   layout->addStretch(1);
 
-  connect(collect_, &QPushButton::clicked, this,
-          [this] { Emit(QStringLiteral("get_stats")); });
-  connect(render_refresh_, &QPushButton::clicked, this, [this] {
-    Emit(QStringLiteral("get_video_render"),
-         {{"channel", QStringLiteral("remote")}});
-    Emit(QStringLiteral("get_video_render"),
-         {{"channel", QStringLiteral("local")}});
-  });
-  connect(keyframe_, &QPushButton::clicked, this,
-          [this] { Emit(QStringLiteral("request_keyframe")); });
-  connect(refresh, &QPushButton::clicked, this, [this] {
-    Emit(QStringLiteral("get_video_status"));
-    Emit(QStringLiteral("get_video_devices"));
-  });
-  connect(stats_toggle_, &QCheckBox::toggled, this, [this](bool on) {
+  connect(stats_toggle_, &QPushButton::clicked, this, [this] {
     if (controller_ == nullptr) return;
-    controller_->setVideoContinuous(on, interval_->currentData().toInt());
+    controller_->setVideoContinuous(!controller_->videoContinuous(),
+                                    interval_->currentData().toInt());
   });
   connect(interval_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int) {
             if (controller_ == nullptr || !controller_->videoContinuous()) {
               return;
             }
-            controller_->setVideoContinuous(true,
-                                            interval_->currentData().toInt());
+            controller_->setVideoContinuous(true, interval_->currentData().toInt());
           });
-  if (controller_ != nullptr) {
-    connect(controller_, &StatsController::changed, this,
-            &VideoDiagPage::UpdateStatsStatus);
-  }
-  UpdateStatsStatus();
-}
-
-void VideoDiagPage::UpdateStatsStatus() {
-  if (controller_ == nullptr) {
-    status_->setText(QStringLiteral("周期统计状态未知"));
-    return;
-  }
-  const bool on = controller_->videoContinuous();
-  {
-    QSignalBlocker blocker(stats_toggle_);
-    stats_toggle_->setChecked(on);
-  }
-  const int interval_index = interval_->findData(controller_->videoIntervalMs());
-  if (interval_index >= 0) {
-    QSignalBlocker blocker(interval_);
-    interval_->setCurrentIndex(interval_index);
-  }
-  if (!on) {
-    status_->setText(QStringLiteral("周期统计：未开启"));
-    return;
-  }
-  if (controller_->videoFresh()) {
-    status_->setText(QStringLiteral("收集中 · 最后样本 %1")
-                         .arg(FormatAge(controller_->videoAgeMs())));
-    return;
-  }
-  if (!in_call_) {
-    status_->setText(QStringLiteral("等待通话中"));
-    return;
-  }
-  if (!video_enabled_) {
-    status_->setText(QStringLiteral("等待视频开启"));
-    return;
-  }
-  status_->setText(controller_->videoAgeMs() < 0 ? QStringLiteral("等待首个样本")
-                                                 : QStringLiteral("样本过期"));
 }
 
 void VideoDiagPage::applyState(const AppStateData& state) {
-  in_call_ = state.inCall;
-  video_enabled_ = state.videoEnabled;
+  params_at_->setText(FormatParamsAt(state.videoParamsAtMs));
+  enabled_->setText(YesNo(state.videoEnabled));
+  in_call_->setText(YesNo(state.inCall));
+  device_->setText(DashText(state.videoDeviceId));
+  device_name_->setText(DashText(state.videoDeviceName));
+  synthetic_->setText(YesNo(state.videoDeviceSynthetic));
+  capture_->setText(QStringLiteral("%1×%2@%3")
+                        .arg(state.captureWidth)
+                        .arg(state.captureHeight)
+                        .arg(state.captureFps));
+  capture_format_->setText(DashText(state.captureFormat));
+  encode_->setText(QStringLiteral("%1×%2@%3")
+                       .arg(state.encodeWidth)
+                       .arg(state.encodeHeight)
+                       .arg(state.encodeFps));
+  bitrate_->setText(state.bitrateKbps > 0
+                        ? QStringLiteral("%1 kbps").arg(state.bitrateKbps)
+                        : QStringLiteral("–"));
+  degradation_->setText(DashText(state.degradation));
 
-  device_->setText(state.videoDeviceId.isEmpty() ? QStringLiteral("–")
-                                                 : state.videoDeviceId);
-  capture_->setText(
-      state.captureWidth > 0
-          ? QStringLiteral("%1×%2@%3 %4")
-                .arg(state.captureWidth)
-                .arg(state.captureHeight)
-                .arg(state.captureFps)
-                .arg(state.captureFormat)
-          : QStringLiteral("–"));
-  encode_->setText(
-      state.encodeWidth > 0
-          ? QStringLiteral("%1×%2@%3 · %4 kbps · %5")
-                .arg(state.encodeWidth)
-                .arg(state.encodeHeight)
-                .arg(state.encodeFps)
-                .arg(state.bitrateKbps)
-                .arg(state.degradation)
-          : QStringLiteral("–"));
+  QVector<QStringList> device_rows;
+  for (const auto& device : state.videoDevices) {
+    device_rows.append(
+        {device.id, device.name,
+         device.synthetic ? QStringLiteral("是") : QStringLiteral("否"),
+         QStringLiteral("%1×%2@%3")
+             .arg(device.defaultWidth)
+             .arg(device.defaultHeight)
+             .arg(device.defaultFps),
+         device.id == state.videoDeviceId ? QStringLiteral("●") : QString()});
+  }
+  FillRows(devices_, device_rows);
 
-  snapshot_at_->setText(FormatSnapshotAt(state.statsSnapshotAtMs));
-  snapshot_in_->setText(FormatVideoInbound(state.videoInbound));
-  snapshot_out_->setText(FormatVideoOutbound(state.videoOutbound));
-  snapshot_remote_->setText(FormatRemoteInbound(state.videoRemote));
+  QVector<QStringList> capability_rows;
+  for (const auto& entry : state.capabilities) {
+    capability_rows.append(
+        {entry.format, QStringLiteral("%1×%2").arg(entry.width).arg(entry.height),
+         QString::number(entry.fps),
+         entry.selectable ? QStringLiteral("是") : QStringLiteral("否")});
+  }
+  FillRows(capabilities_, capability_rows);
 
-  auto render_line = [](const QString& label, const RenderInfo& info) {
-    if (!info.present) return QStringLiteral("%1：未接入").arg(label);
-    return QStringLiteral("%1：%2 · %3 · %4×%5 · %6 槽 · %7")
-        .arg(label, info.name, info.format)
+  auto render_text = [](const RenderInfo& info) {
+    if (info.name.isEmpty()) return QStringLiteral("未接入");
+    return QStringLiteral("%1 · %2 · %3×%4 · %5MB × %6 · %7")
+        .arg(info.name, DashText(info.format))
         .arg(info.width)
         .arg(info.height)
+        .arg(info.slotSize / 1048576.0, 0, 'f', 1)
         .arg(info.slotCount)
-        .arg(info.ready ? QStringLiteral("ready") : QStringLiteral("stopped"));
+        .arg(info.ready ? QStringLiteral("ready") : QStringLiteral("停止"));
   };
-  render_info_->setText(render_line(QStringLiteral("远端"), state.remoteRender) +
-                        QLatin1Char('\n') +
-                        render_line(QStringLiteral("本地"),
-                                    state.localRender));
-  keyframe_info_->setText(state.keyframeResult.isEmpty()
-                              ? QStringLiteral("关键帧：未请求")
-                              : QStringLiteral("关键帧：%1")
-                                    .arg(state.keyframeResult));
+  render_remote_->setText(render_text(state.remoteRender));
+  render_local_->setText(render_text(state.localRender));
+
+  slice_in_->setText(FormatVideoInbound(state.videoInbound));
+  slice_out_->setText(FormatVideoOutbound(state.videoOutbound));
+  slice_remote_->setText(FormatRemoteInbound(state.videoRemote));
+
+  UpdateStatsStatus(state);
 
   const VideoStatsData& stats = state.videoStats;
-  const bool live = controller_ != nullptr
-                        ? controller_->videoFresh()
-                        : state.videoStatsSeq > 0;
-  fps_->setText(live ? QString::number(stats.fps) : QStringLiteral("–"));
-  bitrate_->setText(live ? ShortBitrate(stats.targetBitrateBps)
-                         : QStringLiteral("–"));
-  loss_->setText(live ? QString::number(stats.packetsLost)
-                      : QStringLiteral("–"));
-  rtt_->setText(live ? QStringLiteral("%1 ms").arg(stats.rttMs)
-                     : QStringLiteral("–"));
-  jitter_->setText(live ? QStringLiteral("%1 ms").arg(stats.jitterMs)
-                        : QStringLiteral("–"));
-  limitation_->setText(
-      live ? (stats.qualityLimitation.isEmpty() ? QStringLiteral("none")
-                                                : stats.qualityLimitation)
-           : QStringLiteral("–"));
-  frames_->setText(live ? QString::number(stats.framesEncoded)
-                        : QStringLiteral("–"));
-  keyframes_->setText(live ? QString::number(stats.keyFramesEncoded)
-                           : QStringLiteral("–"));
-  pli_->setText(live ? QString::number(stats.pliCount) : QStringLiteral("–"));
-  nack_->setText(live ? QString::number(stats.nackCount) : QStringLiteral("–"));
-  avail_->setText(live ? ShortBitrate(stats.availableOutgoingBps)
-                       : QStringLiteral("–"));
-
-  if (state.videoStatsSeq != last_seq_) {
-    last_seq_ = state.videoStatsSeq;
-    fps_spark_->push(stats.fps);
-    bitrate_spark_->push(stats.targetBitrateBps / 1000.0);
-    loss_spark_->push(stats.packetsLost);
+  const bool fresh = controller_ != nullptr && controller_->videoFresh();
+  if (!fresh) {
+    stats_text_->setText(
+        QStringLiteral("样本过期或未采集（%1）")
+            .arg(FormatSnapshotAt(state.statsSnapshotAtMs)));
+  } else {
+    stats_text_->setText(
+        QStringLiteral(
+            "%1×%2@%3 · 目标 %4 · 已发 %5 / %6 包 · 丢 %7\n"
+            "jitter %8 ms · RTT %9 ms · 可用出向 %10 · 限制 %11\n"
+            "编码 %12 帧 · 关键帧 %13 · PLI %14 · NACK %15")
+            .arg(stats.width)
+            .arg(stats.height)
+            .arg(stats.fps)
+            .arg(FormatShortBitrate(stats.targetBitrateBps))
+            .arg(stats.packetsSent)
+            .arg(FormatBytes(stats.bytesSent))
+            .arg(stats.packetsLost)
+            .arg(stats.jitterMs)
+            .arg(stats.rttMs)
+            .arg(FormatShortBitrate(stats.availableOutgoingBps))
+            .arg(stats.qualityLimitation.isEmpty()
+                     ? QStringLiteral("none")
+                     : stats.qualityLimitation)
+            .arg(stats.framesEncoded)
+            .arg(stats.keyFramesEncoded)
+            .arg(stats.pliCount)
+            .arg(stats.nackCount));
   }
-  UpdateStatsStatus();
+}
+
+void VideoDiagPage::UpdateStatsStatus(const AppStateData& state) {
+  if (controller_ == nullptr) return;
+  const bool on = controller_->videoContinuous();
+  stats_toggle_->setText(on ? QStringLiteral("停止周期统计")
+                            : QStringLiteral("开始周期统计"));
+  if (!on) {
+    stats_status_->setText(QStringLiteral("未开启"));
+    return;
+  }
+  if (!state.inCall || !state.videoEnabled) {
+    stats_status_->setText(QStringLiteral("等待通话且视频开启"));
+    return;
+  }
+  const int age = controller_->videoAgeMs();
+  if (age < 0) {
+    stats_status_->setText(QStringLiteral("等待首个样本"));
+  } else if (!controller_->videoFresh()) {
+    stats_status_->setText(
+        QStringLiteral("样本过期（%1）").arg(FormatAge(age)));
+  } else {
+    stats_status_->setText(QStringLiteral("收集中（%1）").arg(FormatAge(age)));
+  }
 }
 
 // ===== 音频 =====
@@ -655,350 +734,264 @@ AudioDiagPage::AudioDiagPage(StatsController* controller, QWidget* parent)
   layout->setContentsMargins(12, 12, 12, 12);
   layout->setSpacing(10);
 
-  auto* actions = new QHBoxLayout();
-  collect_ = new QPushButton(QStringLiteral("采集一次"), this);
-  collect_->setObjectName(QStringLiteral("diagAudioCollect"));
-  stats_toggle_ = new QCheckBox(QStringLiteral("周期统计"), this);
-  stats_toggle_->setObjectName(QStringLiteral("diagAudioStatsToggle"));
-  interval_ = MakeIntervalCombo(this, QStringLiteral("diagAudioStatsInterval"));
-  status_ = new QLabel(QStringLiteral("周期统计：未开启"), this);
-  status_->setObjectName(QStringLiteral("diagAudioStatsStatus"));
-  status_->setStyleSheet("QLabel { color:#8B98A5; }");
-  actions->addWidget(collect_);
-  actions->addWidget(stats_toggle_);
-  actions->addWidget(interval_);
-  actions->addWidget(status_, 1);
-  layout->addLayout(actions);
+  params_at_ = new QLabel(QStringLiteral("更新于 –"), this);
+  params_at_->setObjectName(QStringLiteral("diagAudioParamsAt"));
+  params_at_->setStyleSheet("QLabel { color:#8B98A5; }");
+  layout->addWidget(params_at_);
 
-  QVBoxLayout* params_body = nullptr;
-  auto* params_box = Section(QStringLiteral("参数"), &params_body, this);
-  auto* params_form = new QFormLayout();
+  QVBoxLayout* body = nullptr;
+  auto* status_box = Section(QStringLiteral("状态"), &body, this);
+  auto* form = new QFormLayout();
+  enabled_ = Value(QStringLiteral("diagAudioEnabled"));
+  in_call_ = Value(QStringLiteral("diagAudioInCall"));
   input_ = Value(QStringLiteral("diagAudioInput"));
   output_ = Value(QStringLiteral("diagAudioOutput"));
+  adm_ = Value(QStringLiteral("diagAudioAdm"));
+  aec_ = Value(QStringLiteral("diagAudioAec"));
+  ns_ = Value(QStringLiteral("diagAudioNs"));
+  agc_ = Value(QStringLiteral("diagAudioAgc"));
   speaker_ = Value(QStringLiteral("diagAudioSpeaker"));
+  form->addRow(Caption(QStringLiteral("开关")), enabled_);
+  form->addRow(Caption(QStringLiteral("通话中")), in_call_);
+  form->addRow(Caption(QStringLiteral("录音设备")), input_);
+  form->addRow(Caption(QStringLiteral("播放设备")), output_);
+  form->addRow(Caption(QStringLiteral("ADM")), adm_);
+  form->addRow(Caption(QStringLiteral("AEC")), aec_);
+  form->addRow(Caption(QStringLiteral("NS")), ns_);
+  form->addRow(Caption(QStringLiteral("AGC")), agc_);
+  form->addRow(Caption(QStringLiteral("扬声器")), speaker_);
+  body->addLayout(form);
+  layout->addWidget(status_box);
+
+  auto* config_box = Section(QStringLiteral("配置"), &body, this);
+  auto* config_form = new QFormLayout();
+  mic_muted_ = Value(QStringLiteral("diagAudioMicMuted"));
   volume_ = Value(QStringLiteral("diagAudioVolume"));
-  apm_ = Value(QStringLiteral("diagAudioApm"));
-  params_form->addRow(Caption(QStringLiteral("录音")), input_);
-  params_form->addRow(Caption(QStringLiteral("播放")), output_);
-  params_form->addRow(Caption(QStringLiteral("扬声器")), speaker_);
-  params_form->addRow(Caption(QStringLiteral("音量")), volume_);
-  params_form->addRow(Caption(QStringLiteral("AEC / NS / AGC")), apm_);
-  params_body->addLayout(params_form);
-  layout->addWidget(params_box);
+  sample_rates_ = Value(QStringLiteral("diagAudioSampleRates"));
+  stereo_ = Value(QStringLiteral("diagAudioStereo"));
+  config_form->addRow(Caption(QStringLiteral("麦克风静音")), mic_muted_);
+  config_form->addRow(Caption(QStringLiteral("音量")), volume_);
+  config_form->addRow(Caption(QStringLiteral("采样率")), sample_rates_);
+  config_form->addRow(Caption(QStringLiteral("立体声")), stereo_);
+  body->addLayout(config_form);
+  source_ = Value(QStringLiteral("diagAudioSource"));
+  body->addWidget(Caption(QStringLiteral("source / pending_source")));
+  body->addWidget(source_);
+  body->addWidget(Caption(QStringLiteral("APM 配置树（只读）")));
+  apm_ = new QPlainTextEdit(this);
+  apm_->setObjectName(QStringLiteral("diagAudioApm"));
+  apm_->setReadOnly(true);
+  apm_->setMinimumHeight(160);
+  body->addWidget(apm_);
+  layout->addWidget(config_box);
 
-  QVBoxLayout* snap_body = nullptr;
-  auto* snap_box = Section(QStringLiteral("性能快照（get_stats）"), &snap_body,
-                           this);
-  snapshot_at_ = new QLabel(QStringLiteral("未采集"), this);
-  snapshot_at_->setObjectName(QStringLiteral("diagAudioSnapshotAt"));
-  snapshot_at_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
-  snap_body->addWidget(snapshot_at_);
-  auto add_snapshot = [this, snap_body](const QString& caption, QLabel** out,
-                                        const QString& object_name) {
-    auto* label = Caption(caption);
-    label->setStyleSheet("QLabel { color:#8B98A5; font-size:12px;"
-                         " margin-top:4px; }");
-    auto* value = new QLabel(QStringLiteral("–"), this);
-    value->setObjectName(object_name);
-    value->setWordWrap(true);
-    value->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    value->setStyleSheet("QLabel { color:#C9D1D9; }");
-    snap_body->addWidget(label);
-    snap_body->addWidget(value);
-    *out = value;
-  };
-  add_snapshot(QStringLiteral("本机接收（inbound）"), &snapshot_in_,
-               QStringLiteral("diagAudioSnapshotIn"));
-  add_snapshot(QStringLiteral("本机发送（outbound）"), &snapshot_out_,
-               QStringLiteral("diagAudioSnapshotOut"));
-  add_snapshot(QStringLiteral("远端反馈（RTCP）"), &snapshot_remote_,
-               QStringLiteral("diagAudioSnapshotRemote"));
-  layout->insertWidget(1, snap_box);
+  auto* devices_box = Section(QStringLiteral("设备完整表"), &body, this);
+  body->addWidget(Caption(QStringLiteral("录音设备")));
+  in_devices_ = MakeTable(
+      {QStringLiteral("id"), QStringLiteral("名称"),
+       QStringLiteral("可用"), QStringLiteral("硬件采样率"),
+       QStringLiteral("声道")},
+      QStringLiteral("diagAudioInDevices"), this);
+  body->addWidget(in_devices_);
+  body->addWidget(Caption(QStringLiteral("播放设备")));
+  out_devices_ = MakeTable(
+      {QStringLiteral("id"), QStringLiteral("名称"),
+       QStringLiteral("可用"), QStringLiteral("硬件采样率"),
+       QStringLiteral("声道"), QStringLiteral("默认")},
+      QStringLiteral("diagAudioOutDevices"), this);
+  body->addWidget(out_devices_);
+  layout->addWidget(devices_box);
 
-  QVBoxLayout* metrics_body = nullptr;
-  auto* metrics_box =
-      Section(QStringLiteral("实时指标（周期统计）"), &metrics_body, this);
-  auto* metrics = new QGridLayout();
-  metrics->setSpacing(6);
-  const struct {
-    const char* caption;
-    const char* object_name;
-    QLabel** target;
-  } tiles[] = {
-      {"level", "diagAudioLevel", &level_},
-      {"收丢包", "diagAudioRecvLost", &recv_lost_},
-      {"jitter", "diagAudioJitter", &jitter_},
-      {"发送码率", "diagAudioSendBitrate", &send_bitrate_},
-      {"远端 RTT", "diagAudioRemoteRtt", &remote_rtt_},
-      {"远端丢包率", "diagAudioRemoteLoss", &remote_loss_},
-      {"残余回声", "diagAudioEcho", &echo_},
-      {"ERL", "diagAudioErl", &erl_},
-      {"APM 延迟", "diagAudioApmDelay", &apm_delay_},
-      {"playout", "diagAudioPlayout", &playout_},
-      {"underrun", "diagAudioUnderruns", &underruns_},
-      {"playout 延迟", "diagAudioPlayoutDelay", &playout_delay_},
-      {"输出设备", "diagAudioPlayoutDevice", &playout_device_},
-  };
-  int index = 0;
-  for (const auto& tile : tiles) {
-    metrics->addWidget(
-        MakeTile(QString::fromUtf8(tile.caption), tile.target,
-                 QString::fromLatin1(tile.object_name)),
-        index / 4, index % 4);
-    ++index;
-  }
-  metrics_body->addLayout(metrics);
-  layout->addWidget(metrics_box);
+  auto* stats_box = Section(QStringLiteral("周期统计"), &body, this);
+  auto* stats_row = new QHBoxLayout();
+  stats_toggle_ = new QPushButton(QStringLiteral("开始周期统计"), this);
+  stats_toggle_->setObjectName(QStringLiteral("diagAudioStatsToggle"));
+  interval_ = MakeIntervalCombo(this, QStringLiteral("diagAudioStatsInterval"));
+  stats_status_ = new QLabel(QStringLiteral("未开启"), this);
+  stats_status_->setObjectName(QStringLiteral("diagAudioStatsStatus"));
+  stats_status_->setStyleSheet("QLabel { color:#8B98A5; }");
+  stats_row->addWidget(stats_toggle_);
+  stats_row->addWidget(Caption(QStringLiteral("间隔")));
+  stats_row->addWidget(interval_);
+  stats_row->addWidget(stats_status_, 1);
+  body->addLayout(stats_row);
+  stats_text_ = Value(QStringLiteral("diagAudioStatsText"));
+  stats_text_->setStyleSheet(
+      "QLabel { color:#C9D1D9; font-family:monospace; font-size:12px; }");
+  body->addWidget(stats_text_);
+  layout->addWidget(stats_box);
 
-  QVBoxLayout* trend_body = nullptr;
-  auto* trend_box = Section(QStringLiteral("60s 趋势"), &trend_body, this);
-  trend_body->addWidget(
-      MakeSparkRow(QStringLiteral("level"), &level_spark_, this));
-  trend_body->addWidget(
-      MakeSparkRow(QStringLiteral("jitter"), &jitter_spark_, this));
-  layout->addWidget(trend_box);
-
-  auto* refresh = new QPushButton(QStringLiteral("刷新参数与设备"), this);
-  refresh->setObjectName(QStringLiteral("diagRefreshAudio"));
-  layout->addWidget(refresh, 0, Qt::AlignLeft);
+  auto* slice_box = Section(QStringLiteral("性能快照切片"), &body, this);
+  slice_in_ = Value(QStringLiteral("diagAudioSliceIn"));
+  slice_out_ = Value(QStringLiteral("diagAudioSliceOut"));
+  slice_remote_ = Value(QStringLiteral("diagAudioSliceRemote"));
+  body->addWidget(Caption(QStringLiteral("本机接收")));
+  body->addWidget(slice_in_);
+  body->addWidget(Caption(QStringLiteral("本机发送")));
+  body->addWidget(slice_out_);
+  body->addWidget(Caption(QStringLiteral("远端反馈")));
+  body->addWidget(slice_remote_);
+  layout->addWidget(slice_box);
   layout->addStretch(1);
 
-  connect(collect_, &QPushButton::clicked, this,
-          [this] { Emit(QStringLiteral("get_stats")); });
-  connect(refresh, &QPushButton::clicked, this, [this] {
-    Emit(QStringLiteral("get_audio_status"));
-    Emit(QStringLiteral("get_audio_config"));
-    Emit(QStringLiteral("get_audio_devices"));
-    Emit(QStringLiteral("get_audio_output_devices"));
-  });
-  connect(stats_toggle_, &QCheckBox::toggled, this, [this](bool on) {
+  connect(stats_toggle_, &QPushButton::clicked, this, [this] {
     if (controller_ == nullptr) return;
-    controller_->setAudioContinuous(on, interval_->currentData().toInt());
+    controller_->setAudioContinuous(!controller_->audioContinuous(),
+                                    interval_->currentData().toInt());
   });
   connect(interval_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int) {
             if (controller_ == nullptr || !controller_->audioContinuous()) {
               return;
             }
-            controller_->setAudioContinuous(true,
-                                            interval_->currentData().toInt());
+            controller_->setAudioContinuous(true, interval_->currentData().toInt());
           });
-  if (controller_ != nullptr) {
-    connect(controller_, &StatsController::changed, this,
-            &AudioDiagPage::UpdateStatsStatus);
-  }
-  UpdateStatsStatus();
-}
-
-void AudioDiagPage::UpdateStatsStatus() {
-  if (controller_ == nullptr) {
-    status_->setText(QStringLiteral("周期统计状态未知"));
-    return;
-  }
-  const bool on = controller_->audioContinuous();
-  {
-    QSignalBlocker blocker(stats_toggle_);
-    stats_toggle_->setChecked(on);
-  }
-  const int interval_index = interval_->findData(controller_->audioIntervalMs());
-  if (interval_index >= 0) {
-    QSignalBlocker blocker(interval_);
-    interval_->setCurrentIndex(interval_index);
-  }
-  if (!on) {
-    status_->setText(QStringLiteral("周期统计：未开启"));
-    return;
-  }
-  if (controller_->audioFresh()) {
-    status_->setText(QStringLiteral("收集中 · 最后样本 %1")
-                         .arg(FormatAge(controller_->audioAgeMs())));
-    return;
-  }
-  if (!in_call_) {
-    status_->setText(QStringLiteral("等待通话中"));
-    return;
-  }
-  status_->setText(controller_->audioAgeMs() < 0 ? QStringLiteral("等待首个样本")
-                                                 : QStringLiteral("样本过期"));
 }
 
 void AudioDiagPage::applyState(const AppStateData& state) {
-  in_call_ = state.inCall;
+  params_at_->setText(FormatParamsAt(state.audioParamsAtMs));
+  enabled_->setText(YesNo(state.audioEnabled));
+  in_call_->setText(YesNo(state.inCall));
+  input_->setText(QStringLiteral("%1 · %2")
+                      .arg(DashText(state.audioInName),
+                           DashText(state.audioInId)));
+  output_->setText(QStringLiteral("%1 · %2")
+                       .arg(DashText(state.audioOutName),
+                            state.audioOutId.isEmpty()
+                                ? QStringLiteral("default")
+                                : state.audioOutId));
+  adm_->setText(state.hasDeviceModule ? QStringLiteral("可用")
+                                      : QStringLiteral("不可用（dummy）"));
+  aec_->setText(YesNo(state.aec));
+  ns_->setText(YesNo(state.ns));
+  agc_->setText(YesNo(state.agc));
+  speaker_->setText(
+      state.speakerEnabled
+          ? (state.speakerMuted ? QStringLiteral("开 · 静音")
+                                : QStringLiteral("开"))
+          : QStringLiteral("关闭"));
 
-  input_->setText(state.audioInId.isEmpty() ? QStringLiteral("系统默认")
-                                            : state.audioInId);
-  output_->setText(state.audioOutId.isEmpty() ? QStringLiteral("系统默认")
-                                              : state.audioOutId);
-  speaker_->setText(!state.speakerEnabled
-                        ? QStringLiteral("off")
-                        : state.speakerMuted ? QStringLiteral("静音")
-                                             : QStringLiteral("on"));
-  volume_->setText(QString::number(state.speakerVolume));
-  apm_->setText(QStringLiteral("%1 / %2 / %3")
-                    .arg(state.aec ? 1 : 0)
-                    .arg(state.ns ? 1 : 0)
-                    .arg(state.agc ? 1 : 0));
+  mic_muted_->setText(YesNo(state.micMuted));
+  volume_->setText(
+      QStringLiteral("%1 / 100%2")
+          .arg(state.speakerVolume)
+          .arg(state.speakerVolumeAvailable ? QString()
+                                            : QStringLiteral("（不可调）")));
+  sample_rates_->setText(
+      QStringLiteral("录音 %1Hz · 播放 %2Hz")
+          .arg(state.recordingSampleRate)
+          .arg(state.playoutSampleRate));
+  stereo_->setText(QStringLiteral("录音 %1 · 播放 %2")
+                       .arg(YesNo(state.stereoRecording),
+                            YesNo(state.stereoPlayout)));
 
-  snapshot_at_->setText(FormatSnapshotAt(state.statsSnapshotAtMs));
-  snapshot_in_->setText(FormatAudioInbound(state.audioInbound));
-  snapshot_out_->setText(FormatAudioOutbound(state.audioOutbound));
-  snapshot_remote_->setText(FormatRemoteInbound(state.audioRemote));
+  const QJsonObject config = state.audioConfigJson;
+  const QJsonObject source = config.value("source").toObject();
+  if (source.isEmpty() && config.value("pending_source").toArray().isEmpty()) {
+    source_->setText(QStringLiteral("–"));
+  } else {
+    QStringList pending;
+    for (const auto& item : config.value("pending_source").toArray()) {
+      pending << item.toString();
+    }
+    source_->setText(
+        QStringLiteral("stereo_swapping=%1 · jitter_max_packets=%2 · "
+                       "jitter_fast_accelerate=%3 · jitter_min_delay_ms=%4 · "
+                       "init_recording_on_send=%5\npending: %6")
+            .arg(YesNo(source.value("stereo_swapping").toBool()))
+            .arg(source.value("jitter_max_packets").toInt())
+            .arg(YesNo(source.value("jitter_fast_accelerate").toBool()))
+            .arg(source.value("jitter_min_delay_ms").toInt())
+            .arg(YesNo(source.value("init_recording_on_send").toBool()))
+            .arg(pending.isEmpty() ? QStringLiteral("–")
+                                   : pending.join(QStringLiteral(", "))));
+  }
+  apm_->setPlainText(
+      JsonText(config.value("processing").toObject()).isEmpty()
+          ? QStringLiteral("–")
+          : JsonText(config.value("processing").toObject()));
+
+  QVector<QStringList> in_rows;
+  for (const auto& device : state.audioInDevices) {
+    in_rows.append(
+        {device.id, device.name, AvailabilityLabel(device),
+         QString::number(device.hardwareSampleRate),
+         QString::number(device.hardwareChannels)});
+  }
+  FillRows(in_devices_, in_rows);
+  QVector<QStringList> out_rows;
+  for (const auto& device : state.audioOutDevices) {
+    out_rows.append(
+        {device.id, device.name, AvailabilityLabel(device),
+         QString::number(device.hardwareSampleRate),
+         QString::number(device.hardwareChannels),
+         device.isDefault ? QStringLiteral("是") : QString()});
+  }
+  FillRows(out_devices_, out_rows);
+
+  slice_in_->setText(FormatAudioInbound(state.audioInbound));
+  slice_out_->setText(FormatAudioOutbound(state.audioOutbound));
+  slice_remote_->setText(FormatRemoteInbound(state.audioRemote));
+
+  UpdateStatsStatus(state);
 
   const AudioStatsData& stats = state.audioStats;
-  const bool live = controller_ != nullptr
-                        ? controller_->audioFresh()
-                        : state.audioStatsSeq > 0;
-  auto value = [live](const QString& text) {
-    return live ? text : QStringLiteral("–");
-  };
-  level_->setText(value(QString::number(stats.recvLevel, 'f', 2)));
-  recv_lost_->setText(value(QString::number(stats.recvLost)));
-  jitter_->setText(value(QStringLiteral("%1 ms").arg(stats.recvJitterMs)));
-  send_bitrate_->setText(value(ShortBitrate(stats.sendTargetBitrate)));
-  remote_rtt_->setText(value(QStringLiteral("%1 ms").arg(stats.remoteRttMs)));
-  remote_loss_->setText(
-      value(QString::number(stats.remoteFractionLost, 'f', 3)));
-  echo_->setText(value(QString::number(stats.residualEchoLikelihood, 'f', 3)));
-  erl_->setText(
-      value(QStringLiteral("%1 dB").arg(stats.echoReturnLossDb, 0, 'f', 1)));
-  apm_delay_->setText(
-      value(QStringLiteral("%1 ms").arg(stats.apmDelayMedianMs, 0, 'f', 1)));
-  playout_->setText(value(stats.playoutPlaying ? QStringLiteral("playing")
-                                               : QStringLiteral("stopped")));
-  underruns_->setText(value(QString::number(stats.playoutUnderruns)));
-  playout_delay_->setText(
-      value(QStringLiteral("%1 ms").arg(stats.playoutDelayMs)));
-  playout_device_->setText(
-      value(stats.playoutDevice.isEmpty() ? QStringLiteral("–")
-                                          : stats.playoutDevice));
-
-  if (state.audioStatsSeq != last_seq_) {
-    last_seq_ = state.audioStatsSeq;
-    level_spark_->push(stats.recvLevel);
-    jitter_spark_->push(stats.recvJitterMs);
+  const bool fresh = controller_ != nullptr && controller_->audioFresh();
+  if (!fresh) {
+    stats_text_->setText(
+        QStringLiteral("样本过期或未采集（%1）")
+            .arg(FormatSnapshotAt(state.statsSnapshotAtMs)));
+  } else {
+    stats_text_->setText(
+        QStringLiteral(
+            "收 %1 · %2 包 / %3 · 丢 %4 · jitter %5 ms · level %6\n"
+            "发 %7 · %8 包 / %9 · 目标 %10\n"
+            "RTT %11 ms · 远端丢包率 %12 · 回声概率 %13 · ERL %14 dB · "
+            "延迟 %15 ms\n"
+            "playout：underruns %16 · 延迟 %17 ms · playing %18 · %19")
+            .arg(DashText(stats.recvCodec))
+            .arg(stats.recvPackets)
+            .arg(FormatBytes(stats.recvBytes))
+            .arg(stats.recvLost)
+            .arg(stats.recvJitterMs)
+            .arg(stats.recvLevel, 0, 'f', 2)
+            .arg(DashText(stats.sendCodec))
+            .arg(stats.sendPackets)
+            .arg(FormatBytes(stats.sendBytes))
+            .arg(FormatShortBitrate(stats.sendTargetBitrate))
+            .arg(stats.remoteRttMs)
+            .arg(stats.remoteFractionLost, 0, 'f', 3)
+            .arg(stats.residualEchoLikelihood, 0, 'f', 3)
+            .arg(stats.echoReturnLossDb, 0, 'f', 1)
+            .arg(stats.apmDelayMedianMs, 0, 'f', 1)
+            .arg(stats.playoutUnderruns)
+            .arg(stats.playoutDelayMs)
+            .arg(YesNo(stats.playoutPlaying))
+            .arg(DashText(stats.playoutDevice)));
   }
-  UpdateStatsStatus();
 }
 
-// ===== 设备 =====
-
-DevicesPage::DevicesPage(QWidget* parent) : DiagPage(parent) {
-  auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(12, 12, 12, 12);
-  layout->setSpacing(10);
-
-  auto make_table = [this, layout](const QString& title,
-                                   const QStringList& headers,
-                                   const QString& object_name) {
-    QVBoxLayout* body = nullptr;
-    auto* box = Section(title, &body, this);
-    auto* table = new QTableWidget(0, headers.size(), box);
-    table->setObjectName(object_name);
-    table->setHorizontalHeaderLabels(headers);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setAlternatingRowColors(true);
-    body->addWidget(table);
-    layout->addWidget(box, 1);
-    return table;
-  };
-  video_table_ = make_table(
-      QStringLiteral("视频设备"),
-      {QStringLiteral("名称"), QStringLiteral("ID"), QStringLiteral("类型")},
-      QStringLiteral("diagVideoTable"));
-  capabilities_table_ = make_table(
-      QStringLiteral("视频能力（当前设备）"),
-      {QStringLiteral("格式"), QStringLiteral("分辨率"), QStringLiteral("帧率"),
-       QStringLiteral("可选")},
-      QStringLiteral("diagCapabilitiesTable"));
-  audio_in_table_ = make_table(
-      QStringLiteral("音频输入"),
-      {QStringLiteral("名称"), QStringLiteral("ID"), QStringLiteral("可用")},
-      QStringLiteral("diagAudioInTable"));
-  audio_out_table_ = make_table(
-      QStringLiteral("音频输出"),
-      {QStringLiteral("名称"), QStringLiteral("ID"), QStringLiteral("可用"),
-       QStringLiteral("默认")},
-      QStringLiteral("diagAudioOutTable"));
-}
-
-void DevicesPage::applyState(const AppStateData& state) {
-  QString video_sig;
-  for (const auto& dev : state.videoDevices) video_sig += dev.id + '|';
-  if (video_sig != video_signature_) {
-    video_signature_ = video_sig;
-    video_table_->setRowCount(state.videoDevices.size());
-    for (int row = 0; row < state.videoDevices.size(); ++row) {
-      const auto& dev = state.videoDevices.at(row);
-      video_table_->setItem(row, 0, new QTableWidgetItem(dev.name));
-      auto* id_item = new QTableWidgetItem(dev.id);
-      id_item->setToolTip(DeviceLabel(dev.name, dev.id));
-      video_table_->setItem(row, 1, id_item);
-      video_table_->setItem(row, 2,
-                            new QTableWidgetItem(dev.synthetic
-                                                     ? QStringLiteral("合成")
-                                                     : QStringLiteral("真实")));
-    }
+void AudioDiagPage::UpdateStatsStatus(const AppStateData& state) {
+  if (controller_ == nullptr) return;
+  const bool on = controller_->audioContinuous();
+  stats_toggle_->setText(on ? QStringLiteral("停止周期统计")
+                            : QStringLiteral("开始周期统计"));
+  if (!on) {
+    stats_status_->setText(QStringLiteral("未开启"));
+    return;
   }
-
-  QString caps_sig = state.capabilitiesDeviceId;
-  for (const auto& entry : state.capabilities) {
-    caps_sig += QStringLiteral("%1|%2x%3@%4|%5;")
-                    .arg(entry.format)
-                    .arg(entry.width)
-                    .arg(entry.height)
-                    .arg(entry.fps)
-                    .arg(entry.selectable ? 1 : 0);
+  if (!state.inCall) {
+    stats_status_->setText(QStringLiteral("等待通话"));
+    return;
   }
-  if (caps_sig != capabilities_signature_) {
-    capabilities_signature_ = caps_sig;
-    capabilities_table_->setRowCount(state.capabilities.size());
-    for (int row = 0; row < state.capabilities.size(); ++row) {
-      const auto& entry = state.capabilities.at(row);
-      capabilities_table_->setItem(row, 0,
-                                   new QTableWidgetItem(entry.format));
-      capabilities_table_->setItem(
-          row, 1,
-          new QTableWidgetItem(QStringLiteral("%1×%2")
-                                   .arg(entry.width)
-                                   .arg(entry.height)));
-      capabilities_table_->setItem(row, 2,
-                                   new QTableWidgetItem(QString::number(entry.fps)));
-      capabilities_table_->setItem(
-          row, 3,
-          new QTableWidgetItem(entry.selectable ? QStringLiteral("是")
-                                                : QStringLiteral("否")));
-    }
-  }
-
-  QString audio_sig;
-  for (const auto& dev : state.audioInDevices) audio_sig += dev.id + ',';
-  audio_sig += ';';
-  for (const auto& dev : state.audioOutDevices) audio_sig += dev.id + ',';
-  if (audio_sig != audio_signature_) {
-    audio_signature_ = audio_sig;
-    audio_in_table_->setRowCount(state.audioInDevices.size());
-    for (int row = 0; row < state.audioInDevices.size(); ++row) {
-      const auto& dev = state.audioInDevices.at(row);
-      audio_in_table_->setItem(row, 0, new QTableWidgetItem(dev.name));
-      audio_in_table_->setItem(row, 1, new QTableWidgetItem(dev.id));
-      audio_in_table_->setItem(
-          row, 2,
-          new QTableWidgetItem(AvailabilityLabel(dev)));
-    }
-    audio_out_table_->setRowCount(state.audioOutDevices.size());
-    for (int row = 0; row < state.audioOutDevices.size(); ++row) {
-      const auto& dev = state.audioOutDevices.at(row);
-      audio_out_table_->setItem(row, 0, new QTableWidgetItem(dev.name));
-      audio_out_table_->setItem(row, 1, new QTableWidgetItem(dev.id));
-      audio_out_table_->setItem(
-          row, 2,
-          new QTableWidgetItem(AvailabilityLabel(dev)));
-      audio_out_table_->setItem(
-          row, 3,
-          new QTableWidgetItem(dev.isDefault ? QStringLiteral("是")
-                                             : QString()));
-    }
+  const int age = controller_->audioAgeMs();
+  if (age < 0) {
+    stats_status_->setText(QStringLiteral("等待首个样本"));
+  } else if (!controller_->audioFresh()) {
+    stats_status_->setText(
+        QStringLiteral("样本过期（%1）").arg(FormatAge(age)));
+  } else {
+    stats_status_->setText(QStringLiteral("收集中（%1）").arg(FormatAge(age)));
   }
 }
 
@@ -1009,58 +1002,35 @@ RawJsonPage::RawJsonPage(QWidget* parent) : DiagPage(parent) {
   layout->setContentsMargins(12, 12, 12, 12);
   layout->setSpacing(10);
 
-  auto* tabs = new QTabWidget(this);
-  conn_stats_ = new QTextEdit(tabs);
-  conn_stats_->setObjectName(QStringLiteral("diagConnJson"));
-  conn_stats_->setReadOnly(true);
-  audio_config_ = new QTextEdit(tabs);
-  audio_config_->setObjectName(QStringLiteral("diagAudioConfigJson"));
-  audio_config_->setReadOnly(true);
-  capabilities_ = new QTextEdit(tabs);
-  capabilities_->setObjectName(QStringLiteral("diagCapabilitiesJson"));
-  capabilities_->setReadOnly(true);
-  snapshot_ = new QTextEdit(tabs);
-  snapshot_->setObjectName(QStringLiteral("diagSnapshotJson"));
-  snapshot_->setReadOnly(true);
-  tabs->addTab(conn_stats_, QStringLiteral("连接统计"));
-  tabs->addTab(audio_config_, QStringLiteral("音频配置"));
-  tabs->addTab(capabilities_, QStringLiteral("视频能力"));
-  tabs->addTab(snapshot_, QStringLiteral("状态快照"));
-  layout->addWidget(tabs, 1);
+  QVBoxLayout* body = nullptr;
+  auto* commands_box = Section(QStringLiteral("后端接口清单"), &body, this);
+  commands_count_ = new QLabel(QStringLiteral("共 0 条"), this);
+  commands_count_->setObjectName(QStringLiteral("diagCommandsCount"));
+  commands_count_->setStyleSheet("QLabel { color:#8B98A5; }");
+  body->addWidget(commands_count_);
+  commands_ = new QPlainTextEdit(this);
+  commands_->setObjectName(QStringLiteral("diagCommandsText"));
+  commands_->setReadOnly(true);
+  commands_->setMinimumHeight(120);
+  body->addWidget(commands_);
+  layout->addWidget(commands_box);
 
-  auto* copy = new QPushButton(QStringLiteral("复制当前 JSON"), this);
-  copy->setObjectName(QStringLiteral("diagCopyJson"));
-  layout->addWidget(copy, 0, Qt::AlignLeft);
-  connect(copy, &QPushButton::clicked, this, [tabs] {
-    auto* edit = qobject_cast<QTextEdit*>(tabs->currentWidget());
-    if (edit != nullptr) {
-      QGuiApplication::clipboard()->setText(edit->toPlainText());
-    }
-  });
+  auto* snapshot_box = Section(QStringLiteral("状态快照"), &body, this);
+  snapshot_ = new QPlainTextEdit(this);
+  snapshot_->setObjectName(QStringLiteral("diagSnapshotText"));
+  snapshot_->setReadOnly(true);
+  body->addWidget(snapshot_);
+  layout->addWidget(snapshot_box);
+  layout->addStretch(1);
 }
 
 void RawJsonPage::applyState(const AppStateData& state) {
-  const QString conn = JsonText(state.connStats);
-  if (conn != conn_text_) {
-    conn_text_ = conn;
-    conn_stats_->setPlainText(conn);
-  }
-  const QString audio = JsonText(state.audioConfigJson);
-  if (audio != audio_text_) {
-    audio_text_ = audio;
-    audio_config_->setPlainText(audio);
-  }
-  const QString caps = JsonText(state.capabilitiesJson);
-  if (caps != caps_text_) {
-    caps_text_ = caps;
-    capabilities_->setPlainText(caps);
-  }
+  commands_count_->setText(
+      QStringLiteral("共 %1 条").arg(state.availableCommands.size()));
+  commands_->setPlainText(state.availableCommands.join(QLatin1Char('\n')));
 }
 
 void RawJsonPage::setSnapshot(const QJsonObject& snapshot) {
-  const QString text = JsonText(snapshot);
-  if (text != snapshot_text_) {
-    snapshot_text_ = text;
-    snapshot_->setPlainText(text);
-  }
+  snapshot_->setPlainText(
+      QString::fromUtf8(QJsonDocument(snapshot).toJson(QJsonDocument::Indented)));
 }

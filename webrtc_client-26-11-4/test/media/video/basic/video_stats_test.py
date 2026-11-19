@@ -145,6 +145,22 @@ def main():
             fail("answerer 未收到远端视频轨")
         print("T0 通话 + 视频就绪")
 
+        # T0.5: 开启统计立即采样（与音频一致），不等第一个 interval
+        offerer.send("set_video_stats on 5000")
+        t0 = time.time()
+        first = offerer.wait("video_stats", timeout=2.5)
+        if not first:
+            fail("T0.5 开启统计后首个样本未立即推送")
+        print(f"T0.5 首个样本 {time.time() - t0:.2f}s: fps={first['fps']}")
+        offerer.send("set_video_stats off")
+        time.sleep(0.5)
+        while not offerer.q.empty():
+            try:
+                offerer.q.get_nowait()
+            except queue.Empty:
+                break
+        offerer.pending = []
+
         # T1: 开启统计
         offerer.send("set_video_stats on 1000")
         s1 = offerer.wait("video_stats", timeout=8)

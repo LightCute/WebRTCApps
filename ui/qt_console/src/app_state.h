@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 struct PeerInfo {
@@ -16,6 +17,22 @@ struct VideoDeviceInfo {
   QString id;
   QString name;
   bool synthetic = false;
+  int defaultWidth = 0;
+  int defaultHeight = 0;
+  int defaultFps = 0;
+};
+
+struct SdpInfo {
+  QString type;
+  QString sdp;
+  qint64 atMs = 0;
+};
+
+struct CandidateInfo {
+  QString candidate;
+  QString mid;
+  int index = 0;
+  qint64 atMs = 0;
 };
 
 struct AudioDeviceInfo {
@@ -105,6 +122,8 @@ struct VideoProfileOption {
 };
 
 struct VideoStatsData {
+  int width = 0;
+  int height = 0;
   int fps = 0;
   int targetBitrateBps = 0;
   int bytesSent = 0;
@@ -166,6 +185,16 @@ struct AppStateData {
   QString backendLink = QStringLiteral("disconnected");
   int reconnectAttempt = 0;
   int reconnectInMs = 0;
+  // ipc.connected 上报的后端命令清单（诊断页接口自检）。
+  QStringList availableCommands;
+  // 各域一次性参数的最近更新时间（毫秒）。
+  qint64 connectionParamsAtMs = 0;
+  qint64 videoParamsAtMs = 0;
+  qint64 audioParamsAtMs = 0;
+  SdpInfo lastLocalSdp;
+  SdpInfo lastRemoteSdp;
+  QVector<CandidateInfo> recentLocalCandidates;
+  QVector<CandidateInfo> recentRemoteCandidates;
 
   // 通话
   bool inCall = false;

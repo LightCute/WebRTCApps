@@ -115,6 +115,7 @@ void MainWindow::BuildUi() {
 
 void MainWindow::BuildVideoStage() {
   video_stage_ = new VideoStage(this);
+  video_stage_->setObjectName(QStringLiteral("videoStage"));
 }
 
 void MainWindow::BuildTabs() {
@@ -262,11 +263,6 @@ void MainWindow::ConnectSignals() {
                            QStringLiteral("已复制段名：%1").arg(text));
           });
   connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
-    // 诊断页占满主区：隐藏视频占位，让详情有足够空间。
-    video_stage_->setVisible(index != 3);
-    if (index != 3 && video_stage_->width() == 0) {
-      main_splitter_->setSizes({960, 600});
-    }
     if (!backend_->isConnected()) return;
     if (index == 1) {
       SendCommand(QStringLiteral("get_video_status"));
@@ -282,14 +278,7 @@ void MainWindow::ConnectSignals() {
       SendCommand(QStringLiteral("get_audio_output_devices"));
       SendCommand(QStringLiteral("get_audio_config"));
     } else if (index == 3) {
-      SendCommand(QStringLiteral("peer_connection_status"));
-      SendCommand(QStringLiteral("get_ice_config"));
-      SendCommand(QStringLiteral("get_video_status"));
-      SendCommand(QStringLiteral("get_video_devices"));
-      SendCommand(QStringLiteral("get_audio_status"));
-      SendCommand(QStringLiteral("get_audio_config"));
-      SendCommand(QStringLiteral("get_audio_devices"));
-      SendCommand(QStringLiteral("get_audio_output_devices"));
+      diagnostics_panel_->RefreshAll();
     }
   });
 

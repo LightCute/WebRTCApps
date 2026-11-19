@@ -8,6 +8,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPushButton>
+#include <QTabWidget>
 
 #include "app_state.h"
 #include "event_log_model.h"
@@ -31,6 +32,8 @@ class TestMainWindow : public QObject {
   void linkStateSyncsThenConnects();
   void socketLossShowsRetryState();
   void logoutSendsSignalDisconnect();
+  void diagnosticsKeepsVideoStageVisible();
+  void diagnosticsTabRefreshesAll();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -243,7 +246,7 @@ void TestMainWindow::collectStatsSendsGetStats() {
   ReadFor(250);
 
   auto* collect =
-      window_->findChild<QPushButton*>(QStringLiteral("diagVideoCollect"));
+      window_->findChild<QPushButton*>(QStringLiteral("diagCollectStats"));
   QVERIFY(collect != nullptr);
   collect->click();
   const QStringList lines = ReadFor(300);
@@ -361,6 +364,33 @@ void TestMainWindow::logoutSendsSignalDisconnect() {
   logout->click();
   const QStringList lines = ReadFor(300);
   QVERIFY(ContainsCommand(lines, QStringLiteral("signal_disconnect")));
+}
+
+void TestMainWindow::diagnosticsKeepsVideoStageVisible() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  auto* tabs = window_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  auto* stage = window_->findChild<QWidget*>(QStringLiteral("videoStage"));
+  QVERIFY(tabs != nullptr);
+  QVERIFY(stage != nullptr);
+  tabs->setCurrentIndex(3);
+  QCoreApplication::processEvents();
+  QVERIFY(!stage->isHidden());
+}
+
+void TestMainWindow::diagnosticsTabRefreshesAll() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  auto* tabs = window_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(tabs != nullptr);
+  tabs->setCurrentIndex(3);
+  const QStringList lines = ReadFor(400);
+  QVERIFY(ContainsCommand(lines, QStringLiteral("peer_connection_status")));
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_ice_config")));
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_stats")));
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_status")));
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_audio_config")));
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_render")));
 }
 
 QTEST_MAIN(TestMainWindow)

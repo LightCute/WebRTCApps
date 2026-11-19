@@ -6,6 +6,10 @@
 
 namespace {
 
+qint64 NowMs() {
+  return QDateTime::currentMSecsSinceEpoch();
+}
+
 QString ErrorText(const QJsonObject& event) {
   const QString code = event.value("code").toString();
   const QString msg = event.value("msg").toString();
@@ -25,6 +29,9 @@ void ParseVideoDevices(const QJsonValue& value,
     info.id = o.value("id").toString();
     info.name = o.value("name").toString();
     info.synthetic = o.value("synthetic").toBool();
+    info.defaultWidth = o.value("width").toInt();
+    info.defaultHeight = o.value("height").toInt();
+    info.defaultFps = o.value("fps").toInt();
     out->append(info);
   }
 }
@@ -156,6 +163,10 @@ void AppState::apply(const QJsonObject& event) {
   if (name == "ipc.connected") {
     d.socketConnected = true;
     d.jsonSupported = event.value("json").toBool(false);
+    d.availableCommands.clear();
+    for (const auto& cmd : event.value("commands").toArray()) {
+      d.availableCommands.append(cmd.toString());
+    }
     // 新连接：等 peer_connection_status 回来再允许注册，避免把已登录的
     // daemon 重注册（会挂断正在进行的通话）。
     d.statusReceived = false;
@@ -193,7 +204,26 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "signal_client.local_sdp") {
     d.inCall = true;
     d.callUnknown = false;
+    d.lastLocalSdp.type = event.value("type").toString();
+    d.lastLocalSdp.sdp = event.value("sdp").toString();
+    d.lastLocalSdp.atMs = NowMs();
     call_pending_ = false;
+  } else if (name == "signal_client.remote_sdp") {
+    d.lastRemoteSdp.type = event.value("type").toString();
+    d.lastRemoteSdp.sdp = event.value("sdp").toString();
+    d.lastRemoteSdp.atMs = NowMs();
+  } else if (name == "signal_client.local_candidate" ||
+             name == "signal_client.remote_candidate") {
+    CandidateInfo info;
+    info.candidate = event.value("candidate").toString();
+    info.mid = event.value("mid").toString();
+    info.index = event.value("index").toInt();
+    info.atMs = NowMs();
+    auto& list = (name == "signal_client.local_candidate")
+                     ? d.recentLocalCandidates
+                     : d.recentRemoteCandidates;
+    list.append(info);
+    while (list.size() > 20) list.removeFirst();
   } else if (name == "signal_client.call_ended") {
     d.inCall = false;
     d.callUnknown = false;
@@ -248,6 +278,7 @@ void AppState::apply(const QJsonObject& event) {
     d.dcOpen = event.value("state").toString() == "open";
   } else if (name == "peer_connection_status") {
     d.statusReceived = true;
+    d.connectionParamsAtMs = NowMs();
     d.callUnknown = false;
     d.signedIn = event.value("signed_in").toBool();
     d.myId = event.value("my_id").toInt();
@@ -259,6 +290,7 @@ void AppState::apply(const QJsonObject& event) {
     d.inCall = connected || d.peerId > 0;
     if (connected) d.pcState = "connected";
   } else if (name == "ice_config") {
+    d.connectionParamsAtMs = NowMs();
     d.iceMode = event.value("mode").toString();
     d.iceStun = event.value("stun").toString();
     d.iceTurn = event.value("turn").toString();
@@ -275,6 +307,7 @@ void AppState::apply(const QJsonObject& event) {
       d.lastError = "video_switched: " + event.value("result").toString();
     }
   } else if (name == "video_params") {
+    d.videoParamsAtMs = NowMs();
     d.videoEnabled = event.value("enabled").toBool();
     d.videoDeviceId = event.value("device_id").toString();
     d.videoDeviceName = event.value("device_name").toString();
@@ -297,6 +330,7 @@ void AppState::apply(const QJsonObject& event) {
       d.lastError = "video_profile failed";
     }
   } else if (name == "video_devices") {
+    d.videoParamsAtMs = NowMs();
     d.videoDeviceId = event.value("current").toString();
     ParseVideoDevices(event.value("devices"), &d.videoDevices);
   } else if (name == "video_device") {
@@ -306,6 +340,7 @@ void AppState::apply(const QJsonObject& event) {
       d.lastError = "video_device failed: " + event.value("id").toString();
     }
   } else if (name == "video_device_capabilities") {
+    d.videoParamsAtMs = NowMs();
     d.capabilitiesDeviceId = event.value("id").toString();
     d.capabilitiesJson = event;
     d.videoProfiles.clear();
@@ -339,6 +374,7 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "video_device_lost") {
     d.videoEnabled = false;
   } else if (name == "video_render") {
+    d.videoParamsAtMs = NowMs();
     const QString channel = event.value("channel").toString();
     RenderInfo info;
     info.present = true;
@@ -371,6 +407,8 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "video_stats") {
     // 周期统计只进遥测字段，绝不回写可编辑参数（target_bitrate 单位是 bps）。
     VideoStatsData& stats = d.videoStats;
+    stats.width = event.value("width").toInt();
+    stats.height = event.value("height").toInt();
     stats.fps = event.value("fps").toInt();
     stats.targetBitrateBps = event.value("target_bitrate").toInt();
     stats.bytesSent = event.value("bytes_sent").toInt();
@@ -396,6 +434,7 @@ void AppState::apply(const QJsonObject& event) {
       d.lastError = "audio_switched failed";
     }
   } else if (name == "audio_status") {
+    d.audioParamsAtMs = NowMs();
     d.audioEnabled = event.value("enabled").toBool();
     d.audioInId = event.value("device_id").toString();
     d.audioInName = event.value("device_name").toString();
@@ -408,6 +447,7 @@ void AppState::apply(const QJsonObject& event) {
     d.ns = event.value("ns").toBool(true);
     d.agc = event.value("agc").toBool(true);
   } else if (name == "audio_devices") {
+    d.audioParamsAtMs = NowMs();
     d.audioInId = event.value("current").toString();
     ParseAudioDevices(event.value("devices"), &d.audioInDevices, false);
   } else if (name == "audio_device") {
@@ -417,6 +457,7 @@ void AppState::apply(const QJsonObject& event) {
       d.lastError = "audio_device failed: " + event.value("id").toString();
     }
   } else if (name == "audio_output_devices") {
+    d.audioParamsAtMs = NowMs();
     d.audioOutId = event.value("current").toString();
     ParseAudioDevices(event.value("devices"), &d.audioOutDevices, true);
   } else if (name == "audio_output_device") {
@@ -478,6 +519,7 @@ void AppState::apply(const QJsonObject& event) {
     stats.playoutDevice = playout.value("output_device").toString();
     ++d.audioStatsSeq;
   } else if (name == "audio_config") {
+    d.audioParamsAtMs = NowMs();
     d.audioConfigJson = event;
     const QJsonObject dev = event.value("device").toObject();
     d.speakerVolume = dev.value("speaker_volume").toInt();
@@ -548,6 +590,36 @@ QJsonObject AppState::snapshot() const {
   connection["link"] = data_.backendLink;
   connection["reconnectAttempt"] = data_.reconnectAttempt;
   connection["reconnectInMs"] = data_.reconnectInMs;
+  connection["paramsAtMs"] = static_cast<double>(data_.connectionParamsAtMs);
+  QJsonArray commands;
+  for (const auto& command : data_.availableCommands) {
+    commands.append(command);
+  }
+  connection["commands"] = commands;
+  auto sdp_json = [](const SdpInfo& info) {
+    QJsonObject object;
+    object["type"] = info.type;
+    object["sdp"] = info.sdp;
+    object["atMs"] = static_cast<double>(info.atMs);
+    return object;
+  };
+  connection["localSdp"] = sdp_json(data_.lastLocalSdp);
+  connection["remoteSdp"] = sdp_json(data_.lastRemoteSdp);
+  auto candidates_json = [](const QVector<CandidateInfo>& list) {
+    QJsonArray array;
+    for (const auto& candidate : list) {
+      QJsonObject item;
+      item["candidate"] = candidate.candidate;
+      item["mid"] = candidate.mid;
+      item["index"] = candidate.index;
+      item["atMs"] = static_cast<double>(candidate.atMs);
+      array.append(item);
+    }
+    return array;
+  };
+  connection["localCandidates"] = candidates_json(data_.recentLocalCandidates);
+  connection["remoteCandidates"] =
+      candidates_json(data_.recentRemoteCandidates);
   root["connection"] = connection;
 
   QJsonObject call;
@@ -578,6 +650,7 @@ QJsonObject AppState::snapshot() const {
   video["enabled"] = data_.videoEnabled;
   video["capture"] = capture;
   video["encode"] = encode;
+  video["paramsAtMs"] = static_cast<double>(data_.videoParamsAtMs);
   video["deviceId"] = data_.videoDeviceId;
   video["deviceName"] = data_.videoDeviceName;
   video["deviceSynthetic"] = data_.videoDeviceSynthetic;
@@ -592,6 +665,17 @@ QJsonObject AppState::snapshot() const {
     profiles.append(item);
   }
   video["profiles"] = profiles;
+  QJsonArray capabilities;
+  for (const auto& entry : data_.capabilities) {
+    QJsonObject item;
+    item["format"] = entry.format;
+    item["width"] = entry.width;
+    item["height"] = entry.height;
+    item["fps"] = entry.fps;
+    item["selectable"] = entry.selectable;
+    capabilities.append(item);
+  }
+  video["capabilities"] = capabilities;
   video["remoteShm"] = data_.remoteShm;
   video["localShm"] = data_.localShm;
   video["remoteReady"] = data_.remoteShmReady;
@@ -663,6 +747,7 @@ QJsonObject AppState::snapshot() const {
 
   QJsonObject audio;
   audio["enabled"] = data_.audioEnabled;
+  audio["paramsAtMs"] = static_cast<double>(data_.audioParamsAtMs);
   audio["speaker"] = speaker;
   audio["aec"] = data_.aec;
   audio["ns"] = data_.ns;
@@ -724,6 +809,9 @@ QJsonObject AppState::snapshot() const {
     item["id"] = device.id;
     item["name"] = device.name;
     item["synthetic"] = device.synthetic;
+    item["defaultWidth"] = device.defaultWidth;
+    item["defaultHeight"] = device.defaultHeight;
+    item["defaultFps"] = device.defaultFps;
     video_devices.append(item);
   }
   QJsonArray audio_in_devices;

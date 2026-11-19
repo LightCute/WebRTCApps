@@ -1910,6 +1910,7 @@ void webrtc_engine::SetVideoStats(bool enabled, int interval_ms) {
 }
 
 void webrtc_engine::SetVideoStatsImpl(bool enabled, int interval_ms) {
+  const bool was_enabled = video_stats_enabled_;
   video_stats_enabled_ = enabled;
   if (interval_ms > 0) {
     video_stats_interval_ms_ = std::clamp(interval_ms, 500, 10000);
@@ -1917,7 +1918,12 @@ void webrtc_engine::SetVideoStatsImpl(bool enabled, int interval_ms) {
   RTC_LOG(LS_INFO) << "SetVideoStats enabled=" << enabled
                    << " interval_ms=" << video_stats_interval_ms_;
   if (enabled) {
-    ScheduleVideoStats();
+    if (!was_enabled) {
+      // 与音频一致：开启时立即采一次，前端不用等第一个 interval。
+      CollectVideoStats();
+    } else {
+      ScheduleVideoStats();
+    }
   }
   GetVideoStatusImpl();
 }

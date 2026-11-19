@@ -42,7 +42,7 @@ class DiagRailCard : public QFrame {
   QLabel* line2_ = nullptr;
 };
 
-// 诊断：顶部动作栏 + 左侧六张导航卡 + 右侧详情页。
+// 诊断：顶部动作栏 + 左侧四张导航卡（连接/视频/音频/原始数据）+ 右侧详情。
 class DiagnosticsPanel : public QWidget {
   Q_OBJECT
 
@@ -54,6 +54,8 @@ class DiagnosticsPanel : public QWidget {
   void setSnapshot(const QJsonObject& snapshot);
   void selectPage(int index) { SetPage(index); }
   int currentPage() const;
+  // 切到诊断页/点“刷新全部”时发全部单次查询。
+  void RefreshAll();
 
  signals:
   void commandRequested(const QString& cmd, const QVariantMap& params);
@@ -63,6 +65,7 @@ class DiagnosticsPanel : public QWidget {
   void UpdateRail(const AppStateData& state);
 
   QLabel* last_error_ = nullptr;
+  QLabel* snapshot_at_ = nullptr;
   QVector<DiagRailCard*> cards_;
   QVector<DiagPage*> pages_;
   QStackedWidget* stack_ = nullptr;

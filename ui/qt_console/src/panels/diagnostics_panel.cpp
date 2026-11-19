@@ -1,6 +1,7 @@
 #include "diagnostics_panel.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -109,12 +110,19 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
   last_error_ = new QLabel(this);
   last_error_->setObjectName(QStringLiteral("diagLastError"));
   last_error_->setStyleSheet("QLabel { color:#8B98A5; }");
+  snapshot_at_ = new QLabel(QStringLiteral("快照：未采集"), this);
+  snapshot_at_->setObjectName(QStringLiteral("diagSnapshotAt"));
+  snapshot_at_->setStyleSheet("QLabel { color:#8B98A5; }");
   auto* refresh_all = new QPushButton(QStringLiteral("刷新全部"), this);
   refresh_all->setObjectName(QStringLiteral("diagRefreshAll"));
-  auto* copy_all = new QPushButton(QStringLiteral("复制诊断快照"), this);
+  auto* collect = new QPushButton(QStringLiteral("抓取性能快照"), this);
+  collect->setObjectName(QStringLiteral("diagCollectStats"));
+  auto* copy_all = new QPushButton(QStringLiteral("复制快照"), this);
   copy_all->setObjectName(QStringLiteral("diagCopyAll"));
   top->addWidget(last_error_, 1);
+  top->addWidget(snapshot_at_);
   top->addWidget(refresh_all);
+  top->addWidget(collect);
   top->addWidget(copy_all);
   root->addLayout(top);
 
@@ -122,16 +130,15 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
   body->setSpacing(10);
 
   auto* rail = new QWidget(this);
-  rail->setFixedWidth(280);
+  rail->setFixedWidth(240);
   auto* rail_layout = new QVBoxLayout(rail);
   rail_layout->setContentsMargins(0, 0, 0, 0);
   rail_layout->setSpacing(6);
 
-  const char* titles[] = {"连接与 ICE", "连接统计", "视频", "音频", "设备",
-                          "原始数据"};
-  const char* object_names[] = {"railConnection", "railStats", "railVideo",
-                                "railAudio", "railDevices", "railRaw"};
-  for (int i = 0; i < 6; ++i) {
+  const char* titles[] = {"连接", "视频", "音频", "原始数据"};
+  const char* object_names[] = {"railConnection", "railVideo", "railAudio",
+                                "railRaw"};
+  for (int i = 0; i < 4; ++i) {
     auto* card = new DiagRailCard(i, QString::fromUtf8(titles[i]),
                                   QString::fromLatin1(object_names[i]), rail);
     cards_.append(card);
@@ -152,11 +159,9 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
 
   stack_ = new QStackedWidget(detail);
   stack_->setObjectName(QStringLiteral("diagStack"));
-  pages_.append(new ConnectionPage(stack_));
-  pages_.append(new ConnStatsPage(stack_));
+  pages_.append(new ConnDiagPage(stack_));
   pages_.append(new VideoDiagPage(controller_, stack_));
   pages_.append(new AudioDiagPage(controller_, stack_));
-  pages_.append(new DevicesPage(stack_));
   pages_.append(new RawJsonPage(stack_));
   for (auto* page : pages_) {
     auto* scroll = new QScrollArea(stack_);
@@ -172,30 +177,43 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
 
   root->addLayout(body, 1);
 
-  connect(refresh_all, &QPushButton::clicked, this, [this] {
-    for (const char* cmd :
-         {"peer_connection_status", "get_ice_config", "get_video_status",
-          "get_video_devices", "get_audio_status", "get_audio_config",
-          "get_audio_devices", "get_audio_output_devices"}) {
-      emit commandRequested(QString::fromLatin1(cmd), {});
-    }
+  connect(refresh_all, &QPushButton::clicked, this,
+          &DiagnosticsPanel::RefreshAll);
+  connect(collect, &QPushButton::clicked, this, [this] {
+    emit commandRequested(QStringLiteral("get_stats"), {});
   });
   connect(copy_all, &QPushButton::clicked, this, [this] {
-    QJsonObject bundle;
-    bundle["state"] = snapshot_;
-    bundle["conn_stats"] = last_state_.connStats;
-    bundle["audio_config"] = last_state_.audioConfigJson;
-    bundle["capabilities"] = last_state_.capabilitiesJson;
     QGuiApplication::clipboard()->setText(QString::fromUtf8(
-        QJsonDocument(bundle).toJson(QJsonDocument::Indented)));
+        QJsonDocument(snapshot_).toJson(QJsonDocument::Indented)));
   });
 
   if (controller_ != nullptr) {
-    connect(controller_, &StatsController::changed, this,
-            [this] { UpdateRail(last_state_); });
+    connect(controller_, &StatsController::changed, this, [this] {
+      UpdateRail(last_state_);
+      for (auto* page : pages_) page->applyState(last_state_);
+    });
   }
   SetPage(0);
   UpdateRail(AppStateData{});
+}
+
+void DiagnosticsPanel::RefreshAll() {
+  for (const char* cmd :
+       {"peer_connection_status", "get_ice_config", "get_stats",
+        "get_video_status", "get_video_devices", "get_audio_status",
+        "get_audio_config", "get_audio_devices",
+        "get_audio_output_devices"}) {
+    emit commandRequested(QString::fromLatin1(cmd), {});
+  }
+  if (!last_state_.videoDeviceId.isEmpty()) {
+    emit commandRequested(
+        QStringLiteral("get_video_device_capabilities"),
+        {{"id", last_state_.videoDeviceId}});
+  }
+  emit commandRequested(QStringLiteral("get_video_render"),
+                        {{"channel", QStringLiteral("remote")}});
+  emit commandRequested(QStringLiteral("get_video_render"),
+                        {{"channel", QStringLiteral("local")}});
 }
 
 int DiagnosticsPanel::currentPage() const {
@@ -218,8 +236,8 @@ void DiagnosticsPanel::SetPage(int index) {
 
 void DiagnosticsPanel::setSnapshot(const QJsonObject& snapshot) {
   snapshot_ = snapshot;
-  if (pages_.size() > 5) {
-    if (auto* raw = qobject_cast<RawJsonPage*>(pages_.at(5))) {
+  if (pages_.size() > 3) {
+    if (auto* raw = qobject_cast<RawJsonPage*>(pages_.at(3))) {
       raw->setSnapshot(snapshot);
     }
   }
@@ -238,64 +256,24 @@ void DiagnosticsPanel::UpdateRail(const AppStateData& state) {
                                 ? StatusRed()
                                 : state.signedIn ? StatusGreen() : StatusAmber());
 
-  const QJsonObject pair = state.connStats.value("candidate_pair").toObject();
-  const bool have_stats = !state.connStats.isEmpty();
   cards_[1]->setSummary(
-      have_stats
-          ? QStringLiteral("RTT %1 ms").arg(
-                pair.value("current_round_trip_time").toDouble(), 0, 'f', 1)
-          : QStringLiteral("未采集"),
-      have_stats ? QStringLiteral("收 %1 包 · 发 %2 包")
-                       .arg(state.connStats.value("transport")
-                                .toObject()
-                                .value("packets_received")
-                                .toInt())
-                       .arg(state.connStats.value("transport")
-                                .toObject()
-                                .value("packets_sent")
-                                .toInt())
-                 : QStringLiteral("点击“采集一次”"));
-  cards_[1]->setStatusColor(have_stats ? StatusGreen() : StatusMuted());
-
-  QString video_stats_line;
-  if (controller_ != nullptr && controller_->videoContinuous()) {
-    video_stats_line =
-        controller_->videoFresh()
-            ? QStringLiteral("统计中 · %1s 前")
-                  .arg(controller_->videoAgeMs() / 1000.0, 0, 'f', 1)
-            : QStringLiteral("统计中 · 等待样本");
-  } else {
-    video_stats_line = QStringLiteral("统计关");
-  }
-  cards_[2]->setSummary(
       state.videoEnabled ? QStringLiteral("on") : QStringLiteral("off"),
-      video_stats_line);
-  cards_[2]->setStatusColor(state.videoEnabled ? StatusGreen() : StatusMuted());
+      state.videoDeviceId.isEmpty() ? QStringLiteral("设备 –")
+                                    : state.videoDeviceId);
+  cards_[1]->setStatusColor(state.videoEnabled ? StatusGreen() : StatusMuted());
 
-  QString audio_stats_line;
-  if (controller_ != nullptr && controller_->audioContinuous()) {
-    audio_stats_line =
-        controller_->audioFresh()
-            ? QStringLiteral("统计中 · %1s 前")
-                  .arg(controller_->audioAgeMs() / 1000.0, 0, 'f', 1)
-            : QStringLiteral("统计中 · 等待样本");
-  } else {
-    audio_stats_line = QStringLiteral("统计关");
-  }
-  cards_[3]->setSummary(
+  cards_[2]->setSummary(
       state.audioEnabled ? QStringLiteral("on") : QStringLiteral("off"),
-      audio_stats_line);
-  cards_[3]->setStatusColor(state.audioEnabled ? StatusGreen() : StatusMuted());
+      state.audioInName.isEmpty() ? QStringLiteral("输入 –")
+                                  : state.audioInName);
+  cards_[2]->setStatusColor(state.audioEnabled ? StatusGreen() : StatusMuted());
 
-  cards_[4]->setSummary(
-      QStringLiteral("视频 %1 · 输入 %2").arg(state.videoDevices.size()).arg(
-          state.audioInDevices.size()),
-      QStringLiteral("输出 %1").arg(state.audioOutDevices.size()));
-  cards_[4]->setStatusColor(StatusMuted());
-
-  cards_[5]->setSummary(QStringLiteral("4 个 JSON 页"),
-                        QStringLiteral("连接 / 配置 / 能力 / 快照"));
-  cards_[5]->setStatusColor(StatusMuted());
+  cards_[3]->setSummary(
+      QStringLiteral("命令 %1 条").arg(state.availableCommands.size()),
+      QStringLiteral("快照 %1")
+          .arg(state.statsSnapshotAtMs > 0 ? QStringLiteral("已采集")
+                                           : QStringLiteral("未采集")));
+  cards_[3]->setStatusColor(StatusMuted());
 }
 
 void DiagnosticsPanel::applyState(const AppStateData& state) {
@@ -306,10 +284,16 @@ void DiagnosticsPanel::applyState(const AppStateData& state) {
   last_error_->setStyleSheet(state.lastError.isEmpty()
                                  ? "QLabel { color:#8B98A5; }"
                                  : "QLabel { color:#F85149; }");
+  snapshot_at_->setText(
+      state.statsSnapshotAtMs > 0
+          ? QStringLiteral("快照：%1")
+                .arg(QDateTime::fromMSecsSinceEpoch(state.statsSnapshotAtMs)
+                         .toString("HH:mm:ss"))
+          : QStringLiteral("快照：未采集"));
   UpdateRail(state);
   for (auto* page : pages_) page->applyState(state);
-  if (pages_.size() > 5) {
-    if (auto* raw = qobject_cast<RawJsonPage*>(pages_.at(5))) {
+  if (pages_.size() > 3) {
+    if (auto* raw = qobject_cast<RawJsonPage*>(pages_.at(3))) {
       raw->setSnapshot(snapshot_);
     }
   }

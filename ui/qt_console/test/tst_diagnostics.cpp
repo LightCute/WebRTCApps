@@ -1,16 +1,15 @@
 #include <QtTest>
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QTableWidget>
-#include <QTextEdit>
 
 #include "app_state.h"
 #include "panels/diagnostics_pages.h"
@@ -35,10 +34,12 @@ QString TextOf(DiagnosticsPanel* panel, const char* name) {
   return label != nullptr ? label->text() : QString();
 }
 
-struct SentCommand {
-  QString cmd;
-  QVariantMap params;
-};
+QString TableItem(DiagnosticsPanel* panel, const char* name, int row,
+                  int column) {
+  auto* table = panel->findChild<QTableWidget*>(QString::fromLatin1(name));
+  if (table == nullptr || table->item(row, column) == nullptr) return QString();
+  return table->item(row, column)->text();
+}
 
 }  // namespace
 
@@ -48,25 +49,23 @@ class TestDiagnostics : public QObject {
   void init();
   void railSwitchesPages();
   void connectionPageShowsState();
-  void connectionStatsRendered();
-  void videoSnapshotAndStatsToggle();
-  void audioSnapshotAndStatsToggle();
-  void devicesTablesShowFullIdsAvailabilityAndCapabilities();
-  void rawJsonAndSnapshot();
+  void connectionStatsTables();
+  void videoParamsDevicesAndCapabilities();
+  void videoRenderAndSlices();
+  void videoStatsToggle();
+  void audioStatusConfigAndDevices();
+  void audioStatsToggle();
+  void rawCommandsAndSnapshot();
   void refreshAllEmitsQueries();
-  void renderAndKeyframe();
-  void collectButtonsEmitGetStats();
+  void collectEmitsGetStats();
 
  private:
   StatsController* controller_ = nullptr;
-  QVector<SentCommand> sent_;
 };
 
 void TestDiagnostics::init() {
   controller_ = new StatsController(this);
-  sent_.clear();
-  controller_->setSender([this](const QString& cmd, const QVariantMap& params) {
-    sent_.append({cmd, params});
+  controller_->setSender([](const QString&, const QVariantMap&) {
     return true;
   });
 }
@@ -75,15 +74,20 @@ void TestDiagnostics::railSwitchesPages() {
   DiagnosticsPanel panel(controller_);
   auto* stack = panel.findChild<QStackedWidget*>(QStringLiteral("diagStack"));
   auto* video = panel.findChild<DiagRailCard*>(QStringLiteral("railVideo"));
+  auto* raw = panel.findChild<DiagRailCard*>(QStringLiteral("railRaw"));
   QVERIFY(stack != nullptr);
   QVERIFY(video != nullptr);
+  QVERIFY(raw != nullptr);
+  QCOMPARE(stack->count(), 4);
   QCOMPARE(stack->currentIndex(), 0);
 
   QTest::mouseClick(video, Qt::LeftButton);
-  QCOMPARE(stack->currentIndex(), 2);
+  QCOMPARE(stack->currentIndex(), 1);
   auto* title = panel.findChild<QLabel*>(QStringLiteral("diagPageTitle"));
-  QVERIFY(title != nullptr);
   QCOMPARE(title->text(), QStringLiteral("视频"));
+
+  QTest::mouseClick(raw, Qt::LeftButton);
+  QCOMPARE(stack->currentIndex(), 3);
 }
 
 void TestDiagnostics::connectionPageShowsState() {
@@ -96,199 +100,114 @@ void TestDiagnostics::connectionPageShowsState() {
   state.inCall = true;
   state.peerId = 1;
   state.dcOpen = true;
+  state.pcState = QStringLiteral("connected");
   state.iceMode = QStringLiteral("host");
   state.iceStun = QStringLiteral("stun:stun.l.google.com:19302");
+  state.iceTurn = QStringLiteral("turn:1.2.3.4");
   state.iceTurnUser = QStringLiteral("test");
+  state.connectionParamsAtMs = QDateTime::currentMSecsSinceEpoch();
   panel.applyState(state);
 
   QCOMPARE(TextOf(&panel, "diagSignedIn"), QStringLiteral("是"));
   QCOMPARE(TextOf(&panel, "diagMyId"), QStringLiteral("2"));
   QCOMPARE(TextOf(&panel, "diagName"), QStringLiteral("robot01"));
-  QCOMPARE(TextOf(&panel, "diagPeerId"), QStringLiteral("1"));
-  QCOMPARE(TextOf(&panel, "diagCallState"), QStringLiteral("通话中"));
-  QCOMPARE(TextOf(&panel, "diagDcState"), QStringLiteral("open"));
+  QCOMPARE(TextOf(&panel, "diagPeerId"), QStringLiteral("#1"));
+  QCOMPARE(TextOf(&panel, "diagDcOpen"), QStringLiteral("是"));
+  QCOMPARE(TextOf(&panel, "diagPcState"), QStringLiteral("connected"));
   QCOMPARE(TextOf(&panel, "diagIceMode"), QStringLiteral("host"));
+  QCOMPARE(TextOf(&panel, "diagIceUser"), QStringLiteral("test"));
+  QVERIFY(TextOf(&panel, "diagConnParamsAt").contains(QStringLiteral("更新于")));
 }
 
-void TestDiagnostics::connectionStatsRendered() {
+void TestDiagnostics::connectionStatsTables() {
   DiagnosticsPanel panel(controller_);
   AppStateData state;
-  state.connStats = Json(R"({"candidate_pair":{"state":"succeeded",
+  state.connStats = Json(R"({
+    "candidate_pair":{"state":"succeeded","nominated":true,"writable":true,
       "current_round_trip_time":24.5,
+      "available_outgoing_bitrate":1500000,
+      "available_incoming_bitrate":1200000,
       "local_candidate":{"ip":"192.168.1.151","port":50000,
                          "protocol":"udp","candidate_type":"host"},
       "remote_candidate":{"ip":"10.0.0.2","port":60000,
                           "protocol":"udp","candidate_type":"srflx"}},
-      "transport":{"dtls_state":"connected","ice_state":"connected",
-                   "ice_role":"controlling","packets_received":900,
-                   "packets_sent":800},
-      "data_channel":{"state":"open","messages_received":3,
-                      "bytes_received":30,"messages_sent":2,"bytes_sent":20},
-      "inbound_rtp":[{}],"outbound_rtp":[{}],"remote_inbound_rtp":[]})");
+    "transport":{"dtls_state":"connected","ice_state":"connected",
+                 "ice_role":"controlling","packets_received":900,
+                 "packets_sent":800,"bytes_received":2048,
+                 "bytes_sent":1024,"selected_candidate_pair_id":7},
+    "local_candidates":[{"ip":"192.168.1.151","port":50000,
+                         "protocol":"udp","candidate_type":"host",
+                         "selected":true}],
+    "remote_candidates":[{"ip":"10.0.0.2","port":60000,
+                          "protocol":"udp","candidate_type":"srflx",
+                          "selected":false}],
+    "inbound_rtp":[{"kind":"video","codec":"VP8","ssrc":123,
+                    "packets_received":900,"bytes_received":4096,
+                    "packets_lost":3,"jitter":0.004,"frames_per_second":29,
+                    "frame_width":640,"frame_height":480,
+                    "frames_decoded":870,"frames_dropped":2}],
+    "outbound_rtp":[{"kind":"video","codec":"VP8","ssrc":456,
+                     "packets_sent":900,"bytes_sent":8192,
+                     "target_bitrate":1500000,"frames_encoded":880,
+                     "frames_per_second":30,"frame_width":640,
+                     "frame_height":480,"quality_limitation_reason":"none"}],
+    "remote_inbound_rtp":[{"kind":"video","ssrc":456,
+                           "round_trip_time":25,"fraction_lost":0.01,
+                           "jitter":0.002}]})");
   panel.applyState(state);
-  const QString text = TextOf(&panel, "diagStatsInfo");
-  QVERIFY(text.contains(QStringLiteral("192.168.1.151")));
-  QVERIFY(text.contains(QStringLiteral("24.5")));
-  QVERIFY(text.contains(QStringLiteral("dtls=connected")));
+
+  QVERIFY(TextOf(&panel, "diagTransport").contains(
+      QStringLiteral("dtls=connected")));
+  QVERIFY(TextOf(&panel, "diagPair").contains(QStringLiteral("24.5")));
+  QCOMPARE(TableItem(&panel, "diagLocalCandidates", 0, 0),
+           QStringLiteral("192.168.1.151"));
+  QCOMPARE(TableItem(&panel, "diagLocalCandidates", 0, 4),
+           QStringLiteral("是"));
+  QCOMPARE(TableItem(&panel, "diagInboundRtp", 0, 10),
+           QStringLiteral("2"));
+  QCOMPARE(TableItem(&panel, "diagOutboundRtp", 0, 5),
+           QStringLiteral("1.5 Mbps"));
+  QCOMPARE(TableItem(&panel, "diagRemoteRtp", 0, 2),
+           QStringLiteral("25.0"));
 }
 
-void TestDiagnostics::videoSnapshotAndStatsToggle() {
+void TestDiagnostics::videoParamsDevicesAndCapabilities() {
   DiagnosticsPanel panel(controller_);
   AppStateData state;
-  state.statsSnapshotAtMs = QDateTime::currentMSecsSinceEpoch();
-  state.videoInbound.present = true;
-  state.videoInbound.codec = QStringLiteral("VP8");
-  state.videoInbound.width = 1280;
-  state.videoInbound.height = 720;
-  state.videoInbound.fps = 30;
-  state.videoInbound.framesDecoded = 870;
-  state.videoInbound.framesDropped = 2;
-  state.videoInbound.packetsReceived = 900;
-  state.videoOutbound.present = true;
-  state.videoOutbound.codec = QStringLiteral("VP8");
-  state.videoOutbound.targetBitrateBps = 1500000;
-  state.videoOutbound.packetsSent = 900;
-  state.videoRemote.present = true;
-  state.videoRemote.rttMs = 26;
-  state.videoRemote.fractionLost = 0.01;
-  panel.applyState(state);
-
-  QVERIFY(TextOf(&panel, "diagSnapshotIn").contains(QStringLiteral("解码 870")));
-  QVERIFY(TextOf(&panel, "diagSnapshotOut").contains(QStringLiteral("目标")));
-  QVERIFY(TextOf(&panel, "diagSnapshotRemote").contains(QStringLiteral("26")));
-  QVERIFY(TextOf(&panel, "diagSnapshotAt").contains(QStringLiteral("采集于")));
-
-  auto* toggle =
-      panel.findChild<QCheckBox*>(QStringLiteral("diagVideoStatsToggle"));
-  QVERIFY(toggle != nullptr);
-  toggle->setChecked(true);
-  QVERIFY(!sent_.isEmpty());
-  QCOMPARE(sent_.last().cmd, QStringLiteral("set_video_stats"));
-  QCOMPARE(sent_.last().params.value("enabled").toBool(), true);
-  QCOMPARE(TextOf(&panel, "diagVideoStatsStatus"),
-           QStringLiteral("等待通话中"));
-
-  state.inCall = true;
   state.videoEnabled = true;
-  panel.applyState(state);
-  QCOMPARE(TextOf(&panel, "diagVideoStatsStatus"),
-           QStringLiteral("等待首个样本"));
-
-  controller_->OnEvent(Json(R"({"event":"video_stats","fps":29})"));
-  state.videoStats.fps = 29;
-  state.videoStatsSeq = 1;
-  panel.applyState(state);
-  QVERIFY(TextOf(&panel, "diagVideoStatsStatus").contains(QStringLiteral("收集中")));
-  QCOMPARE(TextOf(&panel, "diagVideoFps"), QStringLiteral("29"));
-
-  toggle->setChecked(false);
-  QCOMPARE(sent_.last().cmd, QStringLiteral("set_video_stats"));
-  QCOMPARE(sent_.last().params.value("enabled").toBool(), false);
-}
-
-void TestDiagnostics::audioSnapshotAndStatsToggle() {
-  DiagnosticsPanel panel(controller_);
-  AppStateData state;
-  state.statsSnapshotAtMs = QDateTime::currentMSecsSinceEpoch();
-  state.audioInbound.present = true;
-  state.audioInbound.codec = QStringLiteral("opus");
-  state.audioInbound.packetsReceived = 500;
-  state.audioInbound.audioLevel = 0.42;
-  state.audioOutbound.present = true;
-  state.audioOutbound.codec = QStringLiteral("opus");
-  state.audioOutbound.targetBitrateBps = 32000;
-  state.audioRemote.present = true;
-  state.audioRemote.rttMs = 24;
-  panel.applyState(state);
-
-  QVERIFY(TextOf(&panel, "diagAudioSnapshotIn").contains(QStringLiteral("level 0.42")));
-  QVERIFY(TextOf(&panel, "diagAudioSnapshotOut").contains(QStringLiteral("opus")));
-  QVERIFY(TextOf(&panel, "diagAudioSnapshotRemote").contains(QStringLiteral("24")));
-
-  auto* toggle =
-      panel.findChild<QCheckBox*>(QStringLiteral("diagAudioStatsToggle"));
-  QVERIFY(toggle != nullptr);
-  toggle->setChecked(true);
-  QCOMPARE(sent_.last().cmd, QStringLiteral("set_audio_stats"));
-  QCOMPARE(sent_.last().params.value("enabled").toBool(), true);
-  QCOMPARE(TextOf(&panel, "diagAudioStatsStatus"),
-           QStringLiteral("等待通话中"));
-}
-
-void TestDiagnostics::devicesTablesShowFullIdsAvailabilityAndCapabilities() {
-  DiagnosticsPanel panel(controller_);
-  AppStateData state;
-  VideoDeviceInfo video;
-  video.id = QStringLiteral("v4l2:usb-0000:00:14.0-11.2");
-  video.name = QStringLiteral("USB Camera");
-  state.videoDevices.append(video);
-  state.capabilitiesDeviceId = video.id;
+  state.inCall = true;
+  state.videoDeviceId = QStringLiteral("cam");
+  state.videoDeviceName = QStringLiteral("USB Camera");
+  state.captureWidth = 1280;
+  state.captureHeight = 720;
+  state.captureFps = 30;
+  state.captureFormat = QStringLiteral("MJPG");
+  state.videoParamsAtMs = QDateTime::currentMSecsSinceEpoch();
+  VideoDeviceInfo device;
+  device.id = QStringLiteral("cam");
+  device.name = QStringLiteral("USB Camera");
+  device.defaultWidth = 640;
+  device.defaultHeight = 480;
+  device.defaultFps = 30;
+  state.videoDevices.append(device);
   state.capabilities.append({QStringLiteral("MJPG"), 1280, 720, 30, true});
   state.capabilities.append({QStringLiteral("YUYV"), 640, 480, 30, false});
-
-  AudioDeviceInfo in;
-  in.id = QStringLiteral("alsa_input.usb-Jieli_1234-00.mono");
-  in.name = QStringLiteral("USB MIC Mono");
-  in.availability = QStringLiteral("unknown");
-  in.available = true;
-  state.audioInDevices.append(in);
-  AudioDeviceInfo out;
-  out.id = QStringLiteral("alsa_output.hdmi");
-  out.name = QStringLiteral("HDMI");
-  out.availability = QStringLiteral("yes");
-  out.available = true;
-  out.isDefault = true;
-  state.audioOutDevices.append(out);
   panel.applyState(state);
 
-  auto* video_table =
-      panel.findChild<QTableWidget*>(QStringLiteral("diagVideoTable"));
-  auto* caps_table =
-      panel.findChild<QTableWidget*>(QStringLiteral("diagCapabilitiesTable"));
-  auto* in_table =
-      panel.findChild<QTableWidget*>(QStringLiteral("diagAudioInTable"));
-  auto* out_table =
-      panel.findChild<QTableWidget*>(QStringLiteral("diagAudioOutTable"));
-  QVERIFY(video_table && caps_table && in_table && out_table);
-  QCOMPARE(video_table->item(0, 1)->text(),
-           QStringLiteral("v4l2:usb-0000:00:14.0-11.2"));
-  QCOMPARE(caps_table->rowCount(), 2);
-  QCOMPARE(caps_table->item(0, 3)->text(), QStringLiteral("是"));
-  QCOMPARE(in_table->item(0, 2)->text(), QStringLiteral("未知"));
-  QCOMPARE(out_table->item(0, 3)->text(), QStringLiteral("是"));
+  QCOMPARE(TextOf(&panel, "diagVideoEnabled"), QStringLiteral("是"));
+  QCOMPARE(TextOf(&panel, "diagVideoDeviceName"),
+           QStringLiteral("USB Camera"));
+  QCOMPARE(TextOf(&panel, "diagVideoCaptureFormat"), QStringLiteral("MJPG"));
+  QVERIFY(TextOf(&panel, "diagVideoCapture").contains(QStringLiteral("1280×720@30")));
+  QCOMPARE(TableItem(&panel, "diagVideoDevices", 0, 3),
+           QStringLiteral("640×480@30"));
+  QCOMPARE(TableItem(&panel, "diagVideoCapabilities", 0, 3),
+           QStringLiteral("是"));
+  QCOMPARE(TableItem(&panel, "diagVideoCapabilities", 1, 3),
+           QStringLiteral("否"));
 }
 
-void TestDiagnostics::rawJsonAndSnapshot() {
-  DiagnosticsPanel panel(controller_);
-  AppStateData state;
-  state.connStats = Json(R"({"candidate_pair":{"state":"succeeded"}})");
-  panel.applyState(state);
-  auto* conn = panel.findChild<QTextEdit*>(QStringLiteral("diagConnJson"));
-  QVERIFY(conn != nullptr);
-  QVERIFY(conn->toPlainText().contains(QStringLiteral("candidate_pair")));
-
-  panel.setSnapshot(Json(R"({"video":{"enabled":true}})"));
-  auto* snapshot =
-      panel.findChild<QTextEdit*>(QStringLiteral("diagSnapshotJson"));
-  QVERIFY(snapshot != nullptr);
-  QVERIFY(snapshot->toPlainText().contains(QStringLiteral("enabled")));
-}
-
-void TestDiagnostics::refreshAllEmitsQueries() {
-  DiagnosticsPanel panel(controller_);
-  auto* refresh =
-      panel.findChild<QPushButton*>(QStringLiteral("diagRefreshAll"));
-  QVERIFY(refresh != nullptr);
-  QSignalSpy spy(&panel, &DiagnosticsPanel::commandRequested);
-  QTest::mouseClick(refresh, Qt::LeftButton);
-  QVERIFY(HasCommand(spy, QStringLiteral("peer_connection_status")));
-  QVERIFY(HasCommand(spy, QStringLiteral("get_ice_config")));
-  QVERIFY(HasCommand(spy, QStringLiteral("get_video_status")));
-  QVERIFY(HasCommand(spy, QStringLiteral("get_audio_config")));
-  QCOMPARE(spy.count(), 8);
-}
-
-void TestDiagnostics::renderAndKeyframe() {
+void TestDiagnostics::videoRenderAndSlices() {
   DiagnosticsPanel panel(controller_);
   AppStateData state;
   state.remoteRender.present = true;
@@ -296,39 +215,193 @@ void TestDiagnostics::renderAndKeyframe() {
   state.remoteRender.format = QStringLiteral("I420");
   state.remoteRender.width = 1280;
   state.remoteRender.height = 720;
+  state.remoteRender.slotSize = 4194304;
   state.remoteRender.slotCount = 8;
   state.remoteRender.ready = true;
-  state.keyframeResult = QStringLiteral("success");
+  state.videoInbound.present = true;
+  state.videoInbound.codec = QStringLiteral("VP8");
+  state.videoInbound.framesDecoded = 870;
+  state.videoInbound.framesDropped = 2;
+  state.videoRemote.present = true;
+  state.videoRemote.rttMs = 26;
   panel.applyState(state);
 
-  QVERIFY(TextOf(&panel, "diagRenderInfo").contains(
+  QVERIFY(TextOf(&panel, "diagRenderRemote").contains(
       QStringLiteral("/wc_video_remote_a")));
-  QVERIFY(TextOf(&panel, "diagKeyframeInfo").contains(QStringLiteral("success")));
-
-  QSignalSpy spy(&panel, &DiagnosticsPanel::commandRequested);
-  auto* render =
-      panel.findChild<QPushButton*>(QStringLiteral("diagRenderRefresh"));
-  auto* keyframe = panel.findChild<QPushButton*>(QStringLiteral("diagKeyframe"));
-  QVERIFY(render && keyframe);
-  QTest::mouseClick(render, Qt::LeftButton);
-  QTest::mouseClick(keyframe, Qt::LeftButton);
-  QVERIFY(HasCommand(spy, QStringLiteral("get_video_render")));
-  QVERIFY(HasCommand(spy, QStringLiteral("request_keyframe")));
+  QVERIFY(TextOf(&panel, "diagRenderRemote").contains(QStringLiteral("4.0MB × 8")));
+  QVERIFY(TextOf(&panel, "diagVideoSliceIn").contains(
+      QStringLiteral("解码 870")));
+  QVERIFY(TextOf(&panel, "diagVideoSliceRemote").contains(QStringLiteral("26")));
 }
 
-void TestDiagnostics::collectButtonsEmitGetStats() {
+void TestDiagnostics::videoStatsToggle() {
   DiagnosticsPanel panel(controller_);
+  AppStateData state;
+  panel.applyState(state);
+
+  auto* toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("diagVideoStatsToggle"));
+  QVERIFY(toggle != nullptr);
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  QVERIFY(controller_->videoContinuous());
+  QCOMPARE(TextOf(&panel, "diagVideoStatsStatus"),
+           QStringLiteral("等待通话且视频开启"));
+
+  state.inCall = true;
+  state.videoEnabled = true;
+  panel.applyState(state);
+  QCOMPARE(TextOf(&panel, "diagVideoStatsStatus"),
+           QStringLiteral("等待首个样本"));
+
+  controller_->OnEvent(
+      Json(R"({"event":"video_stats","width":640,"height":480,"fps":29})"));
+  state.videoStats.width = 640;
+  state.videoStats.height = 480;
+  state.videoStats.fps = 29;
+  panel.applyState(state);
+  QVERIFY(TextOf(&panel, "diagVideoStatsStatus").contains(
+      QStringLiteral("收集中")));
+  QVERIFY(TextOf(&panel, "diagVideoStatsText").contains(
+      QStringLiteral("640×480@29")));
+
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  QVERIFY(!controller_->videoContinuous());
+}
+
+void TestDiagnostics::audioStatusConfigAndDevices() {
+  DiagnosticsPanel panel(controller_);
+  AppStateData state;
+  state.audioEnabled = true;
+  state.audioInName = QStringLiteral("USB MIC");
+  state.audioInId = QStringLiteral("alsa_input.usb");
+  state.audioOutName = QStringLiteral("HDMI");
+  state.hasDeviceModule = false;
+  state.audioParamsAtMs = QDateTime::currentMSecsSinceEpoch();
+  state.recordingSampleRate = 48000;
+  state.playoutSampleRate = 44100;
+  state.audioConfigJson = Json(R"({"processing":
+      {"echo_canceller":{"enabled":true}},
+      "source":{"jitter_max_packets":100},
+      "pending_source":["stereo_swapping"]})");
+  AudioDeviceInfo in;
+  in.id = QStringLiteral("alsa_input.usb");
+  in.name = QStringLiteral("USB MIC");
+  in.availability = QStringLiteral("unknown");
+  state.audioInDevices.append(in);
+  AudioDeviceInfo out;
+  out.id = QStringLiteral("alsa_output.hdmi");
+  out.name = QStringLiteral("HDMI");
+  out.availability = QStringLiteral("yes");
+  out.isDefault = true;
+  state.audioOutDevices.append(out);
+  panel.applyState(state);
+
+  QVERIFY(TextOf(&panel, "diagAudioInput").contains(QStringLiteral("USB MIC")));
+  QCOMPARE(TextOf(&panel, "diagAudioAdm"), QStringLiteral("不可用（dummy）"));
+  QVERIFY(TextOf(&panel, "diagAudioSource").contains(
+      QStringLiteral("stereo_swapping")));
+  auto* apm = panel.findChild<QPlainTextEdit*>(QStringLiteral("diagAudioApm"));
+  QVERIFY(apm != nullptr);
+  QVERIFY(apm->isReadOnly());
+  QVERIFY(apm->toPlainText().contains(QStringLiteral("echo_canceller")));
+  QCOMPARE(TableItem(&panel, "diagAudioInDevices", 0, 2),
+           QStringLiteral("未知"));
+  QCOMPARE(TableItem(&panel, "diagAudioOutDevices", 0, 5),
+           QStringLiteral("是"));
+}
+
+void TestDiagnostics::audioStatsToggle() {
+  DiagnosticsPanel panel(controller_);
+  AppStateData state;
+  state.audioInbound.present = true;
+  state.audioInbound.codec = QStringLiteral("opus");
+  state.audioInbound.audioLevel = 0.42;
+  state.audioRemote.present = true;
+  state.audioRemote.rttMs = 24;
+  panel.applyState(state);
+
+  QVERIFY(TextOf(&panel, "diagAudioSliceIn").contains(
+      QStringLiteral("level 0.42")));
+  QVERIFY(TextOf(&panel, "diagAudioSliceRemote").contains(
+      QStringLiteral("24")));
+
+  auto* toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("diagAudioStatsToggle"));
+  QVERIFY(toggle != nullptr);
+  QTest::mouseClick(toggle, Qt::LeftButton);
+  QVERIFY(controller_->audioContinuous());
+  QCOMPARE(TextOf(&panel, "diagAudioStatsStatus"),
+           QStringLiteral("等待通话"));
+
+  state.inCall = true;
+  panel.applyState(state);
+  QCOMPARE(TextOf(&panel, "diagAudioStatsStatus"),
+           QStringLiteral("等待首个样本"));
+
+  controller_->OnEvent(Json(R"({"event":"audio_stats"})"));
+  state.audioStats.recvCodec = QStringLiteral("opus");
+  state.audioStats.recvPackets = 100;
+  panel.applyState(state);
+  QVERIFY(TextOf(&panel, "diagAudioStatsStatus").contains(
+      QStringLiteral("收集中")));
+  QVERIFY(TextOf(&panel, "diagAudioStatsText").contains(
+      QStringLiteral("opus")));
+}
+
+void TestDiagnostics::rawCommandsAndSnapshot() {
+  DiagnosticsPanel panel(controller_);
+  AppStateData state;
+  state.availableCommands = QStringList{QStringLiteral("call"),
+                                        QStringLiteral("get_stats")};
+  panel.applyState(state);
+  QCOMPARE(TextOf(&panel, "diagCommandsCount"), QStringLiteral("共 2 条"));
+  auto* commands =
+      panel.findChild<QPlainTextEdit*>(QStringLiteral("diagCommandsText"));
+  QVERIFY(commands != nullptr);
+  QVERIFY(commands->toPlainText().contains(QStringLiteral("get_stats")));
+
+  panel.setSnapshot(Json(R"({"video":{"enabled":true}})"));
+  auto* snapshot =
+      panel.findChild<QPlainTextEdit*>(QStringLiteral("diagSnapshotText"));
+  QVERIFY(snapshot != nullptr);
+  QVERIFY(snapshot->toPlainText().contains(QStringLiteral("enabled")));
+}
+
+void TestDiagnostics::refreshAllEmitsQueries() {
+  DiagnosticsPanel panel(controller_);
+  AppStateData state;
+  state.videoDeviceId = QStringLiteral("cam");
+  panel.applyState(state);
+  auto* refresh =
+      panel.findChild<QPushButton*>(QStringLiteral("diagRefreshAll"));
+  QVERIFY(refresh != nullptr);
   QSignalSpy spy(&panel, &DiagnosticsPanel::commandRequested);
-  auto* video =
-      panel.findChild<QPushButton*>(QStringLiteral("diagVideoCollect"));
-  auto* audio =
-      panel.findChild<QPushButton*>(QStringLiteral("diagAudioCollect"));
-  QVERIFY(video && audio);
-  QTest::mouseClick(video, Qt::LeftButton);
-  QTest::mouseClick(audio, Qt::LeftButton);
-  QCOMPARE(spy.count(), 2);
+  QTest::mouseClick(refresh, Qt::LeftButton);
+  for (const char* cmd :
+       {"peer_connection_status", "get_ice_config", "get_stats",
+        "get_video_status", "get_video_devices", "get_audio_status",
+        "get_audio_config", "get_audio_devices",
+        "get_audio_output_devices", "get_video_device_capabilities",
+        "get_video_render"}) {
+    QVERIFY2(HasCommand(spy, QString::fromLatin1(cmd)), cmd);
+  }
+  QCOMPARE(spy.count(), 12);
+}
+
+void TestDiagnostics::collectEmitsGetStats() {
+  DiagnosticsPanel panel(controller_);
+  auto* collect =
+      panel.findChild<QPushButton*>(QStringLiteral("diagCollectStats"));
+  QVERIFY(collect != nullptr);
+  QSignalSpy spy(&panel, &DiagnosticsPanel::commandRequested);
+  QTest::mouseClick(collect, Qt::LeftButton);
+  QCOMPARE(spy.count(), 1);
   QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("get_stats"));
-  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("get_stats"));
+
+  AppStateData state;
+  state.statsSnapshotAtMs = QDateTime::currentMSecsSinceEpoch();
+  panel.applyState(state);
+  QVERIFY(TextOf(&panel, "diagSnapshotAt").contains(QStringLiteral("快照：")));
 }
 
 QTEST_MAIN(TestDiagnostics)

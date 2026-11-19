@@ -282,7 +282,7 @@ def ui_phase(a, b):
         "wait 500",
         "cmdtext get_video_status",
         "wait 300",
-        "click diagVideoCollect",
+        "click diagCollectStats",
         "wait 800",
         "click diagVideoStatsToggle",
         "click diagAudioStatsToggle",
@@ -306,7 +306,7 @@ def ui_phase(a, b):
          "--server", "127.0.0.1:%d" % PORT,
          "--name", "robot01",
          "--auto-connect", "--auto-register",
-         "--tab", "3", "--diag-page", "2",
+         "--tab", "3", "--diag-page", "1",
          "--script", script_path,
          "--exit-after-ms", "25000"],
         env=env, timeout=40)
