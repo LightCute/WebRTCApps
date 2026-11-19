@@ -5,13 +5,12 @@
 
 #include "app_state.h"
 
-class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
 class QSpinBox;
 
-// 视频 tab：开关、设备、采集档位、编码参数、统计、关键帧、渲染段名。
+// 视频 tab：采集设置（开关/设备/档位/编码/关键帧）+ 渲染段元数据。
 class VideoPanel : public QWidget {
   Q_OBJECT
 
@@ -29,6 +28,7 @@ class VideoPanel : public QWidget {
   QPushButton* toggle_ = nullptr;
   QLabel* status_ = nullptr;
   QComboBox* device_ = nullptr;
+  QLabel* device_info_ = nullptr;
   QComboBox* profile_combo_ = nullptr;
   QPushButton* profile_apply_ = nullptr;
   QSpinBox* bitrate_ = nullptr;
@@ -38,9 +38,7 @@ class VideoPanel : public QWidget {
   QComboBox* degradation_ = nullptr;
   QPushButton* degradation_apply_ = nullptr;
   QPushButton* keyframe_ = nullptr;
-  QPushButton* render_refresh_ = nullptr;
   QLabel* render_info_ = nullptr;
-  QLabel* stats_info_ = nullptr;
 
   bool syncing_ = false;
   bool video_enabled_ = false;

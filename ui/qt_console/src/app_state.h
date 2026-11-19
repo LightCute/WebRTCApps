@@ -183,6 +183,8 @@ struct AppStateData {
 
   // 视频
   bool videoEnabled = false;
+  QString videoDeviceName;
+  bool videoDeviceSynthetic = false;
   int captureWidth = 0;
   int captureHeight = 0;
   int captureFps = 0;

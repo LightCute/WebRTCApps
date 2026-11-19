@@ -271,6 +271,11 @@ void MainWindow::ConnectSignals() {
     if (index == 1) {
       SendCommand(QStringLiteral("get_video_status"));
       SendCommand(QStringLiteral("get_video_devices"));
+      // 视频页不做手动刷新，切页时补一次渲染段查询。
+      SendCommand(QStringLiteral("get_video_render"),
+                  {{"channel", QStringLiteral("remote")}});
+      SendCommand(QStringLiteral("get_video_render"),
+                  {{"channel", QStringLiteral("local")}});
     } else if (index == 2) {
       SendCommand(QStringLiteral("get_audio_status"));
       SendCommand(QStringLiteral("get_audio_devices"));

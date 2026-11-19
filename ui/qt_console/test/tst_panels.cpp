@@ -56,6 +56,9 @@ class TestPanels : public QObject {
   void videoCaptureSelectsProfile();
   void videoInCallOnlyControls();
   void videoDeviceChangeRequestsCapabilities();
+  void videoPanelShowsCaptureFormatAndDevice();
+  void videoPanelShowsRenderMetadata();
+  void videoPanelAllowsLowBitrate();
 
   void audioToggleEmits();
   void audioMuteEmits();
@@ -397,6 +400,92 @@ void TestPanels::videoDeviceChangeRequestsCapabilities() {
     }
   }
   QVERIFY(saw_caps);
+}
+
+void TestPanels::videoPanelShowsCaptureFormatAndDevice() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.videoEnabled = true;
+  state.videoDeviceId = QStringLiteral("v4l2:/dev/video0");
+  state.videoDeviceName = QStringLiteral("USB Camera");
+  state.videoDeviceSynthetic = false;
+  state.captureWidth = 1280;
+  state.captureHeight = 720;
+  state.captureFps = 30;
+  state.captureFormat = QStringLiteral("MJPG");
+  state.encodeWidth = 640;
+  state.encodeHeight = 480;
+  state.encodeFps = 25;
+  state.bitrateKbps = 1500;
+  panel.applyState(state);
+
+  auto* status = panel.findChild<QLabel*>(QStringLiteral("videoStatus"));
+  QVERIFY(status != nullptr);
+  QVERIFY(status->text().contains(QStringLiteral("1280×720@30")));
+  QVERIFY(status->text().contains(QStringLiteral("MJPG")));
+  QVERIFY(status->text().contains(QStringLiteral("1500kbps")));
+
+  auto* device =
+      panel.findChild<QLabel*>(QStringLiteral("videoDeviceInfo"));
+  QVERIFY(device != nullptr);
+  QVERIFY(device->text().contains(QStringLiteral("USB Camera")));
+  QVERIFY(device->text().contains(QStringLiteral("v4l2:/dev/video0")));
+  QVERIFY(device->text().contains(QStringLiteral("真实设备")));
+
+  // 周期统计值与手动刷新按钮不再出现在视频页。
+  QVERIFY(panel.findChild<QLabel*>(QStringLiteral("videoStatsInfo")) ==
+          nullptr);
+  QVERIFY(panel.findChild<QPushButton*>(QStringLiteral("renderRefresh")) ==
+          nullptr);
+}
+
+void TestPanels::videoPanelShowsRenderMetadata() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.localRender.present = true;
+  state.localRender.name = QStringLiteral("/wc_video_local_x");
+  state.localRender.format = QStringLiteral("I420");
+  state.localRender.width = 640;
+  state.localRender.height = 480;
+  state.localRender.slotSize = 4194304;
+  state.localRender.slotCount = 8;
+  state.localRender.ready = true;
+  panel.applyState(state);
+
+  auto* render = panel.findChild<QLabel*>(QStringLiteral("renderInfo"));
+  QVERIFY(render != nullptr);
+  QVERIFY(render->text().contains(QStringLiteral("/wc_video_local_x")));
+  QVERIFY(render->text().contains(QStringLiteral("I420")));
+  QVERIFY(render->text().contains(QStringLiteral("640×480")));
+  QVERIFY(render->text().contains(QStringLiteral("4.0MB")));
+  QVERIFY(render->text().contains(QStringLiteral("× 8")));
+  QVERIFY(render->text().contains(QStringLiteral("ready")));
+  QVERIFY(render->text().contains(QStringLiteral("未接入")));
+}
+
+void TestPanels::videoPanelAllowsLowBitrate() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.videoEnabled = true;
+  state.inCall = true;
+  state.bitrateKbps = 10;
+  panel.applyState(state);
+
+  auto* bitrate = panel.findChild<QSpinBox*>(QStringLiteral("bitrateSpin"));
+  auto* apply = panel.findChild<QPushButton*>(QStringLiteral("bitrateApply"));
+  QVERIFY(bitrate && apply);
+  // 后端接受任意 >0 的码率，输入框不能把 10 夹成 50。
+  QVERIFY(bitrate->minimum() <= 10);
+  QCOMPARE(bitrate->value(), 10);
+
+  QSignalSpy spy(&panel, &VideoPanel::commandRequested);
+  QTest::mouseClick(apply, Qt::LeftButton);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("set_bitrate"));
+  QCOMPARE(spy.at(0).at(1).value<QVariantMap>().value("kbps").toInt(), 10);
 }
 
 void TestPanels::audioToggleEmits() {

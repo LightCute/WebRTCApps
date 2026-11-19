@@ -70,6 +70,23 @@ def main():
                       st.get("video", {}).get("render", {})
                       .get("local", {}).get("present") is True,
                       str(st.get("video", {}).get("render")))
+        checker.check("空闲 设备名与合成标记",
+                      bool(st.get("video", {}).get("deviceName")) and
+                      st.get("video", {}).get("deviceSynthetic") is True,
+                      str(st.get("video", {}).get("deviceName")))
+        checker.check("空闲 采集格式",
+                      bool(st.get("video", {}).get("captureFormat")),
+                      str(st.get("video", {}).get("captureFormat")))
+        local = st.get("video", {}).get("render", {}).get("local", {})
+        checker.check("local 渲染格式", local.get("format") == "I420",
+                      str(local))
+        checker.check("local 渲染分辨率",
+                      local.get("width", 0) > 0 and local.get("height", 0) > 0,
+                      str(local))
+        checker.check("local 槽大小/槽数",
+                      local.get("slotSize", 0) > 0 and
+                      local.get("slots", 0) > 0, str(local))
+        checker.check("local ready", local.get("ready") is True, str(local))
         st = ui.read_json(s2)
         checker.check("空闲 video_off disabled",
                       st.get("video", {}).get("enabled") is False)
@@ -100,6 +117,7 @@ def main():
         uis.append(ui2)
         s1 = os.path.join(ui2.dir, "s1.json")
         s2 = os.path.join(ui2.dir, "s2.json")
+        s3 = os.path.join(ui2.dir, "s3.json")
         b.drain()
         rc = ui2.run([
             "wait 1200",
@@ -126,6 +144,10 @@ def main():
             "click diagKeyframe",
             "wait 800",
             "dumpstate %s" % s2,
+            "slider bitrateSpin 10",
+            "click bitrateApply",
+            "wait 700",
+            "dumpstate %s" % s3,
             "click diagVideoStatsToggle",
             "tab 1",
             "click videoToggle",
@@ -170,6 +192,15 @@ def main():
                       .get("continuous") is True and
                       st.get("video", {}).get("stats", {}).get("fresh") is True,
                       str(st.get("video", {}).get("stats")))
+        checker.check("state 编码码率回显 800",
+                      st.get("video", {}).get("encode", {})
+                      .get("bitrateKbps") == 800,
+                      str(st.get("video", {}).get("encode")))
+        st = ui2.read_json(s3)
+        checker.check("state 低码率回显 10",
+                      st.get("video", {}).get("encode", {})
+                      .get("bitrateKbps") == 10,
+                      str(st.get("video", {}).get("encode")))
         checker.check("对端收到 remote_video.stopped",
                       b.wait("remote_video.stopped", timeout=10) is not None)
 
@@ -199,9 +230,47 @@ def main():
                       st.get("video", {}).get("render", {})
                       .get("remote", {}).get("present") is True,
                       str(st.get("video", {}).get("render")))
+        remote = st.get("video", {}).get("render", {}).get("remote", {})
+        checker.check("remote 渲染格式", bool(remote.get("format")),
+                      str(remote))
+        checker.check("remote 渲染分辨率",
+                      remote.get("width", 0) > 0 and
+                      remote.get("height", 0) > 0, str(remote))
+        checker.check("remote 槽大小/槽数",
+                      remote.get("slotSize", 0) > 0 and
+                      remote.get("slots", 0) > 0, str(remote))
+        checker.check("remote ready", remote.get("ready") is True, str(remote))
         checker.check("daemon remote_video.started",
                       a.wait("remote_video.started", timeout=8) is not None)
         b.send("leave")
+
+        # ---- 4. 视频命令失败反馈（raw 命令台确定性触发） ----
+        ui4 = UiProcess("video_fail", a.sock, server=cluster.server_arg(),
+                        client_name="robot01", auto_connect=True)
+        uis.append(ui4)
+        sf1 = os.path.join(ui4.dir, "fail_profile.json")
+        sf2 = os.path.join(ui4.dir, "fail_device.json")
+        rc = ui4.run([
+            "wait 1500",
+            "set rawConsoleEdit set_video_profile 99999 99999 999",
+            "click rawSendButton",
+            "wait 700",
+            "dumpstate %s" % sf1,
+            "set rawConsoleEdit set_video_device no_such_device",
+            "click rawSendButton",
+            "wait 700",
+            "dumpstate %s" % sf2,
+            "exit 0",
+        ])
+        checker.check("失败用例 退出 0", rc == 0, "rc=%s" % rc)
+        checker.check("unsupported_profile 反馈",
+                      "unsupported_profile" in
+                      ui4.read_json(sf1).get("lastError", ""),
+                      str(ui4.read_json(sf1).get("lastError")))
+        checker.check("device_not_found 反馈",
+                      "device_not_found" in
+                      ui4.read_json(sf2).get("lastError", ""),
+                      str(ui4.read_json(sf2).get("lastError")))
     finally:
         for proc in uis:
             proc.cleanup()

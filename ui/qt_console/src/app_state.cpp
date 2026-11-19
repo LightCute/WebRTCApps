@@ -277,6 +277,8 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "video_params") {
     d.videoEnabled = event.value("enabled").toBool();
     d.videoDeviceId = event.value("device_id").toString();
+    d.videoDeviceName = event.value("device_name").toString();
+    d.videoDeviceSynthetic = event.value("device_synthetic").toBool();
     d.captureWidth = event.value("capture_width").toInt();
     d.captureHeight = event.value("capture_height").toInt();
     d.captureFps = event.value("capture_fps").toInt();
@@ -563,6 +565,9 @@ QJsonObject AppState::snapshot() const {
   video["capture"] = capture;
   video["encode"] = encode;
   video["deviceId"] = data_.videoDeviceId;
+  video["deviceName"] = data_.videoDeviceName;
+  video["deviceSynthetic"] = data_.videoDeviceSynthetic;
+  video["captureFormat"] = data_.captureFormat;
   video["capabilitiesDeviceId"] = data_.capabilitiesDeviceId;
   QJsonArray profiles;
   for (const auto& profile : data_.videoProfiles) {
@@ -623,6 +628,7 @@ QJsonObject AppState::snapshot() const {
     object["format"] = info.format;
     object["width"] = info.width;
     object["height"] = info.height;
+    object["slotSize"] = info.slotSize;
     object["slots"] = info.slotCount;
     object["ready"] = info.ready;
     return object;

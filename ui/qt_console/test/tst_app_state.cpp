@@ -50,6 +50,7 @@ class TestAppState : public QObject {
   void deviceChangedEventsRefreshLists();
   void ipcDisconnectKeepsCallUnknown();
   void snapshotIncludesLinkState();
+  void videoParamsRecordDeviceAndFormat();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -463,6 +464,36 @@ void TestAppState::snapshotIncludesLinkState() {
   state.apply(Ev(R"({"event":"signal_client.incoming_call","from":5})"));
   state.apply(Ev(R"({"event":"ipc.disconnected"})"));
   QCOMPARE(Sub(state, "call").value("unknown").toBool(), true);
+}
+
+void TestAppState::videoParamsRecordDeviceAndFormat() {
+  AppState state;
+  state.apply(Ev(R"({"event":"video_params","enabled":true,"in_call":true,
+      "device_id":"v4l2:/dev/video0","device_name":"USB Camera",
+      "device_synthetic":false,"capture_width":1280,"capture_height":720,
+      "capture_fps":30,"capture_format":"MJPG","width":640,"height":480,
+      "fps":25,"bitrate_kbps":1500,"degradation":"balanced"})"));
+  QCOMPARE(state.data().videoDeviceName, QStringLiteral("USB Camera"));
+  QVERIFY(!state.data().videoDeviceSynthetic);
+  QCOMPARE(state.data().captureFormat, QStringLiteral("MJPG"));
+
+  state.apply(Ev(R"({"event":"video_render","channel":"local",
+      "name":"/wc_video_local_x","format":"I420","width":640,"height":480,
+      "slot_size":4194304,"slots":8,"ready":true})"));
+
+  const QJsonObject video = Sub(state, "video");
+  QCOMPARE(video.value("deviceName").toString(),
+           QStringLiteral("USB Camera"));
+  QCOMPARE(video.value("deviceSynthetic").toBool(), false);
+  QCOMPARE(video.value("captureFormat").toString(), QStringLiteral("MJPG"));
+  const QJsonObject local =
+      video.value("render").toObject().value("local").toObject();
+  QCOMPARE(local.value("format").toString(), QStringLiteral("I420"));
+  QCOMPARE(local.value("width").toInt(), 640);
+  QCOMPARE(local.value("height").toInt(), 480);
+  QCOMPARE(local.value("slotSize").toInt(), 4194304);
+  QCOMPARE(local.value("slots").toInt(), 8);
+  QVERIFY(local.value("ready").toBool());
 }
 
 QTEST_MAIN(TestAppState)

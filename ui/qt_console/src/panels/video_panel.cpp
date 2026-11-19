@@ -2,7 +2,6 @@
 
 #include "device_label.h"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -11,6 +10,29 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
+
+namespace {
+
+QString RenderLine(const QString& channel, const RenderInfo& info) {
+  QString text = channel + QStringLiteral("  ");
+  if (info.name.isEmpty() && !info.present) {
+    return text + QStringLiteral("未接入");
+  }
+  text += info.name;
+  if (!info.format.isEmpty()) text += QStringLiteral(" · ") + info.format;
+  if (info.width > 0 && info.height > 0) {
+    text += QStringLiteral(" · %1×%2").arg(info.width).arg(info.height);
+  }
+  if (info.slotSize > 0 && info.slotCount > 0) {
+    text += QStringLiteral(" · %1MB × %2")
+                .arg(info.slotSize / 1048576.0, 0, 'f', 1)
+                .arg(info.slotCount);
+  }
+  text += info.ready ? QStringLiteral(" · ready") : QStringLiteral(" · 停止");
+  return text;
+}
+
+}  // namespace
 
 VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   auto* layout = new QVBoxLayout(this);
@@ -24,15 +46,22 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
       " background:#161B22; border:1px solid #2B3542; border-radius:4px; }");
   layout->addWidget(status_);
 
-  toggle_ = new QPushButton(QStringLiteral("开启视频"), this);
+  auto* capture_box = new QGroupBox(QStringLiteral("采集设置"), this);
+  auto* capture_layout = new QVBoxLayout(capture_box);
+  toggle_ = new QPushButton(QStringLiteral("开启视频"), capture_box);
   toggle_->setObjectName(QStringLiteral("videoToggle"));
-  layout->addWidget(toggle_);
+  capture_layout->addWidget(toggle_, 0, Qt::AlignLeft);
 
-  auto* capture_box = new QGroupBox(QStringLiteral("采集"), this);
-  auto* capture_form = new QFormLayout(capture_box);
+  auto* capture_form = new QFormLayout();
   device_ = new QComboBox(capture_box);
   device_->setObjectName(QStringLiteral("videoDeviceCombo"));
   capture_form->addRow(QStringLiteral("设备"), device_);
+
+  device_info_ = new QLabel(capture_box);
+  device_info_->setObjectName(QStringLiteral("videoDeviceInfo"));
+  device_info_->setWordWrap(true);
+  device_info_->setStyleSheet("QLabel { color:#8B98A5; }");
+  capture_form->addRow(QString(), device_info_);
 
   auto* profile_row = new QHBoxLayout();
   profile_combo_ = new QComboBox(capture_box);
@@ -42,68 +71,60 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   profile_row->addWidget(profile_combo_, 1);
   profile_row->addWidget(profile_apply_);
   capture_form->addRow(QStringLiteral("档位"), profile_row);
-  layout->addWidget(capture_box);
 
-  auto* encode_box = new QGroupBox(QStringLiteral("编码"), this);
-  auto* encode_form = new QFormLayout(encode_box);
   auto* bitrate_row = new QHBoxLayout();
-  bitrate_ = new QSpinBox(encode_box);
+  bitrate_ = new QSpinBox(capture_box);
   bitrate_->setObjectName(QStringLiteral("bitrateSpin"));
-  bitrate_->setRange(50, 20000);
+  // 后端只要求 >0，不能用 50 当下限把用户输入的 10 夹掉。
+  bitrate_->setRange(1, 20000);
   bitrate_->setSuffix(QStringLiteral(" kbps"));
-  bitrate_apply_ = new QPushButton(QStringLiteral("应用"), encode_box);
+  bitrate_apply_ = new QPushButton(QStringLiteral("应用"), capture_box);
   bitrate_apply_->setObjectName(QStringLiteral("bitrateApply"));
   bitrate_row->addWidget(bitrate_);
   bitrate_row->addWidget(bitrate_apply_);
   bitrate_row->addStretch(1);
-  encode_form->addRow(QStringLiteral("码率"), bitrate_row);
+  capture_form->addRow(QStringLiteral("码率"), bitrate_row);
 
   auto* fps_row = new QHBoxLayout();
-  encode_fps_ = new QSpinBox(encode_box);
+  encode_fps_ = new QSpinBox(capture_box);
   encode_fps_->setObjectName(QStringLiteral("framerateSpin"));
   encode_fps_->setRange(1, 120);
   encode_fps_->setSuffix(QStringLiteral(" fps"));
-  framerate_apply_ = new QPushButton(QStringLiteral("应用"), encode_box);
+  framerate_apply_ = new QPushButton(QStringLiteral("应用"), capture_box);
   framerate_apply_->setObjectName(QStringLiteral("framerateApply"));
   fps_row->addWidget(encode_fps_);
   fps_row->addWidget(framerate_apply_);
   fps_row->addStretch(1);
-  encode_form->addRow(QStringLiteral("帧率"), fps_row);
+  capture_form->addRow(QStringLiteral("帧率"), fps_row);
 
   auto* deg_row = new QHBoxLayout();
-  degradation_ = new QComboBox(encode_box);
+  degradation_ = new QComboBox(capture_box);
   degradation_->setObjectName(QStringLiteral("degradationCombo"));
   degradation_->addItems({"balanced", "maintain_framerate",
                           "maintain_resolution"});
-  degradation_apply_ = new QPushButton(QStringLiteral("应用"), encode_box);
+  degradation_apply_ = new QPushButton(QStringLiteral("应用"), capture_box);
   degradation_apply_->setObjectName(QStringLiteral("degradationApply"));
   deg_row->addWidget(degradation_);
   deg_row->addWidget(degradation_apply_);
   deg_row->addStretch(1);
-  encode_form->addRow(QStringLiteral("降级"), deg_row);
-  layout->addWidget(encode_box);
+  capture_form->addRow(QStringLiteral("降级"), deg_row);
+  capture_layout->addLayout(capture_form);
 
-  auto* misc_box = new QGroupBox(QStringLiteral("统计与渲染"), this);
-  auto* misc_layout = new QVBoxLayout(misc_box);
-  auto* stats_row = new QHBoxLayout();
-  keyframe_ = new QPushButton(QStringLiteral("强制关键帧"), misc_box);
+  keyframe_ = new QPushButton(QStringLiteral("强制关键帧"), capture_box);
   keyframe_->setObjectName(QStringLiteral("keyframeButton"));
-  render_refresh_ = new QPushButton(QStringLiteral("刷新段名"), misc_box);
-  render_refresh_->setObjectName(QStringLiteral("renderRefresh"));
-  stats_row->addWidget(keyframe_);
-  stats_row->addWidget(render_refresh_);
-  stats_row->addStretch(1);
-  misc_layout->addLayout(stats_row);
-  render_info_ = new QLabel(QStringLiteral("渲染段：未接入"), misc_box);
+  capture_layout->addWidget(keyframe_, 0, Qt::AlignLeft);
+  layout->addWidget(capture_box);
+
+  auto* render_box = new QGroupBox(QStringLiteral("渲染"), this);
+  auto* render_layout = new QVBoxLayout(render_box);
+  render_info_ = new QLabel(QStringLiteral("remote  未接入\nlocal  未接入"),
+                            render_box);
   render_info_->setObjectName(QStringLiteral("renderInfo"));
   render_info_->setWordWrap(true);
+  render_info_->setTextInteractionFlags(Qt::TextSelectableByMouse);
   render_info_->setStyleSheet("QLabel { color:#8B98A5; }");
-  misc_layout->addWidget(render_info_);
-  stats_info_ = new QLabel(QString(), misc_box);
-  stats_info_->setObjectName(QStringLiteral("videoStatsInfo"));
-  stats_info_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
-  misc_layout->addWidget(stats_info_);
-  layout->addWidget(misc_box);
+  render_layout->addWidget(render_info_);
+  layout->addWidget(render_box);
   layout->addStretch(1);
 
   connect(toggle_, &QPushButton::clicked, this, [this] {
@@ -136,10 +157,6 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   });
   connect(keyframe_, &QPushButton::clicked, this,
           [this] { Emit("request_keyframe"); });
-  connect(render_refresh_, &QPushButton::clicked, this, [this] {
-    Emit("get_video_render", {{"channel", QStringLiteral("remote")}});
-    Emit("get_video_render", {{"channel", QStringLiteral("local")}});
-  });
 
   applyState(AppStateData{});
 }
@@ -175,6 +192,22 @@ void VideoPanel::applyState(const AppStateData& state) {
   }
   device_->setEnabled(socket_connected_);
 
+  // 当前设备信息直接来自 video_params，不依赖设备清单里刚好有这一项。
+  if (state.videoDeviceId.isEmpty()) {
+    device_info_->setText(QStringLiteral("–"));
+  } else {
+    QString info = QStringLiteral("名称 %1 · ID %2 · %3")
+                       .arg(state.videoDeviceName.isEmpty()
+                                ? QStringLiteral("–")
+                                : state.videoDeviceName)
+                       .arg(state.videoDeviceId)
+                       .arg(state.videoDeviceSynthetic
+                                ? QStringLiteral("合成设备")
+                                : QStringLiteral("真实设备"));
+    device_info_->setText(info);
+    device_info_->setToolTip(state.videoDeviceId);
+  }
+
   // 档位列表来自设备能力（selectable 的尺寸+帧率组合）。
   profile_combo_->clear();
   for (const auto& option : state.videoProfiles) {
@@ -196,8 +229,13 @@ void VideoPanel::applyState(const AppStateData& state) {
       }
     }
   }
-  if (state.bitrateKbps > 0) bitrate_->setValue(state.bitrateKbps);
-  if (state.encodeFps > 0) encode_fps_->setValue(state.encodeFps);
+  // 正在编辑时不要被无关事件回写覆盖；失焦后由下一次状态更新纠正。
+  if (state.bitrateKbps > 0 && !bitrate_->hasFocus()) {
+    bitrate_->setValue(state.bitrateKbps);
+  }
+  if (state.encodeFps > 0 && !encode_fps_->hasFocus()) {
+    encode_fps_->setValue(state.encodeFps);
+  }
   if (!state.degradation.isEmpty()) {
     const int index = degradation_->findText(state.degradation);
     if (index >= 0) degradation_->setCurrentIndex(index);
@@ -223,6 +261,9 @@ void VideoPanel::applyState(const AppStateData& state) {
                 .arg(state.captureWidth)
                 .arg(state.captureHeight)
                 .arg(state.captureFps);
+    if (!state.captureFormat.isEmpty()) {
+      text += QStringLiteral(" · ") + state.captureFormat;
+    }
   }
   if (video_enabled_ && state.encodeWidth > 0) {
     text += QStringLiteral(" · 编码 %1×%2@%3 %4kbps")
@@ -233,22 +274,9 @@ void VideoPanel::applyState(const AppStateData& state) {
   }
   status_->setText(text);
 
-  QString render = QStringLiteral("渲染段：");
-  render += state.remoteShmReady && !state.remoteShm.isEmpty()
-                ? QStringLiteral("remote=%1").arg(state.remoteShm)
-                : QStringLiteral("remote=未接入");
-  render += QStringLiteral("  ");
-  render += state.localShmReady && !state.localShm.isEmpty()
-                ? QStringLiteral("local=%1").arg(state.localShm)
-                : QStringLiteral("local=未接入");
-  render_info_->setText(render);
-  if (state.actualBitrateBps > 0 || state.actualFps > 0) {
-    stats_info_->setText(
-        QStringLiteral("实测 %1 kbps · %2 fps")
-            .arg(state.actualBitrateBps / 1000)
-            .arg(state.actualFps));
-  } else {
-    stats_info_->clear();
-  }
+  render_info_->setText(
+      RenderLine(QStringLiteral("remote"), state.remoteRender) +
+      QStringLiteral("\n") +
+      RenderLine(QStringLiteral("local"), state.localRender));
   syncing_ = false;
 }
