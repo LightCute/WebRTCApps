@@ -138,6 +138,83 @@ def main():
                       sum(1 for e in ui5.commands()
                           if e.get("cmd") == "register") >= 1,
                       str([e.get("cmd") for e in ui5.commands()]))
+
+        # ---- 6. 注销：signedIn 清空、roster 清空 ----
+        ui6 = UiProcess("logout", spare.sock, server=cluster.server_arg(),
+                        client_name="gamma", auto_connect=True,
+                        auto_register=True)
+        uis.append(ui6)
+        before = os.path.join(ui6.dir, "logout_before.json")
+        after = os.path.join(ui6.dir, "logout_after.json")
+        rc = ui6.run([
+            "wait 1500",
+            "dumpstate %s" % before,
+            "click logoutButton",
+            "wait 800",
+            "dumpstate %s" % after,
+            "exit 0",
+        ])
+        checker.check("注销 退出 0", rc == 0, "rc=%s" % rc)
+        checker.check("注销前已登录",
+                      ui6.read_json(before).get("connection", {})
+                      .get("signedIn") is True)
+        s = ui6.read_json(after)
+        checker.check("注销后 signedIn=false",
+                      s.get("connection", {}).get("signedIn") is False,
+                      str(s.get("connection")))
+        checker.check("注销后 roster 清空", s.get("roster") == [],
+                      str(s.get("roster")))
+        checker.check("注销发 signal_disconnect",
+                      ui6.has_command("signal_disconnect"))
+
+        # ---- 7. 重名注册：signal_client.error name_taken ----
+        ui7 = UiProcess("nametaken", spare.sock,
+                        server=cluster.server_arg(), client_name="beta",
+                        auto_connect=True, auto_register=False)
+        uis.append(ui7)
+        state = os.path.join(ui7.dir, "nametaken.json")
+        rc = ui7.run([
+            "wait 1500",
+            "click registerButton",
+            "wait 2000",
+            "dumpstate %s" % state,
+            "exit 0",
+        ])
+        checker.check("重名注册 退出 0", rc == 0, "rc=%s" % rc)
+        s = ui7.read_json(state)
+        checker.check("重名注册 signedIn=false",
+                      s.get("connection", {}).get("signedIn") is False)
+        checker.check("重名注册 lastError=name_taken",
+                      "name_taken" in s.get("lastError", ""),
+                      str(s.get("lastError")))
+
+        # ---- 8. 通话中后端 IPC 断开：调用状态标记未知 ----
+        ui8 = UiProcess("unknown", sock_a, server=cluster.server_arg(),
+                        client_name="robot01", auto_connect=True,
+                        auto_register=True)
+        uis.append(ui8)
+        ui8.start([
+            "wait 1500",
+            "select rosterList beta",
+            "click callButton",
+            "wait 8000",
+            "exit 0",
+        ])
+        checker.check("断开前进入通话",
+                      ui8.wait_state("call.inCall", True, timeout=10))
+        # cluster.restart() 后本地 a 仍是旧对象，要取当前实例。
+        live_a = cluster.daemons["a"]
+        live_a.proc.terminate()
+        try:
+            live_a.proc.wait(timeout=5)
+        except Exception:
+            live_a.proc.kill()
+        checker.check("IPC 断开后通话状态未知",
+                      ui8.wait_state("call.unknown", True, timeout=8))
+        checker.check("IPC 断开后进入重试",
+                      ui8.wait_state("connection.link", "retrying",
+                                     timeout=8))
+        ui8.wait(15)
     finally:
         for proc in uis:
             proc.cleanup()

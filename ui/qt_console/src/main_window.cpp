@@ -3,6 +3,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
 #include <QGuiApplication>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -14,7 +15,6 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QSplitter>
-#include <QStatusBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -24,24 +24,13 @@
 #include "command_registry.h"
 #include "event_log_model.h"
 #include "panels/audio_panel.h"
-#include "panels/call_panel.h"
+#include "panels/connection_panel.h"
 #include "panels/diagnostics_panel.h"
 #include "panels/video_panel.h"
 #include "raw_console.h"
 #include "session_bar.h"
 #include "stats_controller.h"
 #include "video_stage.h"
-
-namespace {
-
-QLabel* MakePlaceholder(const QString& text) {
-  auto* label = new QLabel(text);
-  label->setAlignment(Qt::AlignCenter);
-  label->setStyleSheet("QLabel { color:#8B98A5; }");
-  return label;
-}
-
-}  // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   backend_ = new BackendClient(this);
@@ -66,6 +55,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
       backend_->connectToDaemon(session_bar_->socketPath());
     }
   });
+  // 重试倒计时只影响状态条文案，不参与连接逻辑。
+  retry_countdown_timer_ = new QTimer(this);
+  retry_countdown_timer_->setInterval(200);
+  connect(retry_countdown_timer_, &QTimer::timeout, this,
+          &MainWindow::UpdateRetryCountdown);
+  // 重连后的水合窗口：全部查询回齐或超时后解除“同步中”。
+  hydration_timer_ = new QTimer(this);
+  hydration_timer_->setSingleShot(true);
+  hydration_timer_->setInterval(2000);
+  connect(hydration_timer_, &QTimer::timeout, this,
+          &MainWindow::FinishHydration);
 
   setWindowTitle(QStringLiteral("WebRTC 控制台"));
   setMinimumSize(1280, 720);
@@ -111,24 +111,6 @@ void MainWindow::BuildUi() {
   root_layout->addWidget(vertical, 1);
 
   setCentralWidget(root);
-
-  auto make_metric = [this]() {
-    auto* label = new QLabel(this);
-    label->setStyleSheet("QLabel { color:#8B98A5; padding:0 6px; }");
-    return label;
-  };
-  sb_peer_ = make_metric();
-  sb_fps_ = make_metric();
-  sb_bitrate_ = make_metric();
-  sb_rtt_ = make_metric();
-  sb_loss_ = make_metric();
-  sb_level_ = make_metric();
-  statusBar()->addPermanentWidget(sb_peer_);
-  statusBar()->addPermanentWidget(sb_fps_);
-  statusBar()->addPermanentWidget(sb_bitrate_);
-  statusBar()->addPermanentWidget(sb_rtt_);
-  statusBar()->addPermanentWidget(sb_loss_);
-  statusBar()->addPermanentWidget(sb_level_);
 }
 
 void MainWindow::BuildVideoStage() {
@@ -139,9 +121,9 @@ void MainWindow::BuildTabs() {
   tabs_ = new QTabWidget(this);
   tabs_->setObjectName(QStringLiteral("tabWidget"));
 
-  call_panel_ = new CallPanel(tabs_);
-  call_panel_->setObjectName(QStringLiteral("callPanel"));
-  tabs_->addTab(call_panel_, QStringLiteral("通话"));
+  connection_panel_ = new ConnectionPanel(tabs_);
+  connection_panel_->setObjectName(QStringLiteral("connectionPanel"));
+  tabs_->addTab(connection_panel_, QStringLiteral("连接"));
 
   video_panel_ = new VideoPanel(tabs_);
   tabs_->addTab(video_panel_, QStringLiteral("视频"));
@@ -207,15 +189,25 @@ void MainWindow::ConnectSignals() {
     app_state_->apply(event);
     stats_controller_->OnDisconnected();
     roster_requested_ = false;
-    statusBar()->showMessage(QStringLiteral("已断开"));
+    hydration_timer_->stop();
+    pending_hydration_.clear();
     if (want_connected_) {
-      reconnect_timer_->start(reconnect_delay_ms_);
+      ++retry_attempt_;
+      ScheduleRetry();
+    } else {
+      reconnect_timer_->stop();
+      retry_countdown_timer_->stop();
+      app_state_->setBackendLink(QStringLiteral("disconnected"));
     }
   });
   connect(backend_, &BackendClient::connected, this, [this] {
     reconnect_timer_->stop();
+    retry_countdown_timer_->stop();
     stats_controller_->OnConnected();
-    statusBar()->showMessage(QStringLiteral("已连接，等待握手"));
+    // 链路已恢复但还没握手：先显示“同步中”，2s 内没等到 ipc.connected
+    // 也解除同步，避免状态条永久卡住。
+    app_state_->setBackendLink(QStringLiteral("syncing"));
+    if (pending_hydration_.isEmpty()) hydration_timer_->start();
   });
 
   connect(app_state_, &AppState::changed, this, &MainWindow::ApplyState);
@@ -236,22 +228,21 @@ void MainWindow::ConnectSignals() {
   connect(session_bar_, &SessionBar::disconnectRequested, this, [this] {
     want_connected_ = false;
     reconnect_timer_->stop();
+    retry_countdown_timer_->stop();
+    hydration_timer_->stop();
+    pending_hydration_.clear();
+    app_state_->setBackendLink(QStringLiteral("disconnected"));
     backend_->disconnectFromDaemon();
   });
-  connect(session_bar_, &SessionBar::registerRequested, this,
-          [this](const QString&, const QString&) { RegisterFromBar(); });
-  connect(session_bar_, &SessionBar::callRequested, this, [this](int peer) {
-    SendCommand(QStringLiteral("call"), {{"peer_id", peer}});
-  });
-  connect(session_bar_, &SessionBar::hangupRequested, this,
-          [this] { SendCommand(QStringLiteral("leave")); });
-  connect(session_bar_, &SessionBar::refreshRosterRequested, this,
-          [this] { SendCommand(QStringLiteral("get_roster")); });
 
-  connect(call_panel_, &CallPanel::commandRequested, this,
+  connect(connection_panel_, &ConnectionPanel::commandRequested, this,
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
           });
+  connect(connection_panel_, &ConnectionPanel::registerRequested, this,
+          &MainWindow::RegisterFromBar);
+  connect(connection_panel_, &ConnectionPanel::reconnectNowRequested, this,
+          &MainWindow::ReconnectNow);
   connect(video_panel_, &VideoPanel::commandRequested, this,
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
@@ -322,11 +313,48 @@ void MainWindow::OnEvent(const QJsonObject& event) {
     // 已有信令连接并挂断正在进行的通话。
     auto_register_pending_ = auto_register_requested_;
     roster_requested_ = false;
+    retry_attempt_ = 0;
+    app_state_->setBackendLink(QStringLiteral("syncing"));
+    BeginHydrationTracking();
     Hydrate();
   }
   log_model_->append(event);
   app_state_->apply(event);
   stats_controller_->OnEvent(event);
+  if (!pending_hydration_.isEmpty()) {
+    // 失败的水合查询只回 command.result（例如渲染段还没建），
+    // 也要算该查询已完成，否则要空等 2s 超时。
+    QString completed = name;
+    if (name == "command.result") {
+      const QString cmd = event.value("cmd").toString();
+      if (cmd == "peer_connection_status") {
+        completed = QStringLiteral("peer_connection_status");
+      } else if (cmd == "get_ice_config") {
+        completed = QStringLiteral("ice_config");
+      } else if (cmd == "get_video_status") {
+        completed = QStringLiteral("video_params");
+      } else if (cmd == "get_video_devices") {
+        completed = QStringLiteral("video_devices");
+      } else if (cmd == "get_audio_status") {
+        completed = QStringLiteral("audio_status");
+      } else if (cmd == "get_audio_devices") {
+        completed = QStringLiteral("audio_devices");
+      } else if (cmd == "get_audio_output_devices") {
+        completed = QStringLiteral("audio_output_devices");
+      } else if (cmd == "get_audio_config") {
+        completed = QStringLiteral("audio_config");
+      } else if (cmd == "get_video_render") {
+        completed = QStringLiteral("video_render");
+      } else {
+        completed.clear();
+      }
+    }
+    const int index = pending_hydration_.indexOf(completed);
+    if (!completed.isEmpty() && index >= 0) {
+      pending_hydration_.removeAt(index);
+      if (pending_hydration_.isEmpty()) FinishHydration();
+    }
+  }
   if (name == "peer_connection_status" && auto_register_pending_) {
     if (!app_state_->data().signedIn) RegisterFromBar();
     auto_register_pending_ = false;
@@ -362,6 +390,59 @@ void MainWindow::Hydrate() {
               {{"channel", QStringLiteral("remote")}});
   SendCommand(QStringLiteral("get_video_render"),
               {{"channel", QStringLiteral("local")}});
+}
+
+void MainWindow::BeginHydrationTracking() {
+  // 每条水合查询都有一个回显事件；video_render 发两次（remote/local）。
+  pending_hydration_ = QStringList{
+      QStringLiteral("peer_connection_status"),
+      QStringLiteral("ice_config"),
+      QStringLiteral("video_params"),
+      QStringLiteral("video_devices"),
+      QStringLiteral("audio_status"),
+      QStringLiteral("audio_devices"),
+      QStringLiteral("audio_output_devices"),
+      QStringLiteral("audio_config"),
+      QStringLiteral("video_render"),
+      QStringLiteral("video_render"),
+  };
+  hydration_timer_->start();
+}
+
+void MainWindow::FinishHydration() {
+  hydration_timer_->stop();
+  pending_hydration_.clear();
+  app_state_->setBackendLink(QStringLiteral("connected"));
+}
+
+void MainWindow::ScheduleRetry() {
+  retry_at_ms_ =
+      QDateTime::currentMSecsSinceEpoch() + reconnect_delay_ms_;
+  app_state_->setBackendLink(QStringLiteral("retrying"), retry_attempt_,
+                             reconnect_delay_ms_);
+  retry_countdown_timer_->start();
+  reconnect_timer_->start(reconnect_delay_ms_);
+}
+
+void MainWindow::UpdateRetryCountdown() {
+  const qint64 remaining =
+      retry_at_ms_ - QDateTime::currentMSecsSinceEpoch();
+  if (remaining <= 0) {
+    retry_countdown_timer_->stop();
+    app_state_->setBackendLink(QStringLiteral("retrying"), retry_attempt_, 0);
+    return;
+  }
+  app_state_->setBackendLink(QStringLiteral("retrying"), retry_attempt_,
+                             static_cast<int>(remaining));
+}
+
+void MainWindow::ReconnectNow() {
+  if (backend_->isConnected()) return;
+  want_connected_ = true;
+  reconnect_timer_->stop();
+  retry_countdown_timer_->stop();
+  app_state_->setBackendLink(QStringLiteral("retrying"), retry_attempt_, 0);
+  backend_->connectToDaemon(session_bar_->socketPath());
 }
 
 void MainWindow::OnRawCommand(const QString& line, bool jsonMode) {
@@ -412,13 +493,13 @@ void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
 }
 
 void MainWindow::RegisterFromBar() {
-  const QString name = session_bar_->clientName();
+  const QString name = connection_panel_->clientName();
   if (name.isEmpty()) {
     AppendLocalLog(QStringLiteral("local.error"),
                    QStringLiteral("名字不能为空"));
     return;
   }
-  QString host = session_bar_->server();
+  QString host = connection_panel_->server();
   int port = 0;
   const int colon = host.lastIndexOf(':');
   if (colon > 0) {
@@ -458,7 +539,7 @@ void MainWindow::AppendLocalLog(const QString& event, const QString& msg) {
 void MainWindow::ApplyState() {
   const AppStateData& state = app_state_->data();
   session_bar_->applyState(state);
-  call_panel_->applyState(state);
+  connection_panel_->applyState(state);
   video_panel_->applyState(state);
   audio_panel_->applyState(state);
   diagnostics_panel_->setSnapshot(app_state_->snapshot());
@@ -475,49 +556,6 @@ void MainWindow::ApplyState() {
     video_stage_->clearLocal();
   }
 
-  QString status;
-  if (!state.socketConnected) {
-    status = QStringLiteral("未连接");
-  } else if (!state.signedIn) {
-    status = QStringLiteral("已连接 · 未登录信令");
-  } else {
-    status = QStringLiteral("已登录 #%1").arg(state.myId);
-    if (state.inCall) {
-      status += QStringLiteral(" · 通话中 peer #%1").arg(state.peerId);
-    } else {
-      status += QStringLiteral(" · 空闲");
-    }
-  }
-  if (!state.lastError.isEmpty()) {
-    status += QStringLiteral(" · %1").arg(state.lastError);
-  }
-  statusBar()->showMessage(status);
-
-  const bool video_fresh =
-      stats_controller_ != nullptr && stats_controller_->videoFresh();
-  const bool audio_fresh =
-      stats_controller_ != nullptr && stats_controller_->audioFresh();
-  sb_peer_->setText(state.inCall ? QStringLiteral("peer #%1").arg(state.peerId)
-                                 : QStringLiteral("peer –"));
-  sb_fps_->setText(video_fresh && state.videoStats.fps > 0
-                       ? QStringLiteral("fps %1").arg(state.videoStats.fps)
-                       : QStringLiteral("fps –"));
-  sb_bitrate_->setText(
-      video_fresh && state.actualBitrateBps > 0
-          ? QStringLiteral("%1 kbps").arg(state.actualBitrateBps / 1000)
-          : QStringLiteral("码率 –"));
-  const int rtt = video_fresh && state.videoStats.rttMs > 0
-                      ? state.videoStats.rttMs
-                      : audio_fresh ? state.audioStats.remoteRttMs : 0;
-  sb_rtt_->setText(rtt > 0 ? QStringLiteral("rtt %1ms").arg(rtt)
-                           : QStringLiteral("rtt –"));
-  sb_loss_->setText(video_fresh && state.videoStats.packetsLost > 0
-                        ? QStringLiteral("loss %1").arg(state.videoStats.packetsLost)
-                        : QStringLiteral("loss –"));
-  sb_level_->setText(audio_fresh && state.audioStats.recvLevel > 0
-                         ? QStringLiteral("level %1").arg(
-                               state.audioStats.recvLevel, 0, 'f', 2)
-                         : QStringLiteral("level –"));
   ScheduleStateWrite();
 }
 
@@ -577,11 +615,11 @@ void MainWindow::setSocketPath(const QString& path) {
 }
 
 void MainWindow::setServer(const QString& server) {
-  session_bar_->setServer(server);
+  connection_panel_->setServer(server);
 }
 
 void MainWindow::setClientName(const QString& name) {
-  session_bar_->setClientName(name);
+  connection_panel_->setClientName(name);
 }
 
 void MainWindow::RestoreSettings() {
@@ -594,16 +632,16 @@ void MainWindow::RestoreSettings() {
   }
   session_bar_->setSocketPath(
       settings.value("session/socket", "/tmp/webrtc_engine.sock").toString());
-  session_bar_->setServer(settings.value("session/server").toString());
-  session_bar_->setClientName(settings.value("session/name").toString());
+  connection_panel_->setServer(settings.value("session/server").toString());
+  connection_panel_->setClientName(settings.value("session/name").toString());
 }
 
 void MainWindow::SaveSettings() {
   QSettings settings;
   settings.setValue("window/geometry", saveGeometry());
   settings.setValue("session/socket", session_bar_->socketPath());
-  settings.setValue("session/server", session_bar_->server());
-  settings.setValue("session/name", session_bar_->clientName());
+  settings.setValue("session/server", connection_panel_->server());
+  settings.setValue("session/name", connection_panel_->clientName());
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {

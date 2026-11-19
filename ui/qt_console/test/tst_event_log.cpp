@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include <QColor>
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QPushButton>
@@ -23,6 +24,7 @@ class TestEventLog : public QObject {
   void clearRemovesAll();
   void messageSummaryIncludesText();
   void summaryIncludesScalarFields();
+  void colorsSuccessAndFailure();
 
   void rawConsoleSendsOnEnter();
   void rawConsoleIgnoresEmpty();
@@ -97,6 +99,38 @@ void TestEventLog::summaryIncludesScalarFields() {
   QVERIFY(profile.contains(QStringLiteral("width=640")));
   QVERIFY(profile.contains(QStringLiteral("height=480")));
   QVERIFY(profile.contains(QStringLiteral("fps=30")));
+}
+
+void TestEventLog::colorsSuccessAndFailure() {
+  EventLogModel model;
+  model.append(Ev(R"({"event":"signal_client.signed_in","id":1})"));
+  model.append(Ev(R"({"event":"ipc.error","code":"usage","msg":"x"})"));
+  model.append(Ev(R"({"event":"video.state","enabled":true})"));
+  model.append(Ev(R"({"event":"video_profile","result":"success"})"));
+  model.append(Ev(R"({"event":"video_profile","result":"failed"})"));
+  model.append(
+      Ev(R"({"event":"command.result","ok":false,"cmd":"call",
+             "code":"peer_busy"})"));
+  model.append(Ev(R"({"event":"local.error","msg":"x"})"));
+  model.append(Ev(R"({"event":"peer_connection.state","state":"connected"})"));
+  model.append(Ev(R"({"event":"command.result","ok":true,"cmd":"call"})"));
+
+  auto color = [&model](int row) {
+    return model.data(model.index(row, 0), Qt::ForegroundRole)
+        .value<QColor>();
+  };
+  const QColor green(QStringLiteral("#3FB950"));
+  const QColor red(QStringLiteral("#F85149"));
+  const QColor normal(QStringLiteral("#C9D1D9"));
+  QCOMPARE(color(0), green);   // signed_in
+  QCOMPARE(color(1), red);     // ipc.error
+  QCOMPARE(color(2), normal);  // 普通状态
+  QCOMPARE(color(3), green);   // result=success
+  QCOMPARE(color(4), red);     // result=failed
+  QCOMPARE(color(5), red);     // command.result ok=false
+  QCOMPARE(color(6), red);     // local.error
+  QCOMPARE(color(7), green);   // pc connected
+  QCOMPARE(color(8), green);   // command.result ok=true
 }
 
 void TestEventLog::rawConsoleSendsOnEnter() {

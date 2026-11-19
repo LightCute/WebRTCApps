@@ -63,7 +63,7 @@ def main():
         s2 = os.path.join(ui.dir, "s2.json")
         rc = ui.run([
             "wait 1000",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 2200",
             "dumpstate %s" % s1,
@@ -104,10 +104,10 @@ def main():
             "wait 1000",
             "tab 0",
             "select rosterList beta",
-            "click callPanelCall",
+            "click callButton",
             "wait 2200",
             "dumpstate %s" % s1,
-            "click callPanelHangup",
+            "click hangupButton",
             "wait 1000",
             "dumpstate %s" % s2,
             "exit 0",
@@ -158,7 +158,7 @@ def main():
             "click rawSendButton",
             "wait 700",
             "dumpstate %s" % e2,
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 2200",
             "set rawConsoleEdit call %d" % beta_id,
@@ -236,7 +236,7 @@ def main():
         uis.append(ui7)
         ui7.start([
             "wait 1000",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 2200",
             "set dcText hello",

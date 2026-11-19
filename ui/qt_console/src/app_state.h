@@ -162,12 +162,18 @@ struct AppStateData {
   QString server;
   QString name;
   QVector<PeerInfo> roster;
+  // UI 与后端 IPC 的链路状态：connected / syncing / retrying / disconnected。
+  QString backendLink = QStringLiteral("disconnected");
+  int reconnectAttempt = 0;
+  int reconnectInMs = 0;
 
   // 通话
   bool inCall = false;
   int peerId = 0;
   QString pcState;
   bool dcOpen = false;
+  // IPC 断开时保留最后已知通话，但标记“状态未知”。
+  bool callUnknown = false;
 
   // ICE
   QString iceMode;
@@ -254,6 +260,8 @@ class AppState : public QObject {
   QJsonObject snapshot() const;
   // 主叫方发出 call 后先乐观记录对端；失败回执会清掉。
   void setOutgoingCallPeer(int peer_id);
+  // 后端 IPC 链路状态（由 MainWindow 维护），同时驱动连接页状态条。
+  void setBackendLink(const QString& link, int attempt = 0, int in_ms = 0);
 
  signals:
   void changed();

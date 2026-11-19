@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -11,7 +12,7 @@
 
 #include "app_state.h"
 #include "panels/audio_panel.h"
-#include "panels/call_panel.h"
+#include "panels/connection_panel.h"
 #include "panels/video_panel.h"
 #include "session_bar.h"
 
@@ -35,15 +36,19 @@ AppStateData IdlePeerState() {
 class TestPanels : public QObject {
   Q_OBJECT
  private slots:
-  void sessionBarInitialEnablement();
+  void sessionBarOnlyLinkControls();
   void connectionDotReflectsSocket();
-  void sessionBarRegisterWaitsForStatus();
-  void sessionBarRegisterAfterConnect();
-  void sessionBarCallEmitsWithIdlePeer();
-  void sessionBarCallDisabledWithBusyPeer();
-  void sessionBarHangupWhenInCall();
-  void callPanelCallEmitsSelectedPeer();
-  void callPanelIceModeEmitsSetOrSwitch();
+  void connectionPanelInitialEnablement();
+  void connectionPanelRegisterWaitsForStatus();
+  void connectionPanelRegisterAfterConnect();
+  void connectionPanelCallEmitsSelectedPeer();
+  void connectionPanelCallDisabledWithBusyPeer();
+  void connectionPanelHangupWhenInCall();
+  void connectionPanelIceModeEmitsSetOrSwitch();
+  void connectionPanelLogoutEmits();
+  void connectionPanelSyncingDisablesControls();
+  void connectionPanelCallUnknownWhenSocketLost();
+  void connectionPanelLinkBanner();
 
   void videoToggleEmitsOnOff();
   void videoProfileEmitsValues();
@@ -57,20 +62,24 @@ class TestPanels : public QObject {
   void audioAecEmits();
   void audioVolumeDebounced();
   void audioDeviceCombosIncludeDefault();
-  void callPanelDcSendRequiresOpen();
+  void connectionPanelDcSendRequiresOpen();
 };
 
-void TestPanels::sessionBarInitialEnablement() {
+void TestPanels::sessionBarOnlyLinkControls() {
   SessionBar bar;
   auto* connect = bar.findChild<QPushButton*>(QStringLiteral("connectButton"));
-  auto* reg = bar.findChild<QPushButton*>(QStringLiteral("registerButton"));
-  auto* call = bar.findChild<QPushButton*>(QStringLiteral("callButton"));
-  auto* hangup = bar.findChild<QPushButton*>(QStringLiteral("hangupButton"));
-  QVERIFY(connect && reg && call && hangup);
+  auto* socket = bar.findChild<QLineEdit*>(QStringLiteral("socketEdit"));
+  auto* dot = bar.findChild<QLabel*>(QStringLiteral("connectionDot"));
+  QVERIFY(connect && socket && dot);
   QVERIFY(connect->isEnabled());
-  QVERIFY(!reg->isEnabled());
-  QVERIFY(!call->isEnabled());
-  QVERIFY(!hangup->isEnabled());
+  // 业务控件全部搬到连接页，顶栏只剩 socket 与状态。
+  QVERIFY(bar.findChild<QPushButton*>(QStringLiteral("registerButton")) ==
+          nullptr);
+  QVERIFY(bar.findChild<QPushButton*>(QStringLiteral("callButton")) ==
+          nullptr);
+  QVERIFY(bar.findChild<QComboBox*>(QStringLiteral("rosterCombo")) == nullptr);
+  QVERIFY(bar.findChild<QLineEdit*>(QStringLiteral("serverEdit")) == nullptr);
+  QVERIFY(bar.findChild<QLineEdit*>(QStringLiteral("nameEdit")) == nullptr);
 }
 
 void TestPanels::connectionDotReflectsSocket() {
@@ -89,74 +98,60 @@ void TestPanels::connectionDotReflectsSocket() {
   QVERIFY(dot->styleSheet().contains(QStringLiteral("#F85149")));
 }
 
-void TestPanels::sessionBarRegisterWaitsForStatus() {
-  SessionBar bar;
+void TestPanels::connectionPanelInitialEnablement() {
+  ConnectionPanel panel;
+  auto* reg = panel.findChild<QPushButton*>(QStringLiteral("registerButton"));
+  auto* logout =
+      panel.findChild<QPushButton*>(QStringLiteral("logoutButton"));
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
+  auto* hangup = panel.findChild<QPushButton*>(QStringLiteral("hangupButton"));
+  auto* ice = panel.findChild<QPushButton*>(QStringLiteral("iceApply"));
+  QVERIFY(reg && logout && call && hangup && ice);
+  QVERIFY(!reg->isEnabled());
+  QVERIFY(!logout->isEnabled());
+  QVERIFY(!call->isEnabled());
+  QVERIFY(!hangup->isEnabled());
+  QVERIFY(!ice->isEnabled());
+  // 原“查看连接统计”按钮已移除。
+  QVERIFY(panel.findChild<QPushButton*>(QStringLiteral("statsButton")) ==
+          nullptr);
+}
+
+void TestPanels::connectionPanelRegisterWaitsForStatus() {
+  ConnectionPanel panel;
   AppStateData state;
   state.socketConnected = true;
   state.statusReceived = false;
-  bar.applyState(state);
-  auto* reg = bar.findChild<QPushButton*>(QStringLiteral("registerButton"));
+  panel.applyState(state);
+  auto* reg = panel.findChild<QPushButton*>(QStringLiteral("registerButton"));
   QVERIFY(reg != nullptr);
   QVERIFY(!reg->isEnabled());
 }
 
-void TestPanels::sessionBarRegisterAfterConnect() {
-  SessionBar bar;
+void TestPanels::connectionPanelRegisterAfterConnect() {
+  ConnectionPanel panel;
   AppStateData state;
   state.socketConnected = true;
   state.statusReceived = true;
-  bar.applyState(state);
-  auto* reg = bar.findChild<QPushButton*>(QStringLiteral("registerButton"));
-  auto* call = bar.findChild<QPushButton*>(QStringLiteral("callButton"));
+  panel.applyState(state);
+  auto* reg = panel.findChild<QPushButton*>(QStringLiteral("registerButton"));
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
+  auto* server = panel.findChild<QLineEdit*>(QStringLiteral("serverEdit"));
   QVERIFY(reg->isEnabled());
   QVERIFY(!call->isEnabled());
+  QVERIFY(server->isEnabled());
 }
 
-void TestPanels::sessionBarCallEmitsWithIdlePeer() {
-  SessionBar bar;
-  bar.applyState(IdlePeerState());
-  auto* call = bar.findChild<QPushButton*>(QStringLiteral("callButton"));
-  QVERIFY(call->isEnabled());
-  QSignalSpy spy(&bar, &SessionBar::callRequested);
-  QTest::mouseClick(call, Qt::LeftButton);
-  QCOMPARE(spy.count(), 1);
-  QCOMPARE(spy.at(0).at(0).toInt(), 2);
-}
-
-void TestPanels::sessionBarCallDisabledWithBusyPeer() {
-  SessionBar bar;
-  AppStateData state = IdlePeerState();
-  state.roster[0].state = "busy";
-  bar.applyState(state);
-  auto* call = bar.findChild<QPushButton*>(QStringLiteral("callButton"));
-  QVERIFY(!call->isEnabled());
-}
-
-void TestPanels::sessionBarHangupWhenInCall() {
-  SessionBar bar;
-  AppStateData state = IdlePeerState();
-  state.inCall = true;
-  state.peerId = 2;
-  bar.applyState(state);
-  auto* call = bar.findChild<QPushButton*>(QStringLiteral("callButton"));
-  auto* hangup = bar.findChild<QPushButton*>(QStringLiteral("hangupButton"));
-  QVERIFY(!call->isEnabled());
-  QVERIFY(hangup->isEnabled());
-  QSignalSpy spy(&bar, &SessionBar::hangupRequested);
-  QTest::mouseClick(hangup, Qt::LeftButton);
-  QCOMPARE(spy.count(), 1);
-}
-
-void TestPanels::callPanelCallEmitsSelectedPeer() {
-  CallPanel panel;
+void TestPanels::connectionPanelCallEmitsSelectedPeer() {
+  ConnectionPanel panel;
   panel.applyState(IdlePeerState());
   auto* list = panel.findChild<QListWidget*>(QStringLiteral("rosterList"));
-  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callPanelCall"));
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
   QVERIFY(list && call);
   list->setCurrentRow(0);
   QVERIFY(call->isEnabled());
 
-  QSignalSpy spy(&panel, &CallPanel::commandRequested);
+  QSignalSpy spy(&panel, &ConnectionPanel::commandRequested);
   QTest::mouseClick(call, Qt::LeftButton);
   QCOMPARE(spy.count(), 1);
   QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("call"));
@@ -164,12 +159,38 @@ void TestPanels::callPanelCallEmitsSelectedPeer() {
   QCOMPARE(params.value("peer_id").toInt(), 2);
 }
 
-void TestPanels::callPanelIceModeEmitsSetOrSwitch() {
-  CallPanel panel;
+void TestPanels::connectionPanelCallDisabledWithBusyPeer() {
+  ConnectionPanel panel;
+  AppStateData state = IdlePeerState();
+  state.roster[0].state = "busy";
+  panel.applyState(state);
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
+  QVERIFY(!call->isEnabled());
+}
+
+void TestPanels::connectionPanelHangupWhenInCall() {
+  ConnectionPanel panel;
+  AppStateData state = IdlePeerState();
+  state.inCall = true;
+  state.peerId = 2;
+  panel.applyState(state);
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
+  auto* hangup = panel.findChild<QPushButton*>(QStringLiteral("hangupButton"));
+  QVERIFY(!call->isEnabled());
+  QVERIFY(hangup->isEnabled());
+  QSignalSpy spy(&panel, &ConnectionPanel::commandRequested);
+  QTest::mouseClick(hangup, Qt::LeftButton);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("leave"));
+}
+
+void TestPanels::connectionPanelIceModeEmitsSetOrSwitch() {
+  ConnectionPanel panel;
   panel.applyState(IdlePeerState());
   auto* apply = panel.findChild<QPushButton*>(QStringLiteral("iceApply"));
   QVERIFY(apply);
-  QSignalSpy spy(&panel, &CallPanel::commandRequested);
+  QVERIFY(apply->text().contains(QStringLiteral("下次呼叫")));
+  QSignalSpy spy(&panel, &ConnectionPanel::commandRequested);
   QTest::mouseClick(apply, Qt::LeftButton);
   QCOMPARE(spy.count(), 1);
   QCOMPARE(spy.at(0).at(0).toString(),
@@ -179,9 +200,83 @@ void TestPanels::callPanelIceModeEmitsSetOrSwitch() {
   in_call.inCall = true;
   in_call.peerId = 2;
   panel.applyState(in_call);
+  QVERIFY(apply->text().contains(QStringLiteral("立即切换")));
   QTest::mouseClick(apply, Qt::LeftButton);
   QCOMPARE(spy.count(), 2);
   QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("switch_ice"));
+}
+
+void TestPanels::connectionPanelLogoutEmits() {
+  ConnectionPanel panel;
+  panel.applyState(IdlePeerState());
+  auto* logout =
+      panel.findChild<QPushButton*>(QStringLiteral("logoutButton"));
+  auto* reg = panel.findChild<QPushButton*>(QStringLiteral("registerButton"));
+  QVERIFY(logout->isEnabled());
+  QVERIFY(!reg->isEnabled());
+  QSignalSpy spy(&panel, &ConnectionPanel::commandRequested);
+  QTest::mouseClick(logout, Qt::LeftButton);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("signal_disconnect"));
+}
+
+void TestPanels::connectionPanelSyncingDisablesControls() {
+  ConnectionPanel panel;
+  AppStateData state = IdlePeerState();
+  state.backendLink = QStringLiteral("syncing");
+  panel.applyState(state);
+  auto* call = panel.findChild<QPushButton*>(QStringLiteral("callButton"));
+  auto* logout =
+      panel.findChild<QPushButton*>(QStringLiteral("logoutButton"));
+  auto* refresh =
+      panel.findChild<QPushButton*>(QStringLiteral("refreshButton"));
+  auto* ice = panel.findChild<QPushButton*>(QStringLiteral("iceApply"));
+  auto* status = panel.findChild<QLabel*>(QStringLiteral("callStatus"));
+  QVERIFY(!call->isEnabled());
+  QVERIFY(!logout->isEnabled());
+  QVERIFY(!refresh->isEnabled());
+  QVERIFY(!ice->isEnabled());
+  QVERIFY(status->text().contains(QStringLiteral("同步")));
+}
+
+void TestPanels::connectionPanelCallUnknownWhenSocketLost() {
+  ConnectionPanel panel;
+  AppStateData state = IdlePeerState();
+  state.socketConnected = false;
+  state.inCall = true;
+  state.callUnknown = true;
+  state.peerId = 2;
+  panel.applyState(state);
+  auto* status = panel.findChild<QLabel*>(QStringLiteral("callStatus"));
+  auto* hangup = panel.findChild<QPushButton*>(QStringLiteral("hangupButton"));
+  QVERIFY(status->text().contains(QStringLiteral("通话状态未知")));
+  QVERIFY(!hangup->isEnabled());
+}
+
+void TestPanels::connectionPanelLinkBanner() {
+  ConnectionPanel panel;
+  AppStateData state;
+  state.backendLink = QStringLiteral("retrying");
+  state.reconnectAttempt = 2;
+  state.reconnectInMs = 1500;
+  panel.applyState(state);
+  auto* banner = panel.findChild<QLabel*>(QStringLiteral("linkBanner"));
+  auto* now =
+      panel.findChild<QPushButton*>(QStringLiteral("reconnectNowButton"));
+  QVERIFY(banner && now);
+  QVERIFY(!banner->isHidden());
+  QVERIFY(banner->text().contains(QStringLiteral("第 2 次")));
+  QVERIFY(banner->text().contains(QStringLiteral("2s")));
+  QVERIFY(!now->isHidden());
+
+  state.backendLink = QStringLiteral("syncing");
+  panel.applyState(state);
+  QVERIFY(banner->text().contains(QStringLiteral("同步")));
+  QVERIFY(now->isHidden());
+
+  state.backendLink = QStringLiteral("connected");
+  panel.applyState(state);
+  QVERIFY(banner->isHidden());
 }
 
 void TestPanels::videoToggleEmitsOnOff() {
@@ -416,8 +511,8 @@ void TestPanels::videoInCallOnlyControls() {
   QVERIFY(keyframe->isEnabled());
 }
 
-void TestPanels::callPanelDcSendRequiresOpen() {
-  CallPanel panel;
+void TestPanels::connectionPanelDcSendRequiresOpen() {
+  ConnectionPanel panel;
   AppStateData state;
   state.socketConnected = true;
   state.signedIn = true;

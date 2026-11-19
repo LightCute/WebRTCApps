@@ -5,12 +5,12 @@
 
 #include "app_state.h"
 
-class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 
-// 顶部会话栏：socket / 注册 / roster / 呼叫挂断 / 状态胶囊。
+// 顶部会话栏：只保留后端 IPC 的连接入口与状态胶囊。
+// 信令注册、在线名单、呼叫等业务控件在连接页。
 class SessionBar : public QWidget {
   Q_OBJECT
 
@@ -20,38 +20,19 @@ class SessionBar : public QWidget {
   void applyState(const AppStateData& state);
 
   QString socketPath() const;
-  QString server() const;
-  QString clientName() const;
   void setSocketPath(const QString& path);
-  void setServer(const QString& server);
-  void setClientName(const QString& name);
 
  signals:
   void connectRequested(const QString& socketPath);
   void disconnectRequested();
-  void registerRequested(const QString& server, const QString& name);
-  void callRequested(int peerId);
-  void hangupRequested();
-  void refreshRosterRequested();
 
  private:
   void OnConnectClicked();
-  void OnRegisterClicked();
-  void OnCallClicked();
-  void UpdateCallEnabled();
-  void UpdateRoster(const QVector<PeerInfo>& roster, int myId);
   void SetChip(QLabel* chip, const QString& text, const char* color);
 
   QLabel* dot_ = nullptr;
   QLineEdit* socket_edit_ = nullptr;
   QPushButton* connect_button_ = nullptr;
-  QLineEdit* server_edit_ = nullptr;
-  QLineEdit* name_edit_ = nullptr;
-  QPushButton* register_button_ = nullptr;
-  QComboBox* roster_combo_ = nullptr;
-  QPushButton* refresh_button_ = nullptr;
-  QPushButton* call_button_ = nullptr;
-  QPushButton* hangup_button_ = nullptr;
   QLabel* signaling_chip_ = nullptr;
   QLabel* dc_chip_ = nullptr;
   QLabel* video_chip_ = nullptr;
@@ -59,9 +40,6 @@ class SessionBar : public QWidget {
   QLabel* speaker_chip_ = nullptr;
 
   bool connected_ = false;
-  bool signed_in_ = false;
-  bool in_call_ = false;
-  int my_id_ = 0;
 };
 
 #endif  // QT_CONSOLE_SESSION_BAR_H_

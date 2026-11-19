@@ -28,11 +28,15 @@ class TestMainWindow : public QObject {
   void signedInHydrationRequestsRoster();
   void collectStatsSendsGetStats();
   void writesStateJsonOnChange();
+  void linkStateSyncsThenConnects();
+  void socketLossShowsRetryState();
+  void logoutSendsSignalDisconnect();
 
  private:
   bool Accept(int timeout_ms = 3000);
   QStringList ReadFor(int ms);
   bool ContainsCommand(const QStringList& lines, const QString& cmd) const;
+  void SendHydrationReplies();
 
   QString path_;
   QLocalServer server_;
@@ -91,6 +95,28 @@ bool TestMainWindow::ContainsCommand(const QStringList& lines,
     if (obj.value("cmd").toString() == cmd) return true;
   }
   return false;
+}
+
+void TestMainWindow::SendHydrationReplies() {
+  peer_->write(
+      "{\"event\":\"peer_connection_status\",\"signed_in\":false,"
+      "\"my_id\":0,\"name\":\"\",\"connected\":false,"
+      "\"data_channel_open\":false,\"peer_id\":0}\n");
+  peer_->write("{\"event\":\"ice_config\",\"mode\":\"host\"}\n");
+  peer_->write("{\"event\":\"video_params\",\"enabled\":false}\n");
+  peer_->write("{\"event\":\"video_devices\",\"current\":\"\","
+               "\"devices\":[]}\n");
+  peer_->write("{\"event\":\"audio_status\",\"enabled\":false}\n");
+  peer_->write("{\"event\":\"audio_devices\",\"current\":\"\","
+               "\"devices\":[]}\n");
+  peer_->write("{\"event\":\"audio_output_devices\",\"current\":\"\","
+               "\"devices\":[]}\n");
+  peer_->write(
+      "{\"event\":\"audio_config\",\"processing\":{},\"source\":{},"
+      "\"pending_source\":[],\"device\":{}}\n");
+  peer_->write("{\"event\":\"video_render\",\"channel\":\"remote\"}\n");
+  peer_->write("{\"event\":\"video_render\",\"channel\":\"local\"}\n");
+  peer_->flush();
 }
 
 void TestMainWindow::autoRegisterSkipsSignedInDaemon() {
@@ -270,6 +296,71 @@ void TestMainWindow::writesStateJsonOnChange() {
 
   QFile::remove(path);
   QFile::remove(explicit_path);
+}
+
+void TestMainWindow::linkStateSyncsThenConnects() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+  QCOMPARE(window_->appState()->data().backendLink,
+           QStringLiteral("syncing"));
+
+  SendHydrationReplies();
+  QTRY_COMPARE_WITH_TIMEOUT(window_->appState()->data().backendLink,
+                            QStringLiteral("connected"), 2000);
+}
+
+void TestMainWindow::socketLossShowsRetryState() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+  SendHydrationReplies();
+  QTRY_COMPARE_WITH_TIMEOUT(window_->appState()->data().backendLink,
+                            QStringLiteral("connected"), 2000);
+
+  peer_->close();
+  peer_->deleteLater();
+  peer_ = nullptr;
+  QTRY_COMPARE_WITH_TIMEOUT(window_->appState()->data().backendLink,
+                            QStringLiteral("retrying"), 2000);
+  QVERIFY(window_->appState()->data().reconnectAttempt >= 1);
+
+  QTRY_VERIFY_WITH_TIMEOUT(server_.hasPendingConnections(), 3000);
+  peer_ = server_.nextPendingConnection();
+  QVERIFY(peer_ != nullptr);
+  // 链路恢复但未握手：显示同步中；握手超时后回到 connected。
+  QTRY_COMPARE_WITH_TIMEOUT(window_->appState()->data().backendLink,
+                            QStringLiteral("connected"), 4000);
+}
+
+void TestMainWindow::logoutSendsSignalDisconnect() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(250);
+  SendHydrationReplies();
+  QTRY_COMPARE_WITH_TIMEOUT(window_->appState()->data().backendLink,
+                            QStringLiteral("connected"), 2000);
+
+  peer_->write(
+      "{\"event\":\"peer_connection_status\",\"signed_in\":true,"
+      "\"my_id\":1,\"name\":\"robot01\",\"connected\":false,"
+      "\"data_channel_open\":false,\"peer_id\":0}\n");
+  peer_->flush();
+  ReadFor(300);
+
+  auto* logout =
+      window_->findChild<QPushButton*>(QStringLiteral("logoutButton"));
+  QVERIFY(logout != nullptr);
+  QVERIFY(logout->isEnabled());
+  logout->click();
+  const QStringList lines = ReadFor(300);
+  QVERIFY(ContainsCommand(lines, QStringLiteral("signal_disconnect")));
 }
 
 QTEST_MAIN(TestMainWindow)

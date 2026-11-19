@@ -36,6 +36,7 @@ class EventLogModel : public QAbstractListModel {
     QString summary;
     QString json;
     QString group;
+    QString kind = QStringLiteral("normal");  // normal / success / failure
     bool error = false;
   };
 

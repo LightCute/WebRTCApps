@@ -1,5 +1,6 @@
 #include "event_log_model.h"
 
+#include <QColor>
 #include <QJsonDocument>
 #include <QSet>
 #include <QTime>
@@ -18,6 +19,35 @@ QString ScalarText(const QJsonValue& value) {
     return QString::number(value.toDouble(), 'g', 12);
   }
   return value.toString();
+}
+
+// 结果类型：成功绿、失败红、普通默认色。失败同时用于“错误”过滤器。
+QString ResultKindOf(const QString& name, const QJsonObject& event) {
+  if (name == "ipc.error" || name == "engine.error" ||
+      name == "signal_client.error" || name == "local.error" ||
+      name == "command.parse_error") {
+    return QStringLiteral("failure");
+  }
+  if (name == "command.result") {
+    return event.value("ok").toBool(true) ? QStringLiteral("success")
+                                          : QStringLiteral("failure");
+  }
+  if (event.contains(QLatin1String("result"))) {
+    const QString result = event.value("result").toString();
+    if (result == "success") return QStringLiteral("success");
+    if (result == "failed") return QStringLiteral("failure");
+  }
+  if (name == "signal_client.signed_in") return QStringLiteral("success");
+  if (name == "peer_connection.state") {
+    const QString state = event.value("state").toString();
+    if (state == "connected") return QStringLiteral("success");
+    if (state == "failed") return QStringLiteral("failure");
+  }
+  if (name == "data_channel.state" &&
+      event.value("state").toString() == "open") {
+    return QStringLiteral("success");
+  }
+  return QStringLiteral("normal");
 }
 
 QString SummaryOf(const QJsonObject& event) {
@@ -85,6 +115,11 @@ QVariant EventLogModel::data(const QModelIndex& index, int role) const {
       return entry.json;
     case Qt::ToolTipRole:
       return entry.json;
+    case Qt::ForegroundRole: {
+      if (entry.kind == "success") return QColor(QStringLiteral("#3FB950"));
+      if (entry.kind == "failure") return QColor(QStringLiteral("#F85149"));
+      return QColor(QStringLiteral("#C9D1D9"));
+    }
     case Qt::DisplayRole:
       return entry.time + "  " + entry.event +
              (entry.summary.isEmpty() ? QString() : "  " + entry.summary);
@@ -109,12 +144,9 @@ void EventLogModel::append(const QJsonObject& event) {
   if (entry.json.size() > kMaxJsonChars) {
     entry.json = entry.json.left(kMaxJsonChars) + "...(truncated)";
   }
-  const bool is_error =
-      entry.event == "ipc.error" || entry.event == "engine.error" ||
-      entry.event == "signal_client.error" ||
-      (entry.event == "command.result" && !event.value("ok").toBool(true));
-  entry.error = is_error;
-  if (is_error) {
+  entry.kind = ResultKindOf(entry.event, event);
+  entry.error = entry.kind == "failure";
+  if (entry.error) {
     entry.group = "error";
   } else if (entry.event.startsWith("signal_client.")) {
     entry.group = "signal";

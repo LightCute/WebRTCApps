@@ -167,7 +167,7 @@ def main():
         s1 = os.path.join(ui3.dir, "s1.json")
         rc = ui3.run([
             "wait 1200",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 2600",
             "tab 2",

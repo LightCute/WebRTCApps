@@ -42,15 +42,17 @@ make -j$(nproc)
 
 ## 命令面板
 
-- 通栏会话栏：socket、注册、roster/呼叫/挂断、状态胶囊。
-- 通话 tab：状态卡、roster、呼叫/挂断、ICE、数据通道/信令消息、连接统计。
+- 通栏会话栏：只保留连接点、socket 路径、连接/断开、五个状态胶囊（信令/DC/视频/音频/扬声）。
+- 连接 tab：链路状态条（断开重试/同步中 + 立即重连）、当前通话状态、信令注册/注销、在线名单（刷新/呼叫/挂断）、ICE（模式/应用/ICE 重连）、数据通道/信令消息。
+  - ICE 应用按钮文字随状态切换：“设为下次呼叫模式”（`set_ice_transports`，空闲）/“立即切换并重连”（`switch_ice`，通话中）。
+  - 后端 IPC 断开时保留最后已知通话并显示“通话状态未知（后端断开）”；自动重试期间状态条显示重试次数与倒计时。
 - 视频 tab：开关、设备、采集档位、码率/帧率/降级、统计、关键帧、SHM 段名。
 - 音频 tab：开关、录音/播放设备、扬声器硬开关/静音/音量、AEC/NS/AGC。
 - 诊断 tab：选中后占满主区。左侧六张导航卡（连接与 ICE / 连接统计 / 视频 / 音频 / 设备 / 原始数据），右侧为选中页的大详情。三层口径：
   - 状态/参数：`peer_connection_status`/`get_ice_config`/`get_video_status`/`get_audio_status`/`get_audio_config`/设备列表。
   - 性能快照：`get_stats`，按“本机接收/本机发送/远端反馈”展示（视频含 `frames_decoded/frames_dropped`）。
   - 周期性能：`set_video_stats`/`set_audio_stats`，页首动作区开关 + 间隔 + 状态（未开启/等待通话/收集中/过期）。
-- 事件日志：全部/信令/媒体/错误过滤，暂停/清空；每行显示关键字段，tooltip 为完整 JSON。
+- 事件日志：全部/信令/媒体/错误过滤，暂停/清空；每行显示关键字段，tooltip 为完整 JSON。成功事件绿色、失败红色、普通灰色；错误过滤器同时覆盖 `local.error` 与 `result=failed`。
 - 设备下拉统一显示 `名称 · 稳定短标识`（视频为端口链，音频为短哈希）；诊断页设备表显示完整 ID 与可用/默认标记。
 - 原始命令台：JSON/文本切换、历史（↑↓）、命令名补全；41 条命令全部可发。
 
@@ -66,7 +68,7 @@ expect state.video.enabled == true
 expect state.roster.0.name == beta
 set rawConsoleEdit get_video_status
 click rawSendButton
-select rosterCombo beta
+select rosterList beta
 slider volumeSlider 60
 check aecCheck off
 dumpstate /tmp/state.json

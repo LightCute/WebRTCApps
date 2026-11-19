@@ -4,11 +4,12 @@
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 class AppState;
 class BackendClient;
-class CallPanel;
+class ConnectionPanel;
 class EventLogModel;
 class QCloseEvent;
 class QComboBox;
@@ -58,6 +59,11 @@ class MainWindow : public QMainWindow {
 
   void OnEvent(const QJsonObject& event);
   void Hydrate();
+  void BeginHydrationTracking();
+  void FinishHydration();
+  void ScheduleRetry();
+  void UpdateRetryCountdown();
+  void ReconnectNow();
   QJsonObject BuildStateJson() const;
   void ScheduleStateWrite();
   void OnRawCommand(const QString& line, bool jsonMode);
@@ -72,7 +78,7 @@ class MainWindow : public QMainWindow {
   BackendClient* backend_ = nullptr;
   AppState* app_state_ = nullptr;
   SessionBar* session_bar_ = nullptr;
-  CallPanel* call_panel_ = nullptr;
+  ConnectionPanel* connection_panel_ = nullptr;
   VideoPanel* video_panel_ = nullptr;
   AudioPanel* audio_panel_ = nullptr;
   DiagnosticsPanel* diagnostics_panel_ = nullptr;
@@ -86,17 +92,16 @@ class MainWindow : public QMainWindow {
   VideoStage* video_stage_ = nullptr;
   class QSplitter* main_splitter_ = nullptr;
   QTabWidget* tabs_ = nullptr;
-  QLabel* sb_peer_ = nullptr;
-  QLabel* sb_fps_ = nullptr;
-  QLabel* sb_bitrate_ = nullptr;
-  QLabel* sb_rtt_ = nullptr;
-  QLabel* sb_loss_ = nullptr;
-  QLabel* sb_level_ = nullptr;
   bool auto_register_requested_ = false;
   bool auto_register_pending_ = false;
   bool want_connected_ = false;
   bool roster_requested_ = false;
   QTimer* reconnect_timer_ = nullptr;
+  QTimer* retry_countdown_timer_ = nullptr;
+  QTimer* hydration_timer_ = nullptr;
+  QStringList pending_hydration_;
+  int retry_attempt_ = 0;
+  qint64 retry_at_ms_ = 0;
   int reconnect_delay_ms_ = 2000;
   QString caps_requested_for_;
   QString state_json_path_;

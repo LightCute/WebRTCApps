@@ -117,7 +117,7 @@ def main():
             "wait 200",
             "check aecCheck off",
             "wait 300",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "wait 200",
             "click callButton",
             "wait 1800",

@@ -131,8 +131,20 @@ AppState::AppState(QObject* parent) : QObject(parent) {}
 void AppState::setOutgoingCallPeer(int peer_id) {
   if (peer_id <= 0) return;
   data_.inCall = true;
+  data_.callUnknown = false;
   data_.peerId = peer_id;
   call_pending_ = true;
+  emit changed();
+}
+
+void AppState::setBackendLink(const QString& link, int attempt, int in_ms) {
+  if (data_.backendLink == link && data_.reconnectAttempt == attempt &&
+      data_.reconnectInMs == in_ms) {
+    return;
+  }
+  data_.backendLink = link;
+  data_.reconnectAttempt = attempt;
+  data_.reconnectInMs = in_ms;
   emit changed();
 }
 
@@ -153,6 +165,7 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "signal_client.disconnected") {
     d.signedIn = false;
     d.inCall = false;
+    d.callUnknown = false;
     d.peerId = 0;
     d.pcState.clear();
     d.dcOpen = false;
@@ -174,13 +187,16 @@ void AppState::apply(const QJsonObject& event) {
     }
   } else if (name == "signal_client.incoming_call") {
     d.inCall = true;
+    d.callUnknown = false;
     d.peerId = event.value("from").toInt();
     call_pending_ = false;
   } else if (name == "signal_client.local_sdp") {
     d.inCall = true;
+    d.callUnknown = false;
     call_pending_ = false;
   } else if (name == "signal_client.call_ended") {
     d.inCall = false;
+    d.callUnknown = false;
     d.peerId = 0;
     call_pending_ = false;
     d.pcState.clear();
@@ -189,13 +205,14 @@ void AppState::apply(const QJsonObject& event) {
     d.remoteShmReady = false;
   } else if (name == "ipc.disconnected") {
     // UI 侧合成事件：socket 断开（daemon 侧状态等重连后水合）。
+    // daemon 可能仍在通话，保留最后已知状态并标记“未知”，由重连后的
+    // peer_connection_status 纠正。
     d.socketConnected = false;
     d.jsonSupported = false;
     d.statusReceived = false;
     d.signedIn = false;
-    d.inCall = false;
-    d.peerId = 0;
     d.dcOpen = false;
+    if (d.inCall) d.callUnknown = true;
   } else if (name == "data_channel_msg") {
     MessageEntry entry;
     entry.kind = "dc";
@@ -218,6 +235,7 @@ void AppState::apply(const QJsonObject& event) {
     const QString code = event.value("code").toString();
     if (call_pending_ && (code == "peer_busy" || code == "peer_offline")) {
       d.inCall = false;
+      d.callUnknown = false;
       d.peerId = 0;
       call_pending_ = false;
     }
@@ -230,6 +248,7 @@ void AppState::apply(const QJsonObject& event) {
     d.dcOpen = event.value("state").toString() == "open";
   } else if (name == "peer_connection_status") {
     d.statusReceived = true;
+    d.callUnknown = false;
     d.signedIn = event.value("signed_in").toBool();
     d.myId = event.value("my_id").toInt();
     d.name = event.value("name").toString();
@@ -471,6 +490,7 @@ void AppState::apply(const QJsonObject& event) {
     d.lastError = ErrorText(event);
     if (name == "engine.error") {
       d.inCall = false;
+      d.callUnknown = false;
       d.peerId = 0;
       d.dcOpen = false;
       call_pending_ = false;
@@ -486,6 +506,7 @@ void AppState::apply(const QJsonObject& event) {
       // （already_in_call 等）不能清掉正在进行的通话。
       if (event.value("cmd").toString() == "call" && call_pending_) {
         d.inCall = false;
+        d.callUnknown = false;
         d.peerId = 0;
         call_pending_ = false;
       }
@@ -508,6 +529,9 @@ QJsonObject AppState::snapshot() const {
   connection["signedIn"] = data_.signedIn;
   connection["myId"] = data_.myId;
   connection["name"] = data_.name;
+  connection["link"] = data_.backendLink;
+  connection["reconnectAttempt"] = data_.reconnectAttempt;
+  connection["reconnectInMs"] = data_.reconnectInMs;
   root["connection"] = connection;
 
   QJsonObject call;
@@ -515,6 +539,7 @@ QJsonObject AppState::snapshot() const {
   call["peerId"] = data_.peerId;
   call["pcState"] = data_.pcState;
   call["dcOpen"] = data_.dcOpen;
+  call["unknown"] = data_.callUnknown;
   root["call"] = call;
 
   QJsonObject ice;

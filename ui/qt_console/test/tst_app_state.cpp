@@ -48,6 +48,8 @@ class TestAppState : public QObject {
   void outgoingCallPeerSetAndClearedOnFailure();
   void establishedCallIgnoresDuplicateCallFailure();
   void deviceChangedEventsRefreshLists();
+  void ipcDisconnectKeepsCallUnknown();
+  void snapshotIncludesLinkState();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -430,6 +432,37 @@ void TestAppState::deviceChangedEventsRefreshLists() {
       "reason":"device_added"})"));
   QCOMPARE(state.data().audioOutDevices.size(), 1);
   QVERIFY(state.data().audioOutDevices[0].isDefault);
+}
+
+void TestAppState::ipcDisconnectKeepsCallUnknown() {
+  AppState state;
+  state.apply(Ev(R"({"event":"signal_client.incoming_call","from":5})"));
+  QVERIFY(state.data().inCall);
+  state.apply(Ev(R"({"event":"ipc.disconnected"})"));
+  // IPC 断开只是观察不到 daemon；保留最后已知通话并标记未知。
+  QVERIFY(state.data().inCall);
+  QVERIFY(state.data().callUnknown);
+  QVERIFY(!state.data().socketConnected);
+
+  // 重连后 peer_connection_status 回来，未知解除。
+  state.apply(Ev(R"({"event":"peer_connection_status","signed_in":true,
+      "my_id":3,"name":"robot01","connected":true,
+      "data_channel_open":true,"peer_id":5})"));
+  QVERIFY(state.data().inCall);
+  QVERIFY(!state.data().callUnknown);
+}
+
+void TestAppState::snapshotIncludesLinkState() {
+  AppState state;
+  state.setBackendLink(QStringLiteral("retrying"), 2, 1500);
+  const QJsonObject connection = Sub(state, "connection");
+  QCOMPARE(connection.value("link").toString(), QStringLiteral("retrying"));
+  QCOMPARE(connection.value("reconnectAttempt").toInt(), 2);
+  QCOMPARE(connection.value("reconnectInMs").toInt(), 1500);
+
+  state.apply(Ev(R"({"event":"signal_client.incoming_call","from":5})"));
+  state.apply(Ev(R"({"event":"ipc.disconnected"})"));
+  QCOMPARE(Sub(state, "call").value("unknown").toBool(), true);
 }
 
 QTEST_MAIN(TestAppState)

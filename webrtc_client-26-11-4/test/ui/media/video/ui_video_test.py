@@ -103,7 +103,7 @@ def main():
         b.drain()
         rc = ui2.run([
             "wait 1200",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 2600",
             "tab 1",
@@ -184,7 +184,7 @@ def main():
         s = os.path.join(ui3.dir, "remote.json")
         rc = ui3.run([
             "wait 1200",
-            "select rosterCombo beta",
+            "select rosterList beta",
             "click callButton",
             "wait 3200",
             "tab 1",
