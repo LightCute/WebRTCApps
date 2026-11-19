@@ -65,6 +65,11 @@ class TestPanels : public QObject {
   void audioAecEmits();
   void audioVolumeDebounced();
   void audioDeviceCombosIncludeDefault();
+  void audioPanelShowsDeviceAndRuntimeParams();
+  void audioPanelMicMuteEmits();
+  void audioPanelVolumeDisabledWhenUnavailable();
+  void audioPanelAdmWarning();
+  void audioPanelHasNoRefreshButton();
   void connectionPanelDcSendRequiresOpen();
 };
 
@@ -579,6 +584,106 @@ void TestPanels::audioDeviceCombosIncludeDefault() {
   QCOMPARE(output->count(), 2);
   QCOMPARE(input->itemData(0).toString(), QString());
   QCOMPARE(output->itemData(0).toString(), QStringLiteral("default"));
+}
+
+void TestPanels::audioPanelShowsDeviceAndRuntimeParams() {
+  AudioPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.audioEnabled = true;
+  state.audioInId = QStringLiteral("alsa_input.usb");
+  state.audioInName = QStringLiteral("USB MIC");
+  state.audioOutId = QStringLiteral("alsa_output.hdmi");
+  state.audioOutName = QStringLiteral("HDMI");
+  AudioDeviceInfo in;
+  in.id = QStringLiteral("alsa_input.usb");
+  in.name = QStringLiteral("USB MIC");
+  in.availability = QStringLiteral("yes");
+  state.audioInDevices.append(in);
+  AudioDeviceInfo out;
+  out.id = QStringLiteral("alsa_output.hdmi");
+  out.name = QStringLiteral("HDMI");
+  out.availability = QStringLiteral("yes");
+  out.isDefault = true;
+  state.audioOutDevices.append(out);
+  state.recordingSampleRate = 48000;
+  state.playoutSampleRate = 44100;
+  state.stereoRecording = true;
+  state.stereoPlayout = false;
+  panel.applyState(state);
+
+  auto* in_info = panel.findChild<QLabel*>(QStringLiteral("audioInInfo"));
+  auto* out_info = panel.findChild<QLabel*>(QStringLiteral("audioOutInfo"));
+  auto* runtime = panel.findChild<QLabel*>(QStringLiteral("audioRuntime"));
+  QVERIFY(in_info && out_info && runtime);
+  QVERIFY(in_info->text().contains(QStringLiteral("USB MIC")));
+  QVERIFY(in_info->text().contains(QStringLiteral("alsa_input.usb")));
+  QVERIFY(in_info->text().contains(QStringLiteral("可用")));
+  QVERIFY(out_info->text().contains(QStringLiteral("HDMI")));
+  QVERIFY(out_info->text().contains(QStringLiteral("系统默认")));
+  QVERIFY(runtime->text().contains(QStringLiteral("48000")));
+  QVERIFY(runtime->text().contains(QStringLiteral("44100")));
+  QVERIFY(runtime->text().contains(QStringLiteral("立体声开")));
+  QVERIFY(runtime->text().contains(QStringLiteral("立体声关")));
+}
+
+void TestPanels::audioPanelMicMuteEmits() {
+  AudioPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.micMuted = false;
+  panel.applyState(state);
+  auto* mute = panel.findChild<QCheckBox*>(QStringLiteral("micMuteCheck"));
+  QVERIFY(mute != nullptr);
+  QVERIFY(!mute->isChecked());
+  QSignalSpy spy(&panel, &AudioPanel::commandRequested);
+  mute->setChecked(true);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("set_audio_config"));
+  const QVariantMap params = spy.at(0).at(1).value<QVariantMap>();
+  QCOMPARE(params.value("key").toString(), QStringLiteral("mic_muted"));
+  QCOMPARE(params.value("value").toString(), QStringLiteral("on"));
+
+  state.micMuted = true;
+  panel.applyState(state);
+  QVERIFY(mute->isChecked());
+}
+
+void TestPanels::audioPanelVolumeDisabledWhenUnavailable() {
+  AudioPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.speakerVolumeAvailable = false;
+  panel.applyState(state);
+  auto* volume = panel.findChild<QSlider*>(QStringLiteral("volumeSlider"));
+  QVERIFY(volume != nullptr);
+  QVERIFY(!volume->isEnabled());
+
+  state.speakerVolumeAvailable = true;
+  panel.applyState(state);
+  QVERIFY(volume->isEnabled());
+}
+
+void TestPanels::audioPanelAdmWarning() {
+  AudioPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.hasDeviceModule = false;
+  panel.applyState(state);
+  auto* warning = panel.findChild<QLabel*>(QStringLiteral("admWarning"));
+  QVERIFY(warning != nullptr);
+  QVERIFY(!warning->isHidden());
+  QVERIFY(warning->text().contains(QStringLiteral("ADM")));
+
+  state.hasDeviceModule = true;
+  panel.applyState(state);
+  QVERIFY(warning->isHidden());
+}
+
+void TestPanels::audioPanelHasNoRefreshButton() {
+  AudioPanel panel;
+  QVERIFY(panel.findChild<QPushButton*>(QStringLiteral("audioRefresh")) ==
+          nullptr);
 }
 
 void TestPanels::videoInCallOnlyControls() {

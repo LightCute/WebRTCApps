@@ -72,6 +72,17 @@ def main():
         checker.check("空闲 audioOutId 非空",
                       bool(st.get("audio", {}).get("outId")),
                       str(st.get("audio")))
+        checker.check("空闲 设备名称回显",
+                      bool(st.get("audio", {}).get("inName")) and
+                      bool(st.get("audio", {}).get("outName")),
+                      str(st.get("audio")))
+        checker.check("空闲 ADM 可用",
+                      st.get("audio", {}).get("hasDeviceModule") is True,
+                      str(st.get("audio", {}).get("hasDeviceModule")))
+        checker.check("音量可用性字段",
+                      "volumeAvailable" in st.get("audio", {})
+                      .get("speaker", {}),
+                      str(st.get("audio", {}).get("speaker")))
         checker.check("空闲 audio_off disabled",
                       ui.read_json(s2).get("audio", {}).get("enabled") is False)
         checker.check("命令 set_audio_device/输出设备/audio_on/off",
@@ -94,6 +105,7 @@ def main():
         s2 = os.path.join(ui2.dir, "s2.json")
         s3 = os.path.join(ui2.dir, "s3.json")
         s4 = os.path.join(ui2.dir, "s4.json")
+        s5 = os.path.join(ui2.dir, "s5.json")
         rc = ui2.run([
             "wait 1200",
             "tab 2",
@@ -115,6 +127,10 @@ def main():
             "check agcCheck off",
             "wait 900",
             "dumpstate %s" % s4,
+            "check micMuteCheck on",
+            "wait 700",
+            "dumpstate %s" % s5,
+            "check micMuteCheck off",
             "exit 0",
         ])
         checker.check("扬声器控件 退出 0", rc == 0, "rc=%s" % rc)
@@ -158,6 +174,15 @@ def main():
                       str(st.get("audio")))
         checker.check("daemon audio_processing",
                       a.wait("audio_processing", timeout=5) is not None)
+        checker.check("命令 mic_muted on",
+                      any(e.get("cmd") == "set_audio_config" and
+                          (e.get("params") or {}).get("key") == "mic_muted" and
+                          (e.get("params") or {}).get("value") == "on"
+                          for e in commands), str(commands[-6:]))
+        st = ui2.read_json(s5)
+        checker.check("麦克风静音回显",
+                      st.get("audio", {}).get("micMuted") is True,
+                      str(st.get("audio", {}).get("micMuted")))
 
         # ---- 3. 通话中：audio_on、输入设备切换、周期统计 ----
         b.drain()
@@ -192,6 +217,12 @@ def main():
                       str(st.get("call")))
         checker.check("通话中 audio.enabled",
                       st.get("audio", {}).get("enabled") is True)
+        checker.check("通话中 采样率回显",
+                      st.get("audio", {}).get("recordingSampleRate", 0) > 0 and
+                      st.get("audio", {}).get("playoutSampleRate", 0) > 0,
+                      "rec=%s play=%s" %
+                      (st.get("audio", {}).get("recordingSampleRate"),
+                       st.get("audio", {}).get("playoutSampleRate")))
         checker.check("通话中 audio.stats 统计中",
                       st.get("audio", {}).get("stats", {})
                       .get("continuous") is True and
@@ -209,6 +240,33 @@ def main():
                              timeout=10) is not None)
         checker.check("对端收到 call_ended",
                       b.wait("signal_client.call_ended", timeout=10) is not None)
+
+        # ---- 4. 音频命令失败反馈（raw 命令台确定性触发） ----
+        ui4 = UiProcess("audio_fail", a.sock, server=cluster.server_arg(),
+                        client_name="robot01", auto_connect=True)
+        uis.append(ui4)
+        sf1 = os.path.join(ui4.dir, "fail_device.json")
+        sf2 = os.path.join(ui4.dir, "fail_config.json")
+        rc = ui4.run([
+            "wait 1500",
+            "set rawConsoleEdit set_audio_device no_such_device",
+            "click rawSendButton",
+            "wait 700",
+            "dumpstate %s" % sf1,
+            "set rawConsoleEdit set_audio_config unknown_key x",
+            "click rawSendButton",
+            "wait 700",
+            "dumpstate %s" % sf2,
+            "exit 0",
+        ])
+        checker.check("失败用例 退出 0", rc == 0, "rc=%s" % rc)
+        checker.check("device_not_found 反馈",
+                      "device_not_found" in
+                      ui4.read_json(sf1).get("lastError", ""),
+                      str(ui4.read_json(sf1).get("lastError")))
+        checker.check("audio_config usage 反馈",
+                      "usage" in ui4.read_json(sf2).get("lastError", ""),
+                      str(ui4.read_json(sf2).get("lastError")))
     finally:
         for proc in uis:
             proc.cleanup()

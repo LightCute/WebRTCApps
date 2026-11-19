@@ -12,7 +12,7 @@ class QPushButton;
 class QSlider;
 class QTimer;
 
-// 音频 tab：开关、输入/输出设备、扬声器、音量、APM、统计。
+// 音频 tab：开关、录音/播放设备与运行参数、麦克风静音、扬声器、AEC/NS/AGC。
 class AudioPanel : public QWidget {
   Q_OBJECT
 
@@ -32,6 +32,11 @@ class AudioPanel : public QWidget {
   QLabel* status_ = nullptr;
   QComboBox* input_ = nullptr;
   QComboBox* output_ = nullptr;
+  QLabel* in_info_ = nullptr;
+  QLabel* out_info_ = nullptr;
+  QLabel* runtime_info_ = nullptr;
+  QCheckBox* mic_mute_ = nullptr;
+  QLabel* adm_warning_ = nullptr;
   QPushButton* speaker_toggle_ = nullptr;
   QCheckBox* mute_ = nullptr;
   QSlider* volume_ = nullptr;

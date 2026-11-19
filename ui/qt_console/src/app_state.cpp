@@ -398,7 +398,10 @@ void AppState::apply(const QJsonObject& event) {
   } else if (name == "audio_status") {
     d.audioEnabled = event.value("enabled").toBool();
     d.audioInId = event.value("device_id").toString();
+    d.audioInName = event.value("device_name").toString();
     d.audioOutId = event.value("output_device_id").toString();
+    d.audioOutName = event.value("output_device_name").toString();
+    d.hasDeviceModule = event.value("has_device_module").toBool(true);
     d.speakerEnabled = event.value("speaker_enabled").toBool(true);
     d.speakerMuted = event.value("speaker_muted").toBool(false);
     d.aec = event.value("aec").toBool(true);
@@ -478,9 +481,20 @@ void AppState::apply(const QJsonObject& event) {
     d.audioConfigJson = event;
     const QJsonObject dev = event.value("device").toObject();
     d.speakerVolume = dev.value("speaker_volume").toInt();
+    d.speakerVolumeAvailable =
+        dev.value("speaker_volume_available").toBool(true);
+    d.speakerMuteAvailable =
+        dev.value("speaker_mute_available").toBool(true);
     d.micMuted = dev.value("mic_muted").toBool();
     d.speakerEnabled = dev.value("speaker_enabled").toBool(d.speakerEnabled);
     d.speakerMuted = dev.value("speaker_muted").toBool(d.speakerMuted);
+    d.audioInName = dev.value("device_name").toString(d.audioInName);
+    d.hasDeviceModule =
+        dev.value("has_device_module").toBool(d.hasDeviceModule);
+    d.recordingSampleRate = dev.value("recording_sample_rate").toInt();
+    d.playoutSampleRate = dev.value("playout_sample_rate").toInt();
+    d.stereoRecording = dev.value("stereo_recording").toBool(false);
+    d.stereoPlayout = dev.value("stereo_playout").toBool(false);
     const QJsonObject proc = event.value("processing").toObject();
     d.aec = proc.value("echo_canceller").toObject().value("enabled").toBool(
         d.aec);
@@ -644,6 +658,8 @@ QJsonObject AppState::snapshot() const {
   speaker["enabled"] = data_.speakerEnabled;
   speaker["muted"] = data_.speakerMuted;
   speaker["volume"] = data_.speakerVolume;
+  speaker["volumeAvailable"] = data_.speakerVolumeAvailable;
+  speaker["muteAvailable"] = data_.speakerMuteAvailable;
 
   QJsonObject audio;
   audio["enabled"] = data_.audioEnabled;
@@ -652,7 +668,15 @@ QJsonObject AppState::snapshot() const {
   audio["ns"] = data_.ns;
   audio["agc"] = data_.agc;
   audio["inId"] = data_.audioInId;
+  audio["inName"] = data_.audioInName;
   audio["outId"] = data_.audioOutId;
+  audio["outName"] = data_.audioOutName;
+  audio["hasDeviceModule"] = data_.hasDeviceModule;
+  audio["micMuted"] = data_.micMuted;
+  audio["recordingSampleRate"] = data_.recordingSampleRate;
+  audio["playoutSampleRate"] = data_.playoutSampleRate;
+  audio["stereoRecording"] = data_.stereoRecording;
+  audio["stereoPlayout"] = data_.stereoPlayout;
 
   QJsonObject audio_in;
   audio_in["present"] = data_.audioInbound.present;

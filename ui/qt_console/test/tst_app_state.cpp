@@ -51,6 +51,7 @@ class TestAppState : public QObject {
   void ipcDisconnectKeepsCallUnknown();
   void snapshotIncludesLinkState();
   void videoParamsRecordDeviceAndFormat();
+  void audioStatusAndConfigRecordDetails();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -494,6 +495,49 @@ void TestAppState::videoParamsRecordDeviceAndFormat() {
   QCOMPARE(local.value("slotSize").toInt(), 4194304);
   QCOMPARE(local.value("slots").toInt(), 8);
   QVERIFY(local.value("ready").toBool());
+}
+
+void TestAppState::audioStatusAndConfigRecordDetails() {
+  AppState state;
+  state.apply(Ev(R"({"event":"audio_status","enabled":true,
+      "device_id":"alsa_input.usb","device_name":"USB MIC",
+      "in_call":true,"aec":true,"ns":true,"agc":true,
+      "has_device_module":false,"output_device_id":"alsa_output.hdmi",
+      "output_device_name":"HDMI","speaker_enabled":true,
+      "speaker_muted":false})"));
+  QCOMPARE(state.data().audioInName, QStringLiteral("USB MIC"));
+  QCOMPARE(state.data().audioOutName, QStringLiteral("HDMI"));
+  QVERIFY(!state.data().hasDeviceModule);
+
+  state.apply(Ev(R"({"event":"audio_config","processing":{},
+      "source":{},"pending_source":[],
+      "device":{"device_id":"alsa_input.usb","device_name":"USB MIC",
+                "in_call":true,"has_device_module":false,"mic_muted":true,
+                "speaker_volume_available":false,
+                "speaker_volume":40,"speaker_mute_available":true,
+                "speaker_muted":false,"speaker_enabled":true,
+                "recording_sample_rate":48000,
+                "playout_sample_rate":44100,
+                "stereo_recording":true,"stereo_playout":false}})"));
+  QVERIFY(state.data().micMuted);
+  QCOMPARE(state.data().recordingSampleRate, 48000);
+  QCOMPARE(state.data().playoutSampleRate, 44100);
+  QVERIFY(state.data().stereoRecording);
+  QVERIFY(!state.data().stereoPlayout);
+  QVERIFY(!state.data().speakerVolumeAvailable);
+
+  const QJsonObject audio = Sub(state, "audio");
+  QCOMPARE(audio.value("inName").toString(), QStringLiteral("USB MIC"));
+  QCOMPARE(audio.value("outName").toString(), QStringLiteral("HDMI"));
+  QCOMPARE(audio.value("hasDeviceModule").toBool(), false);
+  QCOMPARE(audio.value("micMuted").toBool(), true);
+  QCOMPARE(audio.value("recordingSampleRate").toInt(), 48000);
+  QCOMPARE(audio.value("playoutSampleRate").toInt(), 44100);
+  QCOMPARE(audio.value("stereoRecording").toBool(), true);
+  QCOMPARE(audio.value("stereoPlayout").toBool(), false);
+  const QJsonObject speaker = audio.value("speaker").toObject();
+  QCOMPARE(speaker.value("volumeAvailable").toBool(), false);
+  QCOMPARE(speaker.value("muteAvailable").toBool(), true);
 }
 
 QTEST_MAIN(TestAppState)

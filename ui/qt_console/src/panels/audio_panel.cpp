@@ -13,6 +13,50 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+namespace {
+
+QString AvailabilityText(const QString& availability) {
+  if (availability == "yes") return QStringLiteral("可用");
+  if (availability == "no") return QStringLiteral("不可用");
+  return QStringLiteral("未知");
+}
+
+const AudioDeviceInfo* FindDevice(const QVector<AudioDeviceInfo>& devices,
+                                  const QString& id) {
+  for (const auto& device : devices) {
+    if (device.id == id) return &device;
+  }
+  return nullptr;
+}
+
+QString DeviceInfoText(const QString& name, const QString& id,
+                       const QVector<AudioDeviceInfo>& devices,
+                       bool is_output) {
+  QString text = QStringLiteral("当前：");
+  const bool system_default = id.isEmpty() || (is_output && id == "default");
+  if (system_default) {
+    text += is_output ? QStringLiteral("系统默认输出")
+                      : QStringLiteral("系统默认");
+    return text;
+  }
+  text += name.isEmpty() ? QStringLiteral("–") : name;
+  text += QStringLiteral(" · ") + id;
+  const AudioDeviceInfo* device = FindDevice(devices, id);
+  text += QStringLiteral(" · ") +
+          (device != nullptr ? AvailabilityText(device->availability)
+                             : QStringLiteral("未知"));
+  if (is_output && device != nullptr && device->isDefault) {
+    text += QStringLiteral(" · 系统默认设备");
+  }
+  return text;
+}
+
+QString RateText(int hz) {
+  return hz > 0 ? QStringLiteral("%1Hz").arg(hz) : QStringLiteral("–");
+}
+
+}  // namespace
+
 AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(8, 8, 8, 8);
@@ -25,19 +69,50 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
       " background:#161B22; border:1px solid #2B3542; border-radius:4px; }");
   layout->addWidget(status_);
 
-  toggle_ = new QPushButton(QStringLiteral("开启音频"), this);
+  auto* audio_box = new QGroupBox(QStringLiteral("音频设置"), this);
+  auto* audio_layout = new QVBoxLayout(audio_box);
+  toggle_ = new QPushButton(QStringLiteral("开启音频"), audio_box);
   toggle_->setObjectName(QStringLiteral("audioToggle"));
-  layout->addWidget(toggle_);
+  audio_layout->addWidget(toggle_, 0, Qt::AlignLeft);
 
-  auto* device_box = new QGroupBox(QStringLiteral("设备"), this);
-  auto* device_form = new QFormLayout(device_box);
-  input_ = new QComboBox(device_box);
+  auto* device_form = new QFormLayout();
+  input_ = new QComboBox(audio_box);
   input_->setObjectName(QStringLiteral("audioInCombo"));
-  output_ = new QComboBox(device_box);
-  output_->setObjectName(QStringLiteral("audioOutCombo"));
   device_form->addRow(QStringLiteral("录音"), input_);
+  in_info_ = new QLabel(audio_box);
+  in_info_->setObjectName(QStringLiteral("audioInInfo"));
+  in_info_->setWordWrap(true);
+  in_info_->setStyleSheet("QLabel { color:#8B98A5; }");
+  device_form->addRow(QString(), in_info_);
+
+  output_ = new QComboBox(audio_box);
+  output_->setObjectName(QStringLiteral("audioOutCombo"));
   device_form->addRow(QStringLiteral("播放"), output_);
-  layout->addWidget(device_box);
+  out_info_ = new QLabel(audio_box);
+  out_info_->setObjectName(QStringLiteral("audioOutInfo"));
+  out_info_->setWordWrap(true);
+  out_info_->setStyleSheet("QLabel { color:#8B98A5; }");
+  device_form->addRow(QString(), out_info_);
+  audio_layout->addLayout(device_form);
+
+  runtime_info_ = new QLabel(audio_box);
+  runtime_info_->setObjectName(QStringLiteral("audioRuntime"));
+  runtime_info_->setWordWrap(true);
+  runtime_info_->setStyleSheet("QLabel { color:#8B98A5; }");
+  audio_layout->addWidget(runtime_info_);
+
+  mic_mute_ = new QCheckBox(
+      QStringLiteral("麦克风静音（发送静音，设备不关闭）"), audio_box);
+  mic_mute_->setObjectName(QStringLiteral("micMuteCheck"));
+  audio_layout->addWidget(mic_mute_);
+
+  adm_warning_ = new QLabel(
+      QStringLiteral("⚠ ADM 不可用：当前为 dummy 设备，无真实采集"), audio_box);
+  adm_warning_->setObjectName(QStringLiteral("admWarning"));
+  adm_warning_->setWordWrap(true);
+  adm_warning_->setStyleSheet("QLabel { color:#F85149; }");
+  audio_layout->addWidget(adm_warning_);
+  layout->addWidget(audio_box);
 
   auto* speaker_box = new QGroupBox(QStringLiteral("扬声器"), this);
   auto* speaker_layout = new QVBoxLayout(speaker_box);
@@ -77,10 +152,6 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
   apm_row->addWidget(agc_);
   apm_row->addStretch(1);
   layout->addWidget(apm_box);
-
-  auto* refresh = new QPushButton(QStringLiteral("刷新设备与状态"), this);
-  refresh->setObjectName(QStringLiteral("audioRefresh"));
-  layout->addWidget(refresh);
   layout->addStretch(1);
 
   volume_timer_ = new QTimer(this);
@@ -103,6 +174,12 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
             const QString id = output_->currentData().toString();
             if (!id.isEmpty()) Emit("set_audio_output_device", {{"id", id}});
           });
+  connect(mic_mute_, &QCheckBox::toggled, this, [this](bool muted) {
+    if (syncing_) return;
+    Emit("set_audio_config",
+         {{"key", QStringLiteral("mic_muted")},
+          {"value", muted ? QStringLiteral("on") : QStringLiteral("off")}});
+  });
   connect(speaker_toggle_, &QPushButton::clicked, this, [this] {
     Emit(speaker_enabled_ ? "speaker_off" : "speaker_on");
   });
@@ -132,12 +209,6 @@ AudioPanel::AudioPanel(QWidget* parent) : QWidget(parent) {
     if (syncing_) return;
     Emit("set_audio_processing", {{"flag", QStringLiteral("agc")},
                                   {"enabled", on}});
-  });
-  connect(refresh, &QPushButton::clicked, this, [this] {
-    Emit("get_audio_devices");
-    Emit("get_audio_output_devices");
-    Emit("get_audio_status");
-    Emit("get_audio_config");
   });
 
   applyState(AppStateData{});
@@ -188,6 +259,21 @@ void AudioPanel::applyState(const AppStateData& state) {
   int out_index = output_->findData(out_current);
   output_->setCurrentIndex(out_index >= 0 ? out_index : 0);
 
+  in_info_->setText(DeviceInfoText(state.audioInName, state.audioInId,
+                                   state.audioInDevices, false));
+  out_info_->setText(DeviceInfoText(state.audioOutName, state.audioOutId,
+                                    state.audioOutDevices, true));
+  runtime_info_->setText(
+      QStringLiteral("运行参数：录音 %1 · 立体声%2    播放 %3 · 立体声%4")
+          .arg(RateText(state.recordingSampleRate))
+          .arg(state.stereoRecording ? QStringLiteral("开")
+                                     : QStringLiteral("关"))
+          .arg(RateText(state.playoutSampleRate))
+          .arg(state.stereoPlayout ? QStringLiteral("开")
+                                   : QStringLiteral("关")));
+  mic_mute_->setChecked(state.micMuted);
+  adm_warning_->setVisible(!state.hasDeviceModule);
+
   speaker_toggle_->setText(speaker_enabled_ ? QStringLiteral("关闭扬声器")
                                             : QStringLiteral("开启扬声器"));
   mute_->setChecked(state.speakerMuted);
@@ -202,20 +288,30 @@ void AudioPanel::applyState(const AppStateData& state) {
 
   input_->setEnabled(socket_connected_);
   output_->setEnabled(socket_connected_);
+  mic_mute_->setEnabled(socket_connected_);
   speaker_toggle_->setEnabled(socket_connected_);
-  mute_->setEnabled(socket_connected_);
-  volume_->setEnabled(socket_connected_);
+  mute_->setEnabled(socket_connected_ && state.speakerMuteAvailable);
+  volume_->setEnabled(socket_connected_ && state.speakerVolumeAvailable);
+  if (!state.speakerVolumeAvailable) {
+    volume_->setToolTip(QStringLiteral("当前平台不支持调节音量"));
+  } else {
+    volume_->setToolTip(QString());
+  }
   aec_->setEnabled(socket_connected_);
   ns_->setEnabled(socket_connected_);
   agc_->setEnabled(socket_connected_);
 
   QString text = audio_enabled_ ? QStringLiteral("音频已开启")
                                 : QStringLiteral("音频已关闭");
-  if (!state.audioInId.isEmpty()) {
-    text += QStringLiteral(" · 录音 %1").arg(state.audioInId);
+  const QString in_label =
+      state.audioInName.isEmpty() ? state.audioInId : state.audioInName;
+  if (!in_label.isEmpty()) {
+    text += QStringLiteral(" · 录音 %1").arg(in_label);
   }
-  if (!state.audioOutId.isEmpty()) {
-    text += QStringLiteral(" · 播放 %1").arg(state.audioOutId);
+  const QString out_label =
+      state.audioOutName.isEmpty() ? state.audioOutId : state.audioOutName;
+  if (!out_label.isEmpty()) {
+    text += QStringLiteral(" · 播放 %1").arg(out_label);
   }
   if (!speaker_enabled_) {
     text += QStringLiteral(" · 扬声器关闭");

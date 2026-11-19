@@ -215,13 +215,23 @@ struct AppStateData {
   // 音频
   bool audioEnabled = false;
   QString audioInId;
+  QString audioInName;
   QString audioOutId;
+  QString audioOutName;
+  // 平台 ADM 是否可用；false 表示回退 dummy、无真实采集。
+  bool hasDeviceModule = true;
   QVector<AudioDeviceInfo> audioInDevices;
   QVector<AudioDeviceInfo> audioOutDevices;
   bool speakerEnabled = true;
   bool speakerMuted = false;
   int speakerVolume = 0;
+  bool speakerVolumeAvailable = true;
+  bool speakerMuteAvailable = true;
   bool micMuted = false;
+  int recordingSampleRate = 0;
+  int playoutSampleRate = 0;
+  bool stereoRecording = false;
+  bool stereoPlayout = false;
   bool aec = true;
   bool ns = true;
   bool agc = true;
