@@ -4,13 +4,14 @@
 #include <QString>
 #include <QWidget>
 
+class QFrame;
 class QLabel;
 class QPushButton;
 class QTimer;
 class ShmVideoSource;
 class VideoWidget;
 
-// 视频舞台：remote 主画面 + local PiP，直接从后端 SHM 段读帧渲染。
+// 视频舞台：主画面铺满 + 另一路作为右下角 PiP，可一键交换主/副。
 // 两个通道各自可开关，默认开启；关闭时不读 SHM。
 class VideoStage : public QWidget {
   Q_OBJECT
@@ -41,15 +42,25 @@ class VideoStage : public QWidget {
   bool remoteRenderEnabled() const { return remote_on_; }
   bool localRenderEnabled() const { return local_on_; }
 
+  // 当前主画面通道：remote / local（单路可用时自动成为主画面）。
+  QString mainChannel() const;
+  void swapViews();
+
   ChannelStats remoteStats() const { return remote_stats_; }
   ChannelStats localStats() const { return local_stats_; }
 
  signals:
   void copyRequested(const QString& text);
 
+ protected:
+  void resizeEvent(QResizeEvent* event) override;
+
  private:
+  bool EffectiveLocalIsMain() const;
   void ApplySources();
   void UpdateVisibility();
+  void UpdateLayout();
+  void UpdateOverlayText();
   void Tick();
 
   ShmVideoSource* remote_source_ = nullptr;
@@ -58,10 +69,12 @@ class VideoStage : public QWidget {
   VideoWidget* local_view_ = nullptr;
   QLabel* remote_placeholder_ = nullptr;
   QLabel* local_placeholder_ = nullptr;
-  QLabel* remote_name_ = nullptr;
-  QLabel* local_name_ = nullptr;
-  QPushButton* remote_copy_ = nullptr;
-  QPushButton* local_copy_ = nullptr;
+  QFrame* pip_frame_ = nullptr;
+  QLabel* pip_tag_ = nullptr;
+  QLabel* status_label_ = nullptr;
+  QWidget* controls_ = nullptr;
+  QPushButton* swap_button_ = nullptr;
+  QPushButton* copy_button_ = nullptr;
   QTimer* tick_timer_ = nullptr;
 
   QString remote_shm_;
@@ -72,6 +85,7 @@ class VideoStage : public QWidget {
   bool local_ready_ = false;
   bool remote_on_ = true;
   bool local_on_ = true;
+  bool local_is_main_ = false;
   ChannelStats remote_stats_;
   ChannelStats local_stats_;
 };

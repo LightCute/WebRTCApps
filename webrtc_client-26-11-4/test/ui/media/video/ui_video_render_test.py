@@ -48,7 +48,8 @@ def main():
                        env={"XDG_CONFIG_HOME": config_dir})
         uis.append(ui)
         paths = {key: os.path.join(ui.dir, "%s.json" % key)
-                 for key in ("s0", "s1", "s2", "s3", "s4", "s5", "s6")}
+                 for key in ("s0", "s1", "s1b", "s2", "s3", "s4", "s5",
+                             "s6")}
         rc = ui.run([
             "wait 1500",
             "tab 3",
@@ -63,6 +64,11 @@ def main():
             "click videoToggle",
             "wait 4000",
             "dumpstate %s" % paths["s1"],
+            "click swapViewsButton",
+            "wait 700",
+            "dumpstate %s" % paths["s1b"],
+            "click swapViewsButton",
+            "wait 400",
             "check renderLocalCheck off",
             "wait 400",
             "dumpstate %s" % paths["s2"],
@@ -98,6 +104,16 @@ def main():
         checker.check("远端渲染尺寸",
                       render.get("remote", {}).get("width", 0) > 0,
                       str(render.get("remote")))
+        checker.check("默认主画面为远端",
+                      render.get("mainChannel") == "remote", str(render))
+
+        st = ui.read_json(paths["s1b"])
+        render = st.get("video", {}).get("render", {})
+        checker.check("交换后主画面为本地",
+                      render.get("mainChannel") == "local", str(render))
+        checker.check("交换后双通道仍渲染",
+                      frames(st, "local") > 0 and frames(st, "remote") > 0,
+                      str(render))
 
         st = ui.read_json(paths["s2"])
         render = st.get("video", {}).get("render", {})

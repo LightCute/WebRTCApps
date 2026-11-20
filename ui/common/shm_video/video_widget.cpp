@@ -38,6 +38,22 @@ void VideoWidget::setStale(bool stale, int stale_ms) {
   update();
 }
 
+void VideoWidget::setCompact(bool compact) {
+  if (compact_ == compact) return;
+  compact_ = compact;
+  update();
+}
+
+void VideoWidget::setWaitingText(const QString& text) {
+  waiting_text_ = text;
+  update();
+}
+
+void VideoWidget::setNoSignalText(const QString& text) {
+  no_signal_text_ = text;
+  update();
+}
+
 void VideoWidget::paintEvent(QPaintEvent* /*event*/) {
   QPainter painter(this);
   painter.fillRect(rect(), Qt::black);
@@ -49,21 +65,24 @@ void VideoWidget::paintEvent(QPaintEvent* /*event*/) {
                        scaled.height());
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     painter.drawImage(target, frame_);
-  } else {
+  } else if (!waiting_text_.isEmpty()) {
     painter.setPen(Qt::gray);
-    painter.drawText(rect(), Qt::AlignCenter, "waiting for video...");
+    painter.drawText(rect(), Qt::AlignCenter, waiting_text_);
   }
 
   if (stale_) {
     painter.fillRect(rect(), QColor(0, 0, 0, 170));
     QFont big = painter.font();
-    big.setPointSize(22);
+    big.setPointSize(compact_ ? 16 : 22);
     painter.setFont(big);
     painter.setPen(Qt::white);
     painter.drawText(rect(), Qt::AlignCenter,
-                     QString("NO SIGNAL\n%1 s")
+                     QString("%1\n%2 s")
+                         .arg(no_signal_text_)
                          .arg(stale_ms_ / 1000.0, 0, 'f', 1));
   }
+
+  if (compact_) return;
 
   painter.setPen(Qt::white);
   QFont font = painter.font();

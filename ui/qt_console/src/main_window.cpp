@@ -582,6 +582,7 @@ QJsonObject MainWindow::BuildStateJson() const {
   QJsonObject render = video.value("render").toObject();
   render["remoteEnabled"] = video_stage_->remoteRenderEnabled();
   render["localEnabled"] = video_stage_->localRenderEnabled();
+  render["mainChannel"] = video_stage_->mainChannel();
   auto merge_render_stats = [](QJsonObject target,
                                const VideoStage::ChannelStats& stats) {
     target["attached"] = stats.attached;

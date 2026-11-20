@@ -1,23 +1,31 @@
 #include "video_stage.h"
 
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #include "shm_video_source.h"
 #include "video_widget.h"
 
 namespace {
 
-QLabel* MakePlaceholder(const QString& text, const char* object_name) {
-  auto* label = new QLabel(text);
+constexpr int kPipMargin = 16;
+constexpr int kOverlayMargin = 12;
+
+QLabel* MakeOverlayLabel(const QString& text, const char* object_name,
+                         QWidget* parent) {
+  auto* label = new QLabel(text, parent);
   label->setObjectName(QString::fromLatin1(object_name));
-  label->setAlignment(Qt::AlignCenter);
-  label->setWordWrap(true);
-  label->setStyleSheet("QLabel { color:#8B98A5; }");
+  label->setStyleSheet(
+      "QLabel { color:#C9D1D9; background:rgba(11,14,18,205);"
+      " border-radius:6px; padding:3px 8px; font-size:12px; }");
   return label;
 }
 
@@ -26,94 +34,92 @@ QLabel* MakePlaceholder(const QString& text, const char* object_name) {
 VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   setObjectName(QStringLiteral("videoStage"));
   setMinimumSize(480, 270);
-  setStyleSheet(
-      "QWidget#videoStage { background:#0B0E12; border:1px solid #2B3542; }");
-  auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(8, 8, 8, 8);
-  layout->setSpacing(6);
-
-  auto* title = new QLabel(QStringLiteral("REMOTE VIDEO"), this);
-  title->setStyleSheet("QLabel { color:#8B98A5; }");
-  layout->addWidget(title);
-
-  auto* remote_holder = new QWidget(this);
-  auto* remote_layout = new QVBoxLayout(remote_holder);
-  remote_layout->setContentsMargins(0, 0, 0, 0);
-  remote_layout->setSpacing(0);
-  remote_view_ = new VideoWidget(remote_holder);
-  remote_view_->setObjectName(QStringLiteral("remoteVideo"));
-  remote_view_->setMinimumSize(0, 0);
-  remote_placeholder_ = MakePlaceholder(
-      QStringLiteral("未接入 —— 等待后端渲染段"), "remoteStageText");
-  remote_layout->addWidget(remote_view_, 1);
-  remote_layout->addWidget(remote_placeholder_, 1);
-  layout->addWidget(remote_holder, 1);
-
-  auto* remote_row = new QHBoxLayout();
-  remote_name_ = new QLabel(QStringLiteral("remote  未接入"), this);
-  remote_name_->setObjectName(QStringLiteral("remoteShmName"));
-  remote_name_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
-  remote_name_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  remote_copy_ = new QPushButton(QStringLiteral("复制段名"), this);
-  remote_copy_->setObjectName(QStringLiteral("remoteCopy"));
-  remote_copy_->setVisible(false);
-  remote_row->addWidget(remote_name_, 1);
-  remote_row->addWidget(remote_copy_);
-  layout->addLayout(remote_row);
-
-  auto* pip_row = new QHBoxLayout();
-  pip_row->addStretch(1);
-  auto* pip = new QWidget(this);
-  auto* pip_layout = new QVBoxLayout(pip);
-  pip_layout->setContentsMargins(4, 4, 4, 4);
-  pip_layout->setSpacing(2);
-  local_view_ = new VideoWidget(pip);
-  local_view_->setObjectName(QStringLiteral("localVideo"));
-  local_view_->setMinimumSize(0, 0);
-  local_placeholder_ =
-      MakePlaceholder(QStringLiteral("本地画面关闭"), "localPipText");
-  pip_layout->addWidget(local_view_, 1);
-  pip_layout->addWidget(local_placeholder_, 1);
-  local_name_ = new QLabel(QStringLiteral("local  未接入"), pip);
-  local_name_->setObjectName(QStringLiteral("localShmName"));
-  local_name_->setStyleSheet("QLabel { color:#8B98A5; font-size:11px; }");
-  local_name_->setWordWrap(true);
-  local_copy_ = new QPushButton(QStringLiteral("复制"), pip);
-  local_copy_->setObjectName(QStringLiteral("localCopy"));
-  local_copy_->setVisible(false);
-  pip_layout->addWidget(local_name_);
-  pip_layout->addWidget(local_copy_);
-  pip->setMinimumSize(240, 150);
-  pip->setMaximumSize(360, 220);
-  pip->setStyleSheet(
-      "QWidget { background:#0F1216; border:1px solid #2B3542; }");
-  pip_row->addWidget(pip);
-  layout->addLayout(pip_row);
+  setStyleSheet("QWidget#videoStage { background:#0B0E12; }");
 
   remote_source_ = new ShmVideoSource(this);
   local_source_ = new ShmVideoSource(this);
+
+  remote_view_ = new VideoWidget(this);
+  remote_view_->setObjectName(QStringLiteral("remoteVideo"));
+  remote_view_->setMinimumSize(0, 0);
+  remote_view_->setCompact(true);
+  remote_view_->setWaitingText(QStringLiteral("等待首帧…"));
+  remote_view_->setNoSignalText(QStringLiteral("无信号"));
+  local_view_ = new VideoWidget(this);
+  local_view_->setObjectName(QStringLiteral("localVideo"));
+  local_view_->setMinimumSize(0, 0);
+  local_view_->setCompact(true);
+  local_view_->setWaitingText(QStringLiteral("等待首帧…"));
+  local_view_->setNoSignalText(QStringLiteral("无信号"));
+
+  remote_placeholder_ = new QLabel(QStringLiteral("等待后端渲染段"), this);
+  remote_placeholder_->setObjectName(QStringLiteral("remoteStageText"));
+  remote_placeholder_->setAlignment(Qt::AlignCenter);
+  remote_placeholder_->setWordWrap(true);
+  remote_placeholder_->setStyleSheet("QLabel { color:#8B98A5; font-size:14px; }");
+  local_placeholder_ = new QLabel(QStringLiteral("本地未接入"), this);
+  local_placeholder_->setObjectName(QStringLiteral("localPipText"));
+  local_placeholder_->setAlignment(Qt::AlignCenter);
+  local_placeholder_->setWordWrap(true);
+  local_placeholder_->setStyleSheet("QLabel { color:#8B98A5; font-size:12px; }");
+
+  pip_frame_ = new QFrame(this);
+  pip_frame_->setObjectName(QStringLiteral("pipFrame"));
+  pip_frame_->setAttribute(Qt::WA_TransparentForMouseEvents);
+  pip_frame_->setStyleSheet(
+      "QFrame#pipFrame { background:transparent;"
+      " border:1px solid #3A4656; border-radius:8px; }");
+
+  pip_tag_ = MakeOverlayLabel(QStringLiteral("本地"), "pipTag", this);
+  pip_tag_->setStyleSheet(
+      "QLabel { color:#C9D1D9; background:rgba(11,14,18,190);"
+      " border-radius:4px; padding:1px 6px; font-size:11px; }");
+
+  status_label_ =
+      MakeOverlayLabel(QStringLiteral("等待画面"), "stageStatus", this);
+
+  controls_ = new QWidget(this);
+  controls_->setObjectName(QStringLiteral("stageControls"));
+  controls_->setStyleSheet(
+      "QWidget#stageControls { background:rgba(11,14,18,200);"
+      " border-radius:6px; }");
+  auto* controls_layout = new QHBoxLayout(controls_);
+  controls_layout->setContentsMargins(6, 3, 6, 3);
+  controls_layout->setSpacing(6);
+  swap_button_ = new QPushButton(QStringLiteral("交换"), controls_);
+  swap_button_->setObjectName(QStringLiteral("swapViewsButton"));
+  swap_button_->setFlat(true);
+  swap_button_->setStyleSheet(
+      "QPushButton { color:#C9D1D9; border:1px solid #3A4656;"
+      " border-radius:4px; padding:1px 8px; }"
+      "QPushButton:hover { background:#1D252F; }");
+  copy_button_ = new QPushButton(QStringLiteral("复制段名"), controls_);
+  copy_button_->setObjectName(QStringLiteral("copyShmButton"));
+  copy_button_->setFlat(true);
+  copy_button_->setStyleSheet(
+      "QPushButton { color:#C9D1D9; border:1px solid #3A4656;"
+      " border-radius:4px; padding:1px 8px; }"
+      "QPushButton:hover { background:#1D252F; }");
+  controls_layout->addWidget(swap_button_);
+  controls_layout->addWidget(copy_button_);
+
   tick_timer_ = new QTimer(this);
   tick_timer_->setInterval(16);  // ~60fps；latest-frame 模型自动丢帧。
   connect(tick_timer_, &QTimer::timeout, this, &VideoStage::Tick);
   tick_timer_->start();
 
-  connect(remote_copy_, &QPushButton::clicked, this, [this] {
-    emit copyRequested(remote_shm_);
-  });
-  connect(local_copy_, &QPushButton::clicked, this, [this] {
-    emit copyRequested(local_shm_);
+  connect(swap_button_, &QPushButton::clicked, this, &VideoStage::swapViews);
+  connect(copy_button_, &QPushButton::clicked, this, [this] {
+    emit copyRequested(EffectiveLocalIsMain() ? local_shm_ : remote_shm_);
   });
 
   UpdateVisibility();
+  UpdateLayout();
 }
 
 void VideoStage::setRemoteChannel(const QString& shmName, bool ready) {
   remote_shm_ = shmName;
   remote_ready_ = ready;
-  remote_name_->setText(shmName.isEmpty()
-                            ? QStringLiteral("未接入")
-                            : QStringLiteral("remote  %1").arg(shmName));
-  remote_copy_->setVisible(!shmName.isEmpty());
   ApplySources();
   UpdateVisibility();
 }
@@ -123,10 +129,6 @@ void VideoStage::clearRemote() { setRemoteChannel(QString(), false); }
 void VideoStage::setLocalChannel(const QString& shmName, bool ready) {
   local_shm_ = shmName;
   local_ready_ = ready;
-  local_name_->setText(shmName.isEmpty()
-                           ? QStringLiteral("local  未接入")
-                           : QStringLiteral("local  %1").arg(shmName));
-  local_copy_->setVisible(!shmName.isEmpty());
   ApplySources();
   UpdateVisibility();
 }
@@ -143,6 +145,25 @@ void VideoStage::setLocalRenderEnabled(bool on) {
   local_on_ = on;
   ApplySources();
   UpdateVisibility();
+}
+
+bool VideoStage::EffectiveLocalIsMain() const {
+  const bool remote_live = remote_on_ && !remote_shm_.isEmpty();
+  const bool local_live = local_on_ && !local_shm_.isEmpty();
+  if (!remote_live && local_live) return true;
+  if (remote_live && !local_live) return false;
+  return local_is_main_;
+}
+
+QString VideoStage::mainChannel() const {
+  return EffectiveLocalIsMain() ? QStringLiteral("local")
+                                : QStringLiteral("remote");
+}
+
+void VideoStage::swapViews() {
+  local_is_main_ = !local_is_main_;
+  UpdateVisibility();
+  UpdateLayout();
 }
 
 void VideoStage::ApplySources() {
@@ -166,27 +187,120 @@ void VideoStage::ApplySources() {
 }
 
 void VideoStage::UpdateVisibility() {
+  const bool local_main = EffectiveLocalIsMain();
   const bool remote_live = remote_on_ && !remote_shm_.isEmpty();
-  remote_view_->setVisible(remote_live);
-  remote_placeholder_->setVisible(!remote_live);
-  if (!remote_on_) {
-    remote_placeholder_->setText(QStringLiteral("远端渲染已关闭"));
-  } else if (remote_shm_.isEmpty()) {
-    remote_placeholder_->setText(QStringLiteral("未接入 —— 等待后端渲染段"));
-  } else {
-    remote_placeholder_->setText(QStringLiteral("等待首帧…"));
-  }
-
   const bool local_live = local_on_ && !local_shm_.isEmpty();
-  local_view_->setVisible(local_live);
-  local_placeholder_->setVisible(!local_live);
-  if (!local_on_) {
-    local_placeholder_->setText(QStringLiteral("本地渲染已关闭"));
-  } else if (local_shm_.isEmpty()) {
-    local_placeholder_->setText(QStringLiteral("本地未接入"));
-  } else {
-    local_placeholder_->setText(QStringLiteral("等待首帧…"));
+
+  VideoWidget* main_view = local_main ? local_view_ : remote_view_;
+  VideoWidget* pip_view = local_main ? remote_view_ : local_view_;
+  QLabel* main_placeholder = local_main ? local_placeholder_ : remote_placeholder_;
+  QLabel* pip_placeholder = local_main ? remote_placeholder_ : local_placeholder_;
+  const bool main_live = local_main ? local_live : remote_live;
+  const bool pip_live = local_main ? remote_live : local_live;
+  const bool main_on = local_main ? local_on_ : remote_on_;
+  const bool pip_on = local_main ? remote_on_ : local_on_;
+  const bool main_has = local_main ? !local_shm_.isEmpty()
+                                   : !remote_shm_.isEmpty();
+
+  main_view->setVisible(main_live);
+  main_placeholder->setVisible(!main_live);
+  pip_view->setVisible(pip_live);
+  // 副画面不可用时直接隐藏（不占位、不改变主画面布局）。
+  pip_placeholder->setVisible(false);
+
+  QString main_text = local_main ? QStringLiteral("本地未接入")
+                                 : QStringLiteral("等待后端渲染段");
+  if (!main_on) {
+    main_text = local_main ? QStringLiteral("本地渲染已关闭")
+                           : QStringLiteral("远端渲染已关闭");
+  } else if (!main_has) {
+    main_text = local_main ? QStringLiteral("本地未接入")
+                           : QStringLiteral("等待后端渲染段");
   }
+  main_placeholder->setText(main_text);
+
+  QString pip_text = local_main ? QStringLiteral("等待后端渲染段")
+                                : QStringLiteral("本地未接入");
+  if (!pip_on) {
+    pip_text = local_main ? QStringLiteral("远端渲染已关闭")
+                          : QStringLiteral("本地渲染已关闭");
+  } else if ((local_main && remote_shm_.isEmpty()) ||
+             (!local_main && local_shm_.isEmpty())) {
+    pip_text = local_main ? QStringLiteral("等待后端渲染段")
+                          : QStringLiteral("本地未接入");
+  }
+  pip_placeholder->setText(pip_text);
+
+  const bool both_live = remote_live && local_live;
+  swap_button_->setVisible(both_live);
+  pip_frame_->setVisible(pip_live);
+  pip_tag_->setVisible(pip_live);
+  pip_tag_->setText(local_main ? QStringLiteral("远端") : QStringLiteral("本地"));
+  copy_button_->setVisible(main_has);
+  controls_->setVisible(!swap_button_->isHidden() || !copy_button_->isHidden());
+  UpdateOverlayText();
+  UpdateLayout();
+}
+
+void VideoStage::UpdateOverlayText() {
+  const bool local_main = EffectiveLocalIsMain();
+  const ChannelStats& stats = local_main ? local_stats_ : remote_stats_;
+  QString text = local_main ? QStringLiteral("本地") : QStringLiteral("远端");
+  if (stats.attached && stats.width > 0) {
+    text += QStringLiteral(" · %1×%2 · %3 fps")
+                .arg(stats.width)
+                .arg(stats.height)
+                .arg(stats.displayFps, 0, 'f', 1);
+  } else {
+    text += QStringLiteral(" · 等待画面");
+  }
+  status_label_->setText(text);
+  status_label_->adjustSize();
+}
+
+void VideoStage::UpdateLayout() {
+  const QRect area = rect();
+  const bool local_main = EffectiveLocalIsMain();
+
+  VideoWidget* main_view = local_main ? local_view_ : remote_view_;
+  VideoWidget* pip_view = local_main ? remote_view_ : local_view_;
+  QLabel* main_placeholder = local_main ? local_placeholder_ : remote_placeholder_;
+  QLabel* pip_placeholder = local_main ? remote_placeholder_ : local_placeholder_;
+
+  main_view->setGeometry(area);
+  main_placeholder->setGeometry(area);
+
+  int pip_width = std::clamp(static_cast<int>(area.width() * 0.26), 200, 400);
+  pip_width = std::min(pip_width, std::max(160, area.width() - 2 * kPipMargin));
+  int pip_height = std::max(90, pip_width * 9 / 16);
+  pip_height = std::min(pip_height, std::max(80, area.height() - 2 * kPipMargin));
+  const QRect pip_rect(area.width() - pip_width - kPipMargin,
+                       area.height() - pip_height - kPipMargin, pip_width,
+                       pip_height);
+  pip_view->setGeometry(pip_rect);
+  pip_placeholder->setGeometry(pip_rect);
+  pip_frame_->setGeometry(pip_rect);
+  pip_tag_->adjustSize();
+  pip_tag_->move(pip_rect.left() + 8, pip_rect.top() + 8);
+
+  if (!main_view->isHidden()) main_view->raise();
+  if (!pip_view->isHidden()) pip_view->raise();
+  if (!pip_frame_->isHidden()) pip_frame_->raise();
+  if (!pip_tag_->isHidden()) pip_tag_->raise();
+  status_label_->raise();
+  controls_->raise();
+
+  status_label_->adjustSize();
+  status_label_->move(kOverlayMargin,
+                      area.height() - status_label_->height() - kOverlayMargin);
+  controls_->adjustSize();
+  controls_->move(area.width() - controls_->width() - kOverlayMargin,
+                  kOverlayMargin);
+}
+
+void VideoStage::resizeEvent(QResizeEvent* event) {
+  QWidget::resizeEvent(event);
+  UpdateLayout();
 }
 
 void VideoStage::Tick() {
@@ -217,4 +331,5 @@ void VideoStage::Tick() {
   };
   pump(remote_source_, remote_view_, &remote_stats_, remote_on_);
   pump(local_source_, local_view_, &local_stats_, local_on_);
+  UpdateOverlayText();
 }

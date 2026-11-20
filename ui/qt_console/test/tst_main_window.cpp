@@ -422,6 +422,7 @@ void TestMainWindow::renderTogglesFlowIntoSnapshot() {
       state.value("video").toObject().value("render").toObject();
   QCOMPARE(render.value("remoteEnabled").toBool(), false);
   QCOMPARE(render.value("localEnabled").toBool(), true);
+  QCOMPARE(render.value("mainChannel").toString(), QStringLiteral("remote"));
   QVERIFY(render.value("remote").toObject().contains("frames"));
   QVERIFY(render.value("local").toObject().contains("stale"));
 }
