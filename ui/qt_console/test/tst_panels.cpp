@@ -59,6 +59,7 @@ class TestPanels : public QObject {
   void videoPanelShowsCaptureFormatAndDevice();
   void videoPanelShowsRenderMetadata();
   void videoPanelAllowsLowBitrate();
+  void videoPanelRenderToggles();
 
   void audioToggleEmits();
   void audioMuteEmits();
@@ -491,6 +492,40 @@ void TestPanels::videoPanelAllowsLowBitrate() {
   QCOMPARE(spy.count(), 1);
   QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("set_bitrate"));
   QCOMPARE(spy.at(0).at(1).value<QVariantMap>().value("kbps").toInt(), 10);
+}
+
+void TestPanels::videoPanelRenderToggles() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  panel.applyState(state);
+
+  auto* remote =
+      panel.findChild<QCheckBox*>(QStringLiteral("renderRemoteCheck"));
+  auto* local = panel.findChild<QCheckBox*>(QStringLiteral("renderLocalCheck"));
+  QVERIFY(remote && local);
+  QVERIFY(remote->isChecked());
+  QVERIFY(local->isChecked());
+  QVERIFY(remote->isEnabled());
+  QVERIFY(local->isEnabled());
+
+  QSignalSpy spy(&panel, &VideoPanel::remoteRenderToggled);
+  remote->setChecked(false);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toBool(), false);
+  QVERIFY(local->isChecked());
+
+  // 初始化回填不能触发信号。
+  panel.setRemoteRenderEnabled(true);
+  panel.setLocalRenderEnabled(false);
+  QCOMPARE(spy.count(), 1);
+  QVERIFY(remote->isChecked());
+  QVERIFY(!local->isChecked());
+
+  state.socketConnected = false;
+  panel.applyState(state);
+  QVERIFY(!remote->isEnabled());
+  QVERIFY(!local->isEnabled());
 }
 
 void TestPanels::audioToggleEmits() {

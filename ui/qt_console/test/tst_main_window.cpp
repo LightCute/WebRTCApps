@@ -7,7 +7,9 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QCheckBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QTabWidget>
 
 #include "app_state.h"
@@ -34,6 +36,7 @@ class TestMainWindow : public QObject {
   void logoutSendsSignalDisconnect();
   void diagnosticsKeepsVideoStageVisible();
   void diagnosticsTabRefreshesAll();
+  void renderTogglesFlowIntoSnapshot();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -48,6 +51,7 @@ class TestMainWindow : public QObject {
 };
 
 void TestMainWindow::init() {
+  QSettings().clear();  // 测试隔离：不继承本机上一轮的窗口/渲染设置。
   path_ = QDir::tempPath() +
           QStringLiteral("/tst_mw_%1.sock").arg(QCoreApplication::applicationPid());
   server_.close();
@@ -391,6 +395,35 @@ void TestMainWindow::diagnosticsTabRefreshesAll() {
   QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_status")));
   QVERIFY(ContainsCommand(lines, QStringLiteral("get_audio_config")));
   QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_render")));
+}
+
+void TestMainWindow::renderTogglesFlowIntoSnapshot() {
+  auto* remote =
+      window_->findChild<QCheckBox*>(QStringLiteral("renderRemoteCheck"));
+  auto* local = window_->findChild<QCheckBox*>(QStringLiteral("renderLocalCheck"));
+  QVERIFY(remote && local);
+  QVERIFY(remote->isChecked());
+  QVERIFY(local->isChecked());
+
+  remote->setChecked(false);
+  const QString path =
+      QDir::tempPath() + QStringLiteral("/tst_render_%1.json")
+                             .arg(QCoreApplication::applicationPid());
+  QFile::remove(path);
+  QVERIFY(window_->writeStateJson(path));
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QJsonObject state =
+      QJsonDocument::fromJson(file.readAll()).object();
+  file.close();
+  QFile::remove(path);
+
+  const QJsonObject render =
+      state.value("video").toObject().value("render").toObject();
+  QCOMPARE(render.value("remoteEnabled").toBool(), false);
+  QCOMPARE(render.value("localEnabled").toBool(), true);
+  QVERIFY(render.value("remote").toObject().contains("frames"));
+  QVERIFY(render.value("local").toObject().contains("stale"));
 }
 
 QTEST_MAIN(TestMainWindow)

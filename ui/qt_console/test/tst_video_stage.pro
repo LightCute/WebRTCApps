@@ -4,6 +4,8 @@ TARGET = tst_video_stage
 
 INCLUDEPATH += $$PWD/../src
 
+include($$PWD/../../common/shm_video/shm_video.pri)
+
 SOURCES += \
     $$PWD/tst_video_stage.cpp \
     $$PWD/../src/video_stage.cpp

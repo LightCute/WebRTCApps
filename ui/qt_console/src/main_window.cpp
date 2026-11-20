@@ -248,6 +248,14 @@ void MainWindow::ConnectSignals() {
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
           });
+  connect(video_panel_, &VideoPanel::remoteRenderToggled, this, [this](bool on) {
+    video_stage_->setRemoteRenderEnabled(on);
+    QSettings().setValue("ui/renderRemote", on);
+  });
+  connect(video_panel_, &VideoPanel::localRenderToggled, this, [this](bool on) {
+    video_stage_->setLocalRenderEnabled(on);
+    QSettings().setValue("ui/renderLocal", on);
+  });
   connect(audio_panel_, &AudioPanel::commandRequested, this,
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
@@ -571,6 +579,29 @@ QJsonObject MainWindow::BuildStateJson() const {
   QJsonObject root = app_state_->snapshot();
 
   QJsonObject video = root.value("video").toObject();
+  QJsonObject render = video.value("render").toObject();
+  render["remoteEnabled"] = video_stage_->remoteRenderEnabled();
+  render["localEnabled"] = video_stage_->localRenderEnabled();
+  auto merge_render_stats = [](QJsonObject target,
+                               const VideoStage::ChannelStats& stats) {
+    target["attached"] = stats.attached;
+    target["frames"] = static_cast<double>(stats.frames);
+    target["sourceFps"] = stats.sourceFps;
+    target["displayFps"] = stats.displayFps;
+    target["skipped"] = static_cast<double>(stats.skipped);
+    target["drops"] = static_cast<double>(stats.drops);
+    target["stale"] = stats.stale;
+    target["staleMs"] = stats.staleMs;
+    if (stats.width > 0) target["width"] = stats.width;
+    if (stats.height > 0) target["height"] = stats.height;
+    return target;
+  };
+  render["remote"] =
+      merge_render_stats(render.value("remote").toObject(),
+                         video_stage_->remoteStats());
+  render["local"] = merge_render_stats(render.value("local").toObject(),
+                                       video_stage_->localStats());
+  video["render"] = render;
   QJsonObject video_stats;
   video_stats["continuous"] = stats_controller_->videoContinuous();
   video_stats["intervalMs"] = stats_controller_->videoIntervalMs();
@@ -628,6 +659,12 @@ void MainWindow::RestoreSettings() {
       settings.value("session/socket", "/tmp/webrtc_engine.sock").toString());
   connection_panel_->setServer(settings.value("session/server").toString());
   connection_panel_->setClientName(settings.value("session/name").toString());
+  const bool render_remote = settings.value("ui/renderRemote", true).toBool();
+  const bool render_local = settings.value("ui/renderLocal", true).toBool();
+  video_panel_->setRemoteRenderEnabled(render_remote);
+  video_panel_->setLocalRenderEnabled(render_local);
+  video_stage_->setRemoteRenderEnabled(render_remote);
+  video_stage_->setLocalRenderEnabled(render_local);
 }
 
 void MainWindow::SaveSettings() {

@@ -9,6 +9,8 @@ INCLUDEPATH += $$PWD/src
 INCLUDEPATH += $$WEBSRC/apps/webrtc_client-26-11-4/src
 INCLUDEPATH += $$WEBSRC/apps/webrtc_client-26-11-4/src/ipc
 
+include($$PWD/../common/shm_video/shm_video.pri)
+
 SOURCES += \
     $$PWD/src/main.cpp \
     $$PWD/src/main_window.cpp \

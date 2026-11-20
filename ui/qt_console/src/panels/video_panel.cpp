@@ -2,6 +2,7 @@
 
 #include "device_label.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -51,6 +52,18 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   toggle_ = new QPushButton(QStringLiteral("开启视频"), capture_box);
   toggle_->setObjectName(QStringLiteral("videoToggle"));
   capture_layout->addWidget(toggle_, 0, Qt::AlignLeft);
+
+  auto* render_row = new QHBoxLayout();
+  remote_render_ = new QCheckBox(QStringLiteral("远端渲染"), capture_box);
+  remote_render_->setObjectName(QStringLiteral("renderRemoteCheck"));
+  remote_render_->setChecked(true);
+  local_render_ = new QCheckBox(QStringLiteral("本地渲染"), capture_box);
+  local_render_->setObjectName(QStringLiteral("renderLocalCheck"));
+  local_render_->setChecked(true);
+  render_row->addWidget(remote_render_);
+  render_row->addWidget(local_render_);
+  render_row->addStretch(1);
+  capture_layout->addLayout(render_row);
 
   auto* capture_form = new QFormLayout();
   device_ = new QComboBox(capture_box);
@@ -130,6 +143,10 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
   connect(toggle_, &QPushButton::clicked, this, [this] {
     Emit(video_enabled_ ? "video_off" : "video_on");
   });
+  connect(remote_render_, &QCheckBox::toggled, this,
+          &VideoPanel::remoteRenderToggled);
+  connect(local_render_, &QCheckBox::toggled, this,
+          &VideoPanel::localRenderToggled);
   connect(device_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this](int) {
             if (syncing_) return;
@@ -165,6 +182,18 @@ void VideoPanel::Emit(const QString& cmd, const QVariantMap& params) {
   emit commandRequested(cmd, params);
 }
 
+void VideoPanel::setRemoteRenderEnabled(bool on) {
+  remote_render_->blockSignals(true);
+  remote_render_->setChecked(on);
+  remote_render_->blockSignals(false);
+}
+
+void VideoPanel::setLocalRenderEnabled(bool on) {
+  local_render_->blockSignals(true);
+  local_render_->setChecked(on);
+  local_render_->blockSignals(false);
+}
+
 void VideoPanel::applyState(const AppStateData& state) {
   syncing_ = true;
   video_enabled_ = state.videoEnabled;
@@ -174,6 +203,8 @@ void VideoPanel::applyState(const AppStateData& state) {
   toggle_->setText(video_enabled_ ? QStringLiteral("关闭视频")
                                   : QStringLiteral("开启视频"));
   toggle_->setEnabled(socket_connected_);
+  remote_render_->setEnabled(socket_connected_);
+  local_render_->setEnabled(socket_connected_);
 
   const QString current_device = device_->currentData().toString();
   device_->clear();

@@ -42,9 +42,11 @@ def traverse(state, path):
 class UiProcess:
     def __init__(self, name, socket, server=None, client_name=None, size=None,
                  tab=None, diag_page=None, auto_connect=True,
-                 auto_register=False, exit_after_ms=30000, extra_args=None):
+                 auto_register=False, exit_after_ms=30000, extra_args=None,
+                 env=None):
         self.name = name
         self.extra_args = list(extra_args or [])
+        self.env = dict(env or {})
         self.exit_after_ms = exit_after_ms
         self.socket = socket
         self.server = server
@@ -91,6 +93,7 @@ class UiProcess:
         args += self.extra_args
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
+        env.update(self.env)
         self.proc = subprocess.Popen(
             args, env=env, stdout=subprocess.DEVNULL,
             stderr=open(self.stderr_path, "w"))

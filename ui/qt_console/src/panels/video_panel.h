@@ -5,6 +5,7 @@
 
 #include "app_state.h"
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -19,14 +20,22 @@ class VideoPanel : public QWidget {
 
   void applyState(const AppStateData& state);
 
+  // 渲染开关由 MainWindow 持久化，初始化时回填（不触发信号）。
+  void setRemoteRenderEnabled(bool on);
+  void setLocalRenderEnabled(bool on);
+
  signals:
   void commandRequested(const QString& cmd, const QVariantMap& params);
+  void remoteRenderToggled(bool on);
+  void localRenderToggled(bool on);
 
  private:
   void Emit(const QString& cmd, const QVariantMap& params = {});
 
   QPushButton* toggle_ = nullptr;
   QLabel* status_ = nullptr;
+  QCheckBox* remote_render_ = nullptr;
+  QCheckBox* local_render_ = nullptr;
   QComboBox* device_ = nullptr;
   QLabel* device_info_ = nullptr;
   QComboBox* profile_combo_ = nullptr;

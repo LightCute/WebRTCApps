@@ -14,6 +14,7 @@ class TestVideoStage : public QObject {
   void clearsRemote();
   void showsLocalChannel();
   void copyButtonEmitsName();
+  void renderTogglesAreIndependent();
 };
 
 void TestVideoStage::startsDisconnected() {
@@ -23,8 +24,10 @@ void TestVideoStage::startsDisconnected() {
   auto* copy = stage.findChild<QPushButton*>(QStringLiteral("remoteCopy"));
   QVERIFY(text && name && copy);
   QVERIFY(text->text().contains(QStringLiteral("未接入")));
-  QVERIFY(name->text().isEmpty());
+  QVERIFY(name->text().contains(QStringLiteral("未接入")));
   QVERIFY(copy->isHidden());
+  QVERIFY(stage.remoteRenderEnabled());
+  QVERIFY(stage.localRenderEnabled());
 }
 
 void TestVideoStage::showsRemoteChannel() {
@@ -33,9 +36,10 @@ void TestVideoStage::showsRemoteChannel() {
   auto* text = stage.findChild<QLabel*>(QStringLiteral("remoteStageText"));
   auto* name = stage.findChild<QLabel*>(QStringLiteral("remoteShmName"));
   auto* copy = stage.findChild<QPushButton*>(QStringLiteral("remoteCopy"));
-  QCOMPARE(text->text(), QStringLiteral("已就绪"));
-  QCOMPARE(name->text(), QStringLiteral("/wc_video_remote_a"));
+  QVERIFY(name->text().contains(QStringLiteral("/wc_video_remote_a")));
   QVERIFY(!copy->isHidden());
+  // 有段且渲染开启：占位文字让位给视频控件。
+  QVERIFY(text->isHidden());
 }
 
 void TestVideoStage::clearsRemote() {
@@ -45,7 +49,7 @@ void TestVideoStage::clearsRemote() {
   auto* text = stage.findChild<QLabel*>(QStringLiteral("remoteStageText"));
   auto* name = stage.findChild<QLabel*>(QStringLiteral("remoteShmName"));
   QVERIFY(text->text().contains(QStringLiteral("未接入")));
-  QVERIFY(name->text().isEmpty());
+  QVERIFY(name->text().contains(QStringLiteral("未接入")));
 }
 
 void TestVideoStage::showsLocalChannel() {
@@ -53,11 +57,34 @@ void TestVideoStage::showsLocalChannel() {
   stage.setLocalChannel(QStringLiteral("/wc_video_local_b"), true);
   auto* name = stage.findChild<QLabel*>(QStringLiteral("localShmName"));
   auto* copy = stage.findChild<QPushButton*>(QStringLiteral("localCopy"));
-  QCOMPARE(name->text(), QStringLiteral("/wc_video_local_b"));
+  QVERIFY(name->text().contains(QStringLiteral("/wc_video_local_b")));
   QVERIFY(!copy->isHidden());
   stage.clearLocal();
-  QVERIFY(name->text().isEmpty());
+  QVERIFY(name->text().contains(QStringLiteral("未接入")));
   QVERIFY(copy->isHidden());
+}
+
+void TestVideoStage::renderTogglesAreIndependent() {
+  VideoStage stage;
+  stage.setRemoteChannel(QStringLiteral("/wc_video_remote_a"), true);
+  stage.setLocalChannel(QStringLiteral("/wc_video_local_b"), true);
+
+  stage.setRemoteRenderEnabled(false);
+  auto* remote_text =
+      stage.findChild<QLabel*>(QStringLiteral("remoteStageText"));
+  auto* local_text = stage.findChild<QLabel*>(QStringLiteral("localPipText"));
+  QVERIFY(!stage.remoteRenderEnabled());
+  QVERIFY(stage.localRenderEnabled());
+  QVERIFY(!remote_text->isHidden());
+  QVERIFY(remote_text->text().contains(QStringLiteral("远端渲染已关闭")));
+  QVERIFY(local_text->isHidden());
+  QVERIFY(!stage.remoteStats().attached);
+
+  stage.setRemoteRenderEnabled(true);
+  stage.setLocalRenderEnabled(false);
+  QVERIFY(local_text->text().contains(QStringLiteral("本地渲染已关闭")));
+  QVERIFY(!local_text->isHidden());
+  QVERIFY(!stage.localStats().attached);
 }
 
 void TestVideoStage::copyButtonEmitsName() {

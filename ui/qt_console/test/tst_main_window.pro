@@ -3,6 +3,8 @@ CONFIG += c++17 console testcase
 TARGET = tst_main_window
 
 INCLUDEPATH += $$PWD/../src
+
+include($$PWD/../../common/shm_video/shm_video.pri)
 INCLUDEPATH += /home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/src
 INCLUDEPATH += /home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/src/ipc
 
