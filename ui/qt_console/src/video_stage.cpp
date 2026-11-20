@@ -1,5 +1,6 @@
 #include "video_stage.h"
 
+#include <QDateTime>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
@@ -106,7 +107,7 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   controls_layout->addWidget(copy_button_);
 
   tick_timer_ = new QTimer(this);
-  tick_timer_->setInterval(16);  // ~60fps；latest-frame 模型自动丢帧。
+  tick_timer_->setInterval(200);  // 无流时低频；ApplySources 会按需调到 16ms。
   connect(tick_timer_, &QTimer::timeout, this, &VideoStage::Tick);
   tick_timer_->start();
 
@@ -186,6 +187,9 @@ void VideoStage::ApplySources() {
             &remote_stats_);
   configure(local_source_, local_on_, local_shm_, &local_active_shm_,
             &local_stats_);
+  const bool active = remote_source_->isRunning() || local_source_->isRunning();
+  // 有流时按 ~60fps 取帧；没有流时降到 5Hz，避免空转唤醒。
+  tick_timer_->setInterval(active ? 16 : 200);
 }
 
 void VideoStage::UpdateVisibility() {
@@ -315,10 +319,8 @@ void VideoStage::Tick() {
     QImage image;
     ShmVideoSource::Stats sample;
     const bool got = source->TakeLatest(&image, &sample);
+    // 只在有新帧时重绘；紧凑控件不显示统计，setStats 不再触发 update。
     if (got) view->setFrame(image);
-    view->setStats(sample.width, sample.height, sample.source_fps,
-                   sample.display_fps, sample.skipped, sample.writer_drops,
-                   sample.displayed_frames);
     view->setStale(sample.stale, sample.stale_ms);
     stats->attached = sample.width > 0;
     stats->width = sample.width;
@@ -333,5 +335,11 @@ void VideoStage::Tick() {
   };
   pump(remote_source_, remote_view_, &remote_stats_, remote_on_);
   pump(local_source_, local_view_, &local_stats_, local_on_);
-  UpdateOverlayText();
+
+  // 状态条 4Hz 刷新即可，不参与 60fps 节拍。
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (now - last_overlay_ms_ >= 250) {
+    last_overlay_ms_ = now;
+    UpdateOverlayText();
+  }
 }

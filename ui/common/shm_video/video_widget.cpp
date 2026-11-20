@@ -7,6 +7,8 @@
 VideoWidget::VideoWidget(QWidget* parent) : QWidget(parent) {
   setMinimumSize(320, 240);
   setAutoFillBackground(false);
+  // paintEvent 每次都铺满黑底，省掉 Qt 的背景擦除。
+  setAttribute(Qt::WA_OpaquePaintEvent, true);
 }
 
 void VideoWidget::setFrame(const QImage& frame) {
@@ -24,11 +26,13 @@ void VideoWidget::setStats(int width, int height, double source_fps,
   skipped_ = skipped;
   drops_ = drops;
   frames_ = frames;
-  update();
+  // 紧凑模式不显示内置统计，避免采样节拍触发无意义的整帧重绘。
+  if (!compact_) update();
 }
 
 void VideoWidget::setStale(bool stale, int stale_ms) {
-  const int tick = stale ? stale_ms / 100 : 0;
+  // 覆盖层秒数按 1s 粒度刷新，避免 stale 期间每 100ms 重绘整帧。
+  const int tick = stale ? stale_ms / 1000 : 0;
   if (stale == stale_ && tick == stale_tick_) {
     return;
   }

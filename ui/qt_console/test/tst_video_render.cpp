@@ -11,6 +11,7 @@
 
 #include "media/shm_video_common.h"
 #include "video_stage.h"
+#include "video_widget.h"
 
 namespace {
 
@@ -123,6 +124,18 @@ class ShmWriter {
   uint64_t seq_ = 0;
 };
 
+class CountingVideoWidget : public VideoWidget {
+ public:
+  using VideoWidget::VideoWidget;
+  int paints = 0;
+
+ protected:
+  void paintEvent(QPaintEvent* event) override {
+    ++paints;
+    VideoWidget::paintEvent(event);
+  }
+};
+
 }  // namespace
 
 class TestVideoRender : public QObject {
@@ -132,6 +145,7 @@ class TestVideoRender : public QObject {
   void rendersRemoteFrames();
   void togglesStopAndResume();
   void missingSegmentDoesNotCrash();
+  void compactStatsDoNotRepaint();
 };
 
 void TestVideoRender::rendersLocalFrames() {
@@ -182,6 +196,29 @@ void TestVideoRender::missingSegmentDoesNotCrash() {
   QTest::qWait(300);
   QVERIFY(!stage.remoteStats().attached);
   QCOMPARE(stage.remoteStats().frames, qulonglong(0));
+}
+
+void TestVideoRender::compactStatsDoNotRepaint() {
+  CountingVideoWidget widget;
+  widget.setCompact(true);
+  widget.resize(160, 90);
+  widget.show();
+  QTest::qWait(100);
+  widget.paints = 0;
+
+  // 紧凑模式下 setStats 只存值，不应触发整帧重绘。
+  for (int i = 0; i < 5; ++i) {
+    widget.setStats(640, 480, 30.0, 30.0, i, 0, i);
+    QTest::qWait(20);
+  }
+  QCOMPARE(widget.paints, 0);
+
+  // 新帧仍然要重绘。
+  QImage frame(8, 8, QImage::Format_ARGB32);
+  frame.fill(Qt::black);
+  widget.setFrame(frame);
+  QTest::qWait(100);
+  QVERIFY(widget.paints > 0);
 }
 
 QTEST_MAIN(TestVideoRender)
