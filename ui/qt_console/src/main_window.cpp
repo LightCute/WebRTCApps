@@ -367,6 +367,12 @@ void MainWindow::OnEvent(const QJsonObject& event) {
     roster_requested_ = true;
     SendCommand(QStringLiteral("get_roster"));
   }
+  // 档位应用成功后回查一次权威状态：切换采集源可能伴随异步变化，
+  // 以 video_params 为准修正 UI 显示的档位。
+  if (name == "video_profile" &&
+      event.value("result").toString() == "success") {
+    SendCommand(QStringLiteral("get_video_status"));
+  }
   // 选定设备（含水合）后自动拉一次能力，驱动档位列表。
   if ((name == "video_params" || name == "video_devices" ||
        name == "video_device") &&

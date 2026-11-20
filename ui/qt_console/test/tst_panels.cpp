@@ -60,6 +60,8 @@ class TestPanels : public QObject {
   void videoPanelShowsRenderMetadata();
   void videoPanelAllowsLowBitrate();
   void videoPanelRenderToggles();
+  void videoStatusShowsProfileWhenOff();
+  void videoStatusFollowsProfileChange();
 
   void audioToggleEmits();
   void audioMuteEmits();
@@ -428,9 +430,11 @@ void TestPanels::videoPanelShowsCaptureFormatAndDevice() {
 
   auto* status = panel.findChild<QLabel*>(QStringLiteral("videoStatus"));
   QVERIFY(status != nullptr);
-  QVERIFY(status->text().contains(QStringLiteral("1280×720@30")));
+  QVERIFY(status->text().contains(QStringLiteral("USB Camera")));
+  QVERIFY(status->text().contains(QStringLiteral("档位 1280×720@30")));
   QVERIFY(status->text().contains(QStringLiteral("MJPG")));
-  QVERIFY(status->text().contains(QStringLiteral("1500kbps")));
+  // 编码参数不在状态行里（避免未随采集变化的编码分辨率造成误解）。
+  QVERIFY(!status->text().contains(QStringLiteral("1500kbps")));
 
   auto* device =
       panel.findChild<QLabel*>(QStringLiteral("videoDeviceInfo"));
@@ -526,6 +530,45 @@ void TestPanels::videoPanelRenderToggles() {
   panel.applyState(state);
   QVERIFY(!remote->isEnabled());
   QVERIFY(!local->isEnabled());
+}
+
+void TestPanels::videoStatusShowsProfileWhenOff() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.videoEnabled = false;
+  state.videoDeviceId = QStringLiteral("cam");
+  state.videoDeviceName = QStringLiteral("USB Camera");
+  state.captureWidth = 1280;
+  state.captureHeight = 720;
+  state.captureFps = 30;
+  state.captureFormat = QStringLiteral("MJPG");
+  panel.applyState(state);
+
+  auto* status = panel.findChild<QLabel*>(QStringLiteral("videoStatus"));
+  QVERIFY(status->text().contains(QStringLiteral("视频已关闭")));
+  QVERIFY(status->text().contains(QStringLiteral("USB Camera")));
+  QVERIFY(status->text().contains(QStringLiteral("档位 1280×720@30")));
+  QVERIFY(status->text().contains(QStringLiteral("MJPG")));
+}
+
+void TestPanels::videoStatusFollowsProfileChange() {
+  VideoPanel panel;
+  AppStateData state;
+  state.socketConnected = true;
+  state.videoEnabled = true;
+  state.captureWidth = 640;
+  state.captureHeight = 480;
+  state.captureFps = 30;
+  panel.applyState(state);
+  auto* status = panel.findChild<QLabel*>(QStringLiteral("videoStatus"));
+  QVERIFY(status->text().contains(QStringLiteral("档位 640×480@30")));
+
+  state.captureWidth = 1280;
+  state.captureHeight = 720;
+  panel.applyState(state);
+  QVERIFY(status->text().contains(QStringLiteral("档位 1280×720@30")));
+  QVERIFY(!status->text().contains(QStringLiteral("640×480")));
 }
 
 void TestPanels::audioToggleEmits() {

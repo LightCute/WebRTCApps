@@ -39,6 +39,8 @@ class ShmVideoSource : public QThread {
   ShmVideoSource& operator=(const ShmVideoSource&) = delete;
 
   void Start(const QString& name);
+  // 进程内线程名（≤15 字符），用于性能剖析按线程归属。
+  void setThreadName(const QString& name) { thread_name_ = name; }
   void Stop();
 
   // GUI 显示节拍调用：有最新图就取走（非阻塞），并返回统计快照。
@@ -56,6 +58,7 @@ class ShmVideoSource : public QThread {
 
   ShmVideoReader reader_;
   QString name_;
+  QString thread_name_;
   std::atomic<bool> running_{false};
   int stale_ms_ = 1000;
 

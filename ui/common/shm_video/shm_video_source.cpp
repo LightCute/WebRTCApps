@@ -1,6 +1,7 @@
 #include "shm_video_source.h"
 
 #include <libyuv/convert.h>
+#include <pthread.h>
 
 #include <QTransform>
 
@@ -98,6 +99,10 @@ ShmVideoSource::Stats ShmVideoSource::BuildStatsLocked(int64_t now_ms) const {
 }
 
 void ShmVideoSource::run() {
+  if (!thread_name_.isEmpty()) {
+    const QByteArray name = thread_name_.left(15).toLatin1();
+    pthread_setname_np(pthread_self(), name.constData());
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     stats_ = Stats{};

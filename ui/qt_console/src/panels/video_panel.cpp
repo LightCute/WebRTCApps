@@ -285,10 +285,18 @@ void VideoPanel::applyState(const AppStateData& state) {
   degradation_apply_->setEnabled(encode_ok);
   keyframe_->setEnabled(encode_ok);
 
+  // 状态行只反映「开关 + 当前设备 + 采集档位」；编码参数在下方表单里，
+  // 避免把未随采集档位变化的编码分辨率混进这一行造成“没更新”的错觉。
   QString text = video_enabled_ ? QStringLiteral("视频已开启")
                                 : QStringLiteral("视频已关闭");
-  if (video_enabled_ && state.captureWidth > 0) {
-    text += QStringLiteral(" · 采集 %1×%2@%3")
+  const QString device_label = state.videoDeviceName.isEmpty()
+                                   ? state.videoDeviceId
+                                   : state.videoDeviceName;
+  if (!device_label.isEmpty()) {
+    text += QStringLiteral(" · ") + device_label;
+  }
+  if (state.captureWidth > 0) {
+    text += QStringLiteral(" · 档位 %1×%2@%3")
                 .arg(state.captureWidth)
                 .arg(state.captureHeight)
                 .arg(state.captureFps);
@@ -296,12 +304,8 @@ void VideoPanel::applyState(const AppStateData& state) {
       text += QStringLiteral(" · ") + state.captureFormat;
     }
   }
-  if (video_enabled_ && state.encodeWidth > 0) {
-    text += QStringLiteral(" · 编码 %1×%2@%3 %4kbps")
-                .arg(state.encodeWidth)
-                .arg(state.encodeHeight)
-                .arg(state.encodeFps)
-                .arg(state.bitrateKbps);
+  if (state.inCall) {
+    text += QStringLiteral(" · 通话中");
   }
   status_->setText(text);
 

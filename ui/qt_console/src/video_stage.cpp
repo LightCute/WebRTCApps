@@ -37,7 +37,9 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   setStyleSheet("QWidget#videoStage { background:#0B0E12; }");
 
   remote_source_ = new ShmVideoSource(this);
+  remote_source_->setThreadName(QStringLiteral("shm-remote"));
   local_source_ = new ShmVideoSource(this);
+  local_source_->setThreadName(QStringLiteral("shm-local"));
 
   remote_view_ = new VideoWidget(this);
   remote_view_->setObjectName(QStringLiteral("remoteVideo"));

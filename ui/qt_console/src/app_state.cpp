@@ -322,6 +322,7 @@ void AppState::apply(const QJsonObject& event) {
     d.bitrateKbps = event.value("bitrate_kbps").toInt();
     d.degradation = event.value("degradation").toString();
   } else if (name == "video_profile") {
+    d.videoParamsAtMs = NowMs();
     if (event.value("result").toString() == "success") {
       d.captureWidth = event.value("width").toInt();
       d.captureHeight = event.value("height").toInt();

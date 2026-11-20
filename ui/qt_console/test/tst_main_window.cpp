@@ -37,6 +37,7 @@ class TestMainWindow : public QObject {
   void diagnosticsKeepsVideoStageVisible();
   void diagnosticsTabRefreshesAll();
   void renderTogglesFlowIntoSnapshot();
+  void profileSuccessReQueriesStatus();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -425,6 +426,20 @@ void TestMainWindow::renderTogglesFlowIntoSnapshot() {
   QCOMPARE(render.value("mainChannel").toString(), QStringLiteral("remote"));
   QVERIFY(render.value("remote").toObject().contains("frames"));
   QVERIFY(render.value("local").toObject().contains("stale"));
+}
+
+void TestMainWindow::profileSuccessReQueriesStatus() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(300);
+  peer_->write(
+      "{\"event\":\"video_profile\",\"width\":1280,\"height\":720,"
+      "\"fps\":30,\"result\":\"success\"}\n");
+  peer_->flush();
+  const QStringList lines = ReadFor(400);
+  QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_status")));
 }
 
 QTEST_MAIN(TestMainWindow)
