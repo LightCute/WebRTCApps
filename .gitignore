@@ -16,3 +16,4 @@ mcp_ssh/
 .env
 __pycache__
 _archive
+build-arm64

@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""PC ↔ RK3588 跨机参数/性能测试。
+
+拓扑：PC daemon ↔ 板卡 daemon（云端信令；host 或 relay 媒体）。
+测：分辨率/帧率/码率参数是否生效，以及两端 daemon 的 CPU/PSS/线程。
+
+用法示例：
+  python3 test/perf/perf_cross_params.py --transport host
+  python3 test/perf/perf_cross_params.py --profiles 640x480@30,1280x720@30 \
+      --bitrates 500,1500 --audio
+"""
+
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+
+_TEST_ROOT = os.path.dirname(os.path.abspath(__file__))
+while not os.path.isfile(os.path.join(_TEST_ROOT, "common", "harness.py")):
+    parent = os.path.dirname(_TEST_ROOT)
+    if parent == _TEST_ROOT:
+        break
+    _TEST_ROOT = parent
+sys.path.insert(0, _TEST_ROOT)
+
+from common import harness  # noqa: E402
+from perf.common.remote import RemoteDaemon, RemoteProbe, Ssh  # noqa: E402
+from perf.common.perf_probe import PerfSampler, summarize  # noqa: E402
+
+SERVER = "120.79.210.6"
+PORT = 8888
+
+
+def env_text(transport):
+    return (
+        "WEBRTC_SERVER=%s\nWEBRTC_SERVER_PORT=%d\n"
+        "WEBRTC_STUN=stun:stun.l.google.com:19302\n"
+        "WEBRTC_TURN_SERVER=turn:120.79.210.6:3478\n"
+        "WEBRTC_TURN_USER=test\nWEBRTC_TURN_PASSWORD=123\n"
+        "ICE_TRANSPORTS=%s\n"
+        "WEBRTC_MIN_PORT=49152\nWEBRTC_MAX_PORT=65535\n"
+        % (SERVER, PORT, transport))
+
+
+def wait_event(client, event, pred=None, timeout=20):
+    return client.wait(event, pred, timeout)
+
+
+def devices(client):
+    client.drain()
+    client.send("get_video_devices")
+    ev = wait_event(client, "video_devices", timeout=10)
+    if ev is None:
+        raise RuntimeError("%s: get_video_devices 超时" % client)
+    return ev.get("devices", [])
+
+
+def pick_device(devs, mode):
+    if mode == "synthetic":
+        for d in devs:
+            if d.get("synthetic"):
+                return d
+        raise RuntimeError("没有 synthetic 设备")
+    for d in devs:
+        if not d.get("synthetic") and "USB" in (d.get("name") or ""):
+            return d
+    for d in devs:
+        if not d.get("synthetic"):
+            return d
+    raise RuntimeError("没有真实摄像头")
+
+
+def profile_supported(client, dev_id, w, h, fps):
+    client.drain()
+    client.send("get_video_device_capabilities " + dev_id)
+    ev = wait_event(client, "video_device_capabilities", timeout=10)
+    if ev is None:
+        return False
+    for fmt in ev.get("formats", []):
+        for size in fmt.get("sizes", []):
+            if (size.get("width") == w and size.get("height") == h
+                    and size.get("selectable")
+                    and fps in size.get("fps", [])):
+                return True
+    return False
+
+
+def apply_device_and_profile(client, dev_id, w, h, fps):
+    client.drain()
+    client.send("set_video_device " + dev_id)
+    ev = wait_event(client, "video_device", timeout=15)
+    if ev is None or ev.get("result") != "success":
+        return False, "set_video_device: %s" % ev
+    client.send("set_video_profile %d %d %d" % (w, h, fps))
+    ev = wait_event(client, "video_profile", timeout=20)
+    if ev is None or ev.get("result") != "success":
+        return False, "set_video_profile: %s" % ev
+    return True, ""
+
+
+def start_video(pc, board):
+    pc.drain()
+    board.drain()
+    pc.send("video_on")
+    if wait_event(board, "remote_video.started", timeout=25) is None:
+        raise RuntimeError("board 未收到 PC 视频")
+    board.send("video_on")
+    if wait_event(pc, "remote_video.started", timeout=25) is None:
+        raise RuntimeError("PC 未收到 board 视频")
+
+
+def stop_video(pc, board):
+    pc.drain()
+    board.drain()
+    pc.send("video_off")
+    if wait_event(board, "remote_video.stopped", timeout=20) is None:
+        raise RuntimeError("board 未收到 PC 视频停止")
+    board.send("video_off")
+    if wait_event(pc, "remote_video.stopped", timeout=20) is None:
+        raise RuntimeError("PC 未收到 board 视频停止")
+
+
+def start_audio(pc, board):
+    pc.drain()
+    board.drain()
+    pc.send("audio_on")
+    if wait_event(pc, "audio_switched",
+                  lambda e: e.get("result") == "success", 20) is None:
+        raise RuntimeError("PC audio_on 失败")
+    if wait_event(board, "remote_audio.started", timeout=20) is None:
+        raise RuntimeError("board 未收到 PC 音频")
+    board.send("audio_on")
+    if wait_event(board, "audio_switched",
+                  lambda e: e.get("result") == "success", 20) is None:
+        raise RuntimeError("board audio_on 失败")
+    if wait_event(pc, "remote_audio.started", timeout=20) is None:
+        raise RuntimeError("PC 未收到 board 音频")
+    for c in (pc, board):
+        c.send("set_audio_stats on 1000")
+        if wait_event(c, "audio_stats", timeout=10) is None:
+            raise RuntimeError("audio_stats 未上报")
+
+
+def set_rates(client, kbps, fps):
+    client.drain()
+    client.send("set_bitrate %d" % kbps)
+    wait_event(client, "video_params", timeout=10)
+    client.send("set_framerate %d" % fps)
+    wait_event(client, "video_params", timeout=10)
+
+
+def video_status(client):
+    client.drain()
+    client.send("get_video_status")
+    return wait_event(client, "video_params", timeout=10) or {}
+
+
+def audio_stats(client):
+    client.drain()
+    return wait_event(client, "audio_stats", timeout=5) or {}
+
+
+def render_info(client, channel="remote"):
+    """查询对端视频在 SHM 通道里的实际分辨率。"""
+    client.drain()
+    client.send("get_video_render " + channel)
+    ev = wait_event(client, "video_render", timeout=10) or {}
+    return {"width": ev.get("width"), "height": ev.get("height"),
+            "name": ev.get("name")}
+
+
+def snapshot(client):
+    client.drain()
+    client.send("get_stats")
+    ev = wait_event(client, "stats", timeout=10) or {}
+    out = {"inbound_rtp": [], "outbound_rtp": []}
+    for key in out:
+        for s in ev.get(key, []):
+            if s.get("kind") in ("video", "audio"):
+                out[key].append({k: s.get(k) for k in (
+                    "kind", "codec", "ssrc", "width", "height", "fps",
+                    "packets_received", "packets_sent", "bytes_received",
+                    "bytes_sent", "packets_lost", "jitter_ms",
+                    "frames_decoded", "frames_dropped", "audio_level")})
+    out["candidate_pair"] = ev.get("candidate_pair", {})
+    return out
+
+
+def sample_window(pc_pid, board_pid, probe, seconds, interval=0.5):
+    pc_sampler = PerfSampler({"pc-daemon": pc_pid}, interval=interval)
+    pc_sampler.start()
+    remote = {}
+
+    def run_remote():
+        remote["samples"] = probe.sample(
+            {"board-daemon": board_pid}, seconds, interval)
+
+    t = threading.Thread(target=run_remote)
+    t.start()
+    time.sleep(seconds)
+    pc_sampler.stop()
+    t.join()
+    pc_summary = summarize(pc_sampler.samples,
+                           pc_sampler.samples[0]["t"] if pc_sampler.samples else 0,
+                           pc_sampler.samples[-1]["t"] if pc_sampler.samples else 0)
+    rs = remote.get("samples", [])
+    if len(rs) >= 2:
+        board_summary = summarize(rs, rs[0]["t"], rs[-1]["t"])
+    else:
+        board_summary = {}
+    return {"pc": pc_summary, "board": board_summary}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--transport", choices=["host", "relay"], default="host")
+    ap.add_argument("--profiles", default="640x480@30,1280x720@30")
+    ap.add_argument("--bitrates", default="500,1500")
+    ap.add_argument("--framerates", default="30")
+    ap.add_argument("--direction", choices=["pc", "board"], default="pc")
+    ap.add_argument("--pc-device", choices=["camera", "synthetic"], default="camera")
+    ap.add_argument("--board-device", choices=["camera", "synthetic"], default="camera")
+    ap.add_argument("--warmup", type=float, default=5.0)
+    ap.add_argument("--window", type=float, default=10.0)
+    ap.add_argument("--audio", action="store_true")
+    ap.add_argument("--out", default="")
+    args = ap.parse_args()
+
+    pc_env = "/tmp/wc_cross_pc.env"
+    with open(pc_env, "w") as f:
+        f.write(env_text(args.transport))
+    harness.ENV = pc_env
+    harness.LOG_DIR = "/tmp/wc_cross_pc_logs"
+    os.makedirs(harness.LOG_DIR, exist_ok=True)
+
+    ssh = Ssh()
+    board_env = "/tmp/wc_cross_board.env"
+    with open(board_env, "w") as f:
+        f.write(env_text(args.transport))
+    ssh.put(board_env, "/tmp/wc_cross_board.env")
+    ssh.check("chmod 644 /tmp/wc_cross_board.env")
+
+    pc = harness.Daemon("pc", "/tmp/wc_cross_pc.sock")
+    board = RemoteDaemon("board", "/tmp/wc_cross_board.sock",
+                         "/tmp/wc_cross_board.env", ssh=ssh)
+    probe = RemoteProbe(ssh)
+    results = []
+    try:
+        pc.start()
+        pc.connect()
+        board.start()
+        pc.send("register cross_pc %s %d" % (SERVER, PORT))
+        if wait_event(pc, "signal_client.signed_in") is None:
+            raise RuntimeError("PC signed_in 失败")
+        board.send("register cross_board %s %d" % (SERVER, PORT))
+        ev = wait_event(board, "signal_client.signed_in")
+        if ev is None:
+            raise RuntimeError("board signed_in 失败")
+        board_id = ev.get("id", 0)
+
+        pc_devs = devices(pc)
+        board_devs = devices(board)
+        pc_dev = pick_device(pc_devs, args.pc_device)
+        board_dev = pick_device(board_devs, args.board_device)
+        print("PC device: %s | board device: %s" %
+              (pc_dev.get("id"), board_dev.get("id")))
+
+        if args.direction == "pc":
+            pc.send("call %d" % board_id)
+        else:
+            pc.send("get_roster")
+            roster = wait_event(pc, "signal_client.roster", timeout=5) or {}
+            pc_id = next((p["id"] for p in roster.get("peers", [])
+                          if p.get("name") == "cross_pc"), 0)
+            board.send("call %d" % pc_id)
+        if wait_event(pc, "peer_connection.state",
+                      lambda e: e.get("state") == "connected", 25) is None:
+            raise RuntimeError("PC 未 connected")
+        if wait_event(board, "peer_connection.state",
+                      lambda e: e.get("state") == "connected", 25) is None:
+            raise RuntimeError("board 未 connected")
+        time.sleep(0.5)
+
+        profiles = []
+        for p in args.profiles.split(","):
+            wh, fps = p.split("@")
+            w, h = wh.split("x")
+            profiles.append((int(w), int(h), int(fps)))
+        bitrates = [int(x) for x in args.bitrates.split(",")]
+        framerates = [int(x) for x in args.framerates.split(",")]
+
+        video_on = False
+        for (w, h, pfps) in profiles:
+            if not profile_supported(pc, pc_dev["id"], w, h, pfps):
+                print("SKIP PC profile %dx%d@%d" % (w, h, pfps))
+                continue
+            if not profile_supported(board, board_dev["id"], w, h, pfps):
+                print("SKIP board profile %dx%d@%d" % (w, h, pfps))
+                continue
+            ok, err = apply_device_and_profile(pc, pc_dev["id"], w, h, pfps)
+            if not ok:
+                print("SKIP PC apply: " + err)
+                continue
+            ok, err = apply_device_and_profile(board, board_dev["id"], w, h, pfps)
+            if not ok:
+                print("SKIP board apply: " + err)
+                continue
+            if not video_on:
+                start_video(pc, board)
+                video_on = True
+            time.sleep(1.0)
+            pc_render = render_info(pc, "remote")
+            board_render = render_info(board, "remote")
+            render_ok = True
+            if (pc_render.get("width"), pc_render.get("height")) != (w, h):
+                render_ok = False
+                print("WARN board->PC 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
+                      % (pc_render.get("width"), pc_render.get("height"),
+                         w, h), flush=True)
+            if (board_render.get("width"), board_render.get("height")) != (w, h):
+                render_ok = False
+                print("WARN PC->board 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
+                      % (board_render.get("width"), board_render.get("height"),
+                         w, h), flush=True)
+            for kbps in bitrates:
+                for fps in framerates:
+                    set_rates(pc, kbps, fps)
+                    set_rates(board, kbps, fps)
+                    time.sleep(args.warmup)
+                    sample = sample_window(pc.proc.pid, board.pid, probe,
+                                           args.window)
+                    results.append({
+                        "transport": args.transport,
+                        "direction": args.direction,
+                        "profile": "%dx%d@%d" % (w, h, pfps),
+                        "bitrate_kbps": kbps,
+                        "fps": fps,
+                        "pc_status": video_status(pc),
+                        "board_status": video_status(board),
+                        "pc_render": pc_render,
+                        "board_render": board_render,
+                        "render_ok": render_ok,
+                        "pc_stats": snapshot(pc),
+                        "board_stats": snapshot(board),
+                        "sample": sample,
+                    })
+                    print("PASS %dx%d@%d %dkbps %dfps pc_cpu=%.1f%% board_cpu=%.1f%%"
+                          % (w, h, pfps, kbps, fps,
+                             sample["pc"].get("procs", {}).get(
+                                 "pc-daemon", {}).get("cpu_percent", 0),
+                             sample["board"].get("procs", {}).get(
+                                 "board-daemon", {}).get("cpu_percent", 0)),
+                          flush=True)
+
+        if args.audio:
+            if video_on:
+                stop_video(pc, board)
+                video_on = False
+            start_audio(pc, board)
+            time.sleep(args.warmup)
+            sample = sample_window(pc.proc.pid, board.pid, probe, args.window)
+            results.append({"transport": args.transport, "audio": True,
+                            "pc_audio": audio_stats(pc),
+                            "board_audio": audio_stats(board),
+                            "pc_status": video_status(pc),
+                            "board_status": video_status(board),
+                            "pc_stats": snapshot(pc),
+                            "board_stats": snapshot(board),
+                            "sample": sample})
+            print("PASS audio pc_cpu=%.1f%% board_cpu=%.1f%%" %
+                  (sample["pc"].get("procs", {}).get(
+                      "pc-daemon", {}).get("cpu_percent", 0),
+                   sample["board"].get("procs", {}).get(
+                      "board-daemon", {}).get("cpu_percent", 0)))
+
+        print("cross params ok: %d cases" % len(results))
+    finally:
+        try:
+            pc.send("quit")
+        except Exception:
+            pass
+        try:
+            board.send("quit")
+        except Exception:
+            pass
+        time.sleep(0.5)
+        try:
+            board.stop()
+        except Exception:
+            pass
+        try:
+            pc.proc.terminate()
+        except Exception:
+            pass
+
+    out = args.out or os.path.join(
+        _TEST_ROOT, "perf", "results", time.strftime("%Y-%m-%d"),
+        "cross_params_%s.json" % time.strftime("%H%M%S"))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w") as f:
+        json.dump({"config": vars(args), "results": results}, f, indent=1)
+    print("结果: " + out)
+
+
+if __name__ == "__main__":
+    main()

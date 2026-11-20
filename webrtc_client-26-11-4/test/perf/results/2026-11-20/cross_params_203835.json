@@ -1,0 +1,1983 @@
+{
+ "config": {
+  "transport": "host",
+  "profiles": "640x480@30,1280x720@30,1920x1080@30",
+  "bitrates": "500,1500",
+  "framerates": "30",
+  "direction": "pc",
+  "pc_device": "camera",
+  "board_device": "camera",
+  "warmup": 5.0,
+  "window": 10.0,
+  "audio": true,
+  "out": ""
+ },
+ "results": [
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "640x480@30",
+   "bitrate_kbps": 500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "YUYV",
+    "capture_fps": 30,
+    "capture_height": 480,
+    "capture_width": 640,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "YUYV",
+    "capture_fps": 30,
+    "capture_height": 480,
+    "capture_width": 640,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 640,
+    "height": 480,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 640,
+    "height": 480,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": true,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 1259,
+      "packets_sent": null,
+      "bytes_received": 1129972,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 533,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 1338,
+      "bytes_received": null,
+      "bytes_sent": 1238399,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3353230.0,
+     "bytes_received": 1192268,
+     "bytes_sent": 1302871,
+     "current_round_trip_time": 0.184,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 1637,
+     "packets_sent": 1694,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 0.774,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 1338,
+      "packets_sent": null,
+      "bytes_received": 1238399,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 549,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 1259,
+      "bytes_received": null,
+      "bytes_sent": 1129972,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 469903.0,
+     "bytes_received": 1302871,
+     "bytes_sent": 1192268,
+     "current_round_trip_time": 0.014,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 1694,
+     "packets_sent": 1637,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 0.394,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.544484918005764,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 73.23601074389354,
+       "threads": {
+        "VideoEncoderQue": 36.04175636037107,
+        "webrtc_engine_s": 11.839297874191658,
+        "CaptureThread": 9.639074375448077,
+        "IncomingVideoSt": 6.914988138908402,
+        "VideoDecoderQue": 4.71476464016482,
+        "webrtc_engine_w": 2.828858784098892,
+        "webrtc_engine_n": 1.0477254755921823
+       },
+       "pss_kb_median": 59903,
+       "pss_kb_max": 59925,
+       "uss_kb_median": 58744,
+       "rss_kb_median": 67612,
+       "threads_median": 21,
+       "threads_max": 21,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 12.722938371887693,
+      "core_busy_percent": [
+       13.752665245202559,
+       8.456659619450317,
+       12.156448202959831,
+       10.654008438818567,
+       11.099365750528541,
+       12.85563751317176,
+       17.25997842502697,
+       12.394957983193278,
+       13.127001067235858,
+       9.523809523809524,
+       12.446808510638299,
+       18.967334035827186
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.589967017000163,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 46.089835263923774,
+       "threads": {
+        "VideoEncoderQue": 32.742552653556714,
+        "VideoDecoderQue": 6.56936565979004,
+        "webrtc_engine_w": 2.5026154894438246,
+        "webrtc_engine_n": 1.5641346809023904,
+        "CaptureThread": 1.3555833901154053,
+        "IncomingVideoSt": 0.6256538723609562,
+        "webrtc_engine_s": 0.6256538723609562
+       },
+       "pss_kb_median": 41097,
+       "pss_kb_max": 41125,
+       "uss_kb_median": 40772,
+       "rss_kb_median": 43436,
+       "threads_median": 21,
+       "threads_max": 21,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 8.281004709576138,
+      "core_busy_percent": [
+       22.505307855626327,
+       13.569937369519833,
+       12.25130890052356,
+       13.459516298633018,
+       0.20876826722338201,
+       1.9832985386221296,
+       2.494802494802495,
+       0.10427528675703858
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "640x480@30",
+   "bitrate_kbps": 1500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "YUYV",
+    "capture_fps": 30,
+    "capture_height": 480,
+    "capture_width": 640,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "YUYV",
+    "capture_fps": 30,
+    "capture_height": 480,
+    "capture_width": 640,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 640,
+    "height": 480,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 640,
+    "height": 480,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": true,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 3755,
+      "packets_sent": null,
+      "bytes_received": 3608195,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 1025,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 4214,
+      "bytes_received": null,
+      "bytes_sent": 4156329,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3353230.0,
+     "bytes_received": 3776021,
+     "bytes_sent": 4338273,
+     "current_round_trip_time": 0.039,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 4496,
+     "packets_sent": 4926,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 0.974,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 4214,
+      "packets_sent": null,
+      "bytes_received": 4156329,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 1042,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 3755,
+      "bytes_received": null,
+      "bytes_sent": 3608195,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 2425725.0,
+     "bytes_received": 4338273,
+     "bytes_sent": 3776021,
+     "current_round_trip_time": 0.108,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 4926,
+     "packets_sent": 4496,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 0.608,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.548148115165532,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 57.07913130655825,
+       "threads": {
+        "VideoEncoderQue": 29.848720041044217,
+        "webrtc_engine_s": 6.807602816378506,
+        "VideoDecoderQue": 5.446082253102805,
+        "IncomingVideoSt": 5.131885200039181,
+        "CaptureThread": 5.131885200039181,
+        "webrtc_engine_w": 3.1419705306362338,
+        "webrtc_engine_n": 1.3615205632757013
+       },
+       "pss_kb_median": 60314,
+       "pss_kb_max": 60822,
+       "uss_kb_median": 59156,
+       "rss_kb_median": 68032,
+       "threads_median": 21,
+       "threads_max": 21,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 23.683518794357312,
+      "core_busy_percent": [
+       28.197064989517816,
+       19.62025316455696,
+       19.747899159663866,
+       16.649104320337198,
+       30.334728033472803,
+       12.723449001051526,
+       50.15706806282723,
+       18.9873417721519,
+       20.277481323372466,
+       18.248945147679326,
+       29.258098223615463,
+       19.979188345473464
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.588090484000077,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 48.39336891681302,
+       "threads": {
+        "VideoEncoderQue": 29.515783197107943,
+        "VideoDecoderQue": 10.533901423702833,
+        "webrtc_engine_w": 3.1288816110008417,
+        "webrtc_engine_n": 2.3988092351006456,
+        "CaptureThread": 1.2515526444003366,
+        "webrtc_engine_s": 0.6257763222001683,
+        "IncomingVideoSt": 0.5214802685001403
+       },
+       "pss_kb_median": 41413,
+       "pss_kb_max": 41461,
+       "uss_kb_median": 41088,
+       "rss_kb_median": 43964,
+       "threads_median": 21,
+       "threads_max": 21,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 9.25756186984418,
+      "core_busy_percent": [
+       19.093851132686083,
+       11.449579831932773,
+       16.317991631799163,
+       17.012448132780083,
+       0.7306889352818371,
+       4.261954261954262,
+       5.30697190426639,
+       0.20855057351407716
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "1280x720@30",
+   "bitrate_kbps": 500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 720,
+    "capture_width": 1280,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 720,
+    "capture_width": 1280,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 1280,
+    "height": 720,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 1280,
+    "height": 720,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": true,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 4959,
+      "packets_sent": null,
+      "bytes_received": 4699617,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 1545,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 5660,
+      "bytes_received": null,
+      "bytes_sent": 5516703,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3353230.0,
+     "bytes_received": 4926463,
+     "bytes_sent": 5764717,
+     "current_round_trip_time": 0.019,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 6078,
+     "packets_sent": 6725,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 1.279,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 5660,
+      "packets_sent": null,
+      "bytes_received": 5516703,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 1583,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 4961,
+      "bytes_received": null,
+      "bytes_sent": 4701116,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 340701.0,
+     "bytes_received": 5764717,
+     "bytes_sent": 4928046,
+     "current_round_trip_time": 0.014,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 6725,
+     "packets_sent": 6080,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 0.866,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.571841687895358,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 143.4415700519064,
+       "threads": {
+        "VideoEncoderQue": 71.25065606365636,
+        "CaptureThread": 32.70008115531443,
+        "webrtc_engine_s": 17.76042746454777,
+        "IncomingVideoSt": 12.014406814252903,
+        "VideoDecoderQue": 5.850493753027502,
+        "webrtc_engine_w": 2.611827568315849,
+        "webrtc_engine_n": 1.0447310273263395
+       },
+       "pss_kb_median": 128187,
+       "pss_kb_max": 128207,
+       "uss_kb_median": 127028,
+       "rss_kb_median": 135896,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 30.34061135371179,
+      "core_busy_percent": [
+       28.631578947368418,
+       32.95099061522419,
+       51.957671957671955,
+       48.7473903966597,
+       26.227795193312435,
+       29.63350785340314,
+       27.637130801687764,
+       21.287642782969883,
+       26.32135306553911,
+       23.1335436382755,
+       27.62605042016807,
+       20.16546018614271
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.614758489999986,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 151.95389478784526,
+       "threads": {
+        "VideoEncoderQue": 100.26252879909848,
+        "CaptureThread": 22.257449339218955,
+        "VideoDecoderQue": 22.15344256660578,
+        "webrtc_engine_w": 2.3921557701029714,
+        "webrtc_engine_n": 1.6641083618107628,
+        "webrtc_engine_s": 1.4560948165844176,
+        "IncomingVideoSt": 1.352088043971245,
+        "webrtc_engine_m": 0.10400677261317268
+       },
+       "pss_kb_median": 101065,
+       "pss_kb_max": 101065,
+       "uss_kb_median": 100740,
+       "rss_kb_median": 96072,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 21.893336810535924,
+      "core_busy_percent": [
+       20.722635494155153,
+       18.37160751565762,
+       25.627615062761507,
+       36.89119170984456,
+       22.47658688865765,
+       28.81002087682672,
+       11.65452653485952,
+       10.455486542443063
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "1280x720@30",
+   "bitrate_kbps": 1500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 720,
+    "capture_width": 1280,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 720,
+    "capture_width": 1280,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 1280,
+    "height": 720,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 1280,
+    "height": 720,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": true,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 5757,
+      "packets_sent": null,
+      "bytes_received": 5304772,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 2037,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 8522,
+      "bytes_received": null,
+      "bytes_sent": 8423585,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3353230.0,
+     "bytes_received": 5576813,
+     "bytes_sent": 8786563,
+     "current_round_trip_time": 0.183,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 7209,
+     "packets_sent": 9941,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 1.649,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 8529,
+      "packets_sent": null,
+      "bytes_received": 8430300,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 2071,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 5760,
+      "bytes_received": null,
+      "bytes_sent": 5306907,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 293816.0,
+     "bytes_received": 8793516,
+     "bytes_sent": 5579066,
+     "current_round_trip_time": 0.033,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 9948,
+     "packets_sent": 7212,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 1.128,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.554018360795453,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 184.84368914829733,
+       "threads": {
+        "VideoEncoderQue": 97.236572604059,
+        "CaptureThread": 34.95911221717515,
+        "webrtc_engine_s": 24.701648153453096,
+        "IncomingVideoSt": 17.898228111188473,
+        "VideoDecoderQue": 6.070744037713049,
+        "webrtc_engine_w": 3.0353720188565245,
+        "webrtc_engine_n": 1.2560160078026998
+       },
+       "pss_kb_median": 129775,
+       "pss_kb_max": 129803,
+       "uss_kb_median": 128616,
+       "rss_kb_median": 137488,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 25.024351368104135,
+      "core_busy_percent": [
+       28.63202545068929,
+       19.520174482006546,
+       26.260504201680675,
+       23.01166489925769,
+       31.34962805526036,
+       27.455121436114045,
+       30.2771855010661,
+       20.842105263157894,
+       34.83870967741935,
+       17.497348886532343,
+       22.459893048128343,
+       18.067226890756302
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.604207276000125,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 146.81065906641118,
+       "threads": {
+        "VideoEncoderQue": 95.37486787576783,
+        "CaptureThread": 22.698385586154355,
+        "VideoDecoderQue": 21.032449029372383,
+        "webrtc_engine_w": 2.707146904770703,
+        "webrtc_engine_n": 1.874178626379717,
+        "webrtc_engine_s": 1.5618155219830976,
+        "IncomingVideoSt": 1.3535734523853515
+       },
+       "pss_kb_median": 101101,
+       "pss_kb_max": 101101,
+       "uss_kb_median": 100776,
+       "rss_kb_median": 96072,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 21.326890427060206,
+      "core_busy_percent": [
+       14.42411194833154,
+       18.814968814968815,
+       15.04149377593361,
+       38.38174273858922,
+       27.99167533818939,
+       32.150313152400834,
+       11.758584807492195,
+       11.887382690302397
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "1920x1080@30",
+   "bitrate_kbps": 500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 640,
+    "height": 360,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 1920,
+    "height": 1080,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": false,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 6949,
+      "packets_sent": null,
+      "bytes_received": 6291083,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 2579,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 10087,
+      "bytes_received": null,
+      "bytes_sent": 9863036,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3372424.0,
+     "bytes_received": 6624712,
+     "bytes_sent": 10297632,
+     "current_round_trip_time": 0.028,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 8790,
+     "packets_sent": 11884,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 2.003,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 10087,
+      "packets_sent": null,
+      "bytes_received": 9863036,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 2633,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 6956,
+      "bytes_received": null,
+      "bytes_sent": 6297596,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 733212.0,
+     "bytes_received": 10297632,
+     "bytes_sent": 6631543,
+     "current_round_trip_time": 0.006,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 11884,
+     "packets_sent": 8799,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 1.525,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.575582073070109,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 272.25498983835115,
+       "threads": {
+        "VideoEncoderQue": 178.78808692108063,
+        "CaptureThread": 55.557980281550755,
+        "webrtc_engine_s": 28.405583903349257,
+        "IncomingVideoSt": 3.446265694156344,
+        "VideoDecoderQue": 2.5063750502955227,
+        "webrtc_engine_w": 2.5063750502955227,
+        "webrtc_engine_n": 0.9398906438608209
+       },
+       "pss_kb_median": 214122,
+       "pss_kb_max": 217178,
+       "uss_kb_median": 212964,
+       "rss_kb_median": 221840,
+       "threads_median": 29,
+       "threads_max": 29,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 30.10235324993439,
+      "core_busy_percent": [
+       29.800629590766004,
+       22.66526757607555,
+       27.586206896551722,
+       42.693110647181626,
+       26.57563025210084,
+       35.0104821802935,
+       26.43312101910828,
+       42.24318658280922,
+       27.109704641350213,
+       23.684210526315788,
+       29.88505747126437,
+       27.329842931937172
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.623854668999684,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 109.93515970352551,
+       "threads": {
+        "CaptureThread": 39.6930349780215,
+        "VideoDecoderQue": 34.081977677463485,
+        "VideoEncoderQue": 27.120110286030396,
+        "webrtc_engine_w": 2.7016201817501546,
+        "IncomingVideoSt": 2.4938032446924505,
+        "webrtc_engine_n": 1.766443964990486,
+        "webrtc_engine_s": 1.766443964990486,
+        "webrtc_engine_m": 0.1039084685288521
+       },
+       "pss_kb_median": 129185,
+       "pss_kb_max": 129185,
+       "uss_kb_median": 128860,
+       "rss_kb_median": 115152,
+       "threads_median": 21,
+       "threads_max": 21,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 14.855875831485587,
+      "core_busy_percent": [
+       12.779552715654951,
+       16.16266944734098,
+       33.85416666666667,
+       9.538784067085954,
+       0.8307372793354102,
+       39.107883817427386,
+       6.107660455486543,
+       0.5186721991701244
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "direction": "pc",
+   "profile": "1920x1080@30",
+   "bitrate_kbps": 1500,
+   "fps": 30,
+   "pc_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": true,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_render": {
+    "width": 640,
+    "height": 360,
+    "name": "/wc_video_remote_861513107"
+   },
+   "board_render": {
+    "width": 1920,
+    "height": 1080,
+    "name": "/wc_video_remote_3387172164"
+   },
+   "render_ok": false,
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 8145,
+      "packets_sent": null,
+      "bytes_received": 7339412,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 3107,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 13264,
+      "bytes_received": null,
+      "bytes_sent": 13084267,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 3372424.0,
+     "bytes_received": 7732625,
+     "bytes_sent": 13645873,
+     "current_round_trip_time": 0.12,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 10346,
+     "packets_sent": 15431,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 2.251,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 13264,
+      "packets_sent": null,
+      "bytes_received": 13084267,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 3166,
+      "frames_dropped": 0,
+      "audio_level": 0.0
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 8145,
+      "bytes_received": null,
+      "bytes_sent": 7339412,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 415727.0,
+     "bytes_received": 13645873,
+     "bytes_sent": 7732625,
+     "current_round_trip_time": 0.115,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 15431,
+     "packets_sent": 10346,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 1.827,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.576784392120317,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 293.73116119378324,
+       "threads": {
+        "VideoEncoderQue": 189.41639758461528,
+        "CaptureThread": 55.13332851415483,
+        "webrtc_engine_s": 31.952269934339732,
+        "IncomingVideoSt": 8.353534623356792,
+        "VideoDecoderQue": 4.594444042846236,
+        "webrtc_engine_w": 2.923737118174878,
+        "webrtc_engine_n": 1.044191827919599
+       },
+       "pss_kb_median": 217186,
+       "pss_kb_max": 217255,
+       "uss_kb_median": 216028,
+       "rss_kb_median": 224904,
+       "threads_median": 29,
+       "threads_max": 29,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 31.678156907234488,
+      "core_busy_percent": [
+       30.68893528183716,
+       26.729559748427672,
+       36.73257023933403,
+       24.739039665970772,
+       28.92819979188345,
+       65.54973821989529,
+       29.664570230607968,
+       25.630252100840334,
+       28.055260361317746,
+       28.64637985309549,
+       28.765690376569037,
+       26.01880877742947
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.632231377000153,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 141.60789401892484,
+       "threads": {
+        "VideoEncoderQue": 69.8695840723874,
+        "CaptureThread": 33.84470194293951,
+        "VideoDecoderQue": 28.446160528728303,
+        "webrtc_engine_w": 2.906906915344498,
+        "IncomingVideoSt": 2.3878163947472664,
+        "webrtc_engine_n": 2.0763620823889273,
+        "webrtc_engine_s": 1.972543978269481,
+        "webrtc_engine_m": 0.10381810411944636
+       },
+       "pss_kb_median": 130077,
+       "pss_kb_max": 130077,
+       "uss_kb_median": 129752,
+       "rss_kb_median": 116472,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 19.10770031217482,
+      "core_busy_percent": [
+       20.798319327731093,
+       21.22153209109731,
+       30.529595015576323,
+       29.109947643979055,
+       8.618899273104882,
+       32.50259605399792,
+       7.372793354101765,
+       2.8008298755186725
+      ]
+     }
+    }
+   }
+  },
+  {
+   "transport": "host",
+   "audio": true,
+   "pc_audio": {
+    "apm": {
+     "delay_median_ms": 0.0,
+     "echo_return_loss": 0.0,
+     "residual_echo_likelihood": 0.0
+    },
+    "enabled": true,
+    "event": "audio_stats",
+    "in_call": true,
+    "playout": {
+     "delay_ms": 30,
+     "output_device": "default",
+     "playing": true,
+     "underruns": 0
+    },
+    "recv": {
+     "audio_level": 0.09088412121951964,
+     "bytes_received": 53946,
+     "codec": "audio/opus",
+     "jitter_ms": 20.0,
+     "packets_lost": 0,
+     "packets_received": 874
+    },
+    "remote": {
+     "fraction_lost": 0.0,
+     "rtt_ms": 58.044
+    },
+    "send": {
+     "bytes_sent": 55348,
+     "codec": "audio/opus",
+     "packets_sent": 883,
+     "target_bitrate": 32000.0
+    }
+   },
+   "board_audio": {
+    "apm": {
+     "delay_median_ms": 0.0,
+     "echo_return_loss": 0.0,
+     "residual_echo_likelihood": 0.0
+    },
+    "enabled": true,
+    "event": "audio_stats",
+    "in_call": true,
+    "playout": {
+     "delay_ms": 25,
+     "output_device": "default",
+     "playing": true,
+     "underruns": 0
+    },
+    "recv": {
+     "audio_level": 0.22226630451368756,
+     "bytes_received": 55435,
+     "codec": "audio/opus",
+     "jitter_ms": 2.0,
+     "packets_lost": 0,
+     "packets_received": 884
+    },
+    "remote": {
+     "fraction_lost": 0.0,
+     "rtt_ms": 111.90799999999999
+    },
+    "send": {
+     "bytes_sent": 54404,
+     "codec": "audio/opus",
+     "packets_sent": 884,
+     "target_bitrate": 32000.0
+    }
+   },
+   "pc_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-0000:00:14.0-8",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": false,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "board_status": {
+    "bitrate_kbps": 1500,
+    "capture_format": "MJPG",
+    "capture_fps": 30,
+    "capture_height": 1080,
+    "capture_width": 1920,
+    "degradation": "balanced",
+    "device_id": "v4l2:usb-fc880000.usb-1.2",
+    "device_name": "USB Camera: USB Camera",
+    "device_synthetic": false,
+    "enabled": false,
+    "event": "video_params",
+    "fps": 30,
+    "height": 480,
+    "in_call": true,
+    "width": 640
+   },
+   "pc_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "ssrc": 1786121683,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 883,
+      "packets_sent": null,
+      "bytes_received": 54746,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 0,
+      "frames_dropped": 0,
+      "audio_level": 0.07620471816156499
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "ssrc": 478992032,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 891,
+      "bytes_received": null,
+      "bytes_sent": 56006,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     },
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 1574044979,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 13300,
+      "bytes_received": null,
+      "bytes_sent": 13120661,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 88000.0,
+     "bytes_received": 7848221,
+     "bytes_sent": 13783425,
+     "current_round_trip_time": 0.008,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 11466,
+     "packets_sent": 16578,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 2.457,
+     "writable": true
+    }
+   },
+   "board_stats": {
+    "inbound_rtp": [
+     {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "ssrc": 478992032,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": 891,
+      "packets_sent": null,
+      "bytes_received": 56006,
+      "bytes_sent": null,
+      "packets_lost": 0,
+      "jitter_ms": null,
+      "frames_decoded": 0,
+      "frames_dropped": 0,
+      "audio_level": 0.13959166234321116
+     }
+    ],
+    "outbound_rtp": [
+     {
+      "kind": "audio",
+      "codec": "audio/opus",
+      "ssrc": 1786121683,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 891,
+      "bytes_received": null,
+      "bytes_sent": 55022,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     },
+     {
+      "kind": "video",
+      "codec": "video/VP8",
+      "ssrc": 4085899764,
+      "width": null,
+      "height": null,
+      "fps": null,
+      "packets_received": null,
+      "packets_sent": 8165,
+      "bytes_received": null,
+      "bytes_sent": 7355790,
+      "packets_lost": null,
+      "jitter_ms": null,
+      "frames_decoded": null,
+      "frames_dropped": null,
+      "audio_level": null
+     }
+    ],
+    "candidate_pair": {
+     "available_incoming_bitrate": 0.0,
+     "available_outgoing_bitrate": 82461.0,
+     "bytes_received": 13783425,
+     "bytes_sent": 7848267,
+     "current_round_trip_time": 0.089,
+     "local_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.121",
+      "port": 52608,
+      "protocol": "udp"
+     },
+     "nominated": true,
+     "packets_received": 16578,
+     "packets_sent": 11467,
+     "remote_candidate": {
+      "candidate_type": "host",
+      "ip": "192.168.1.151",
+      "port": 59712,
+      "protocol": "udp"
+     },
+     "state": "succeeded",
+     "total_round_trip_time": 2.166,
+     "writable": true
+    }
+   },
+   "sample": {
+    "pc": {
+     "duration_s": 9.609569164924324,
+     "procs": {
+      "pc-daemon": {
+       "cpu_percent": 26.015734494374577,
+       "threads": {
+        "webrtc_audio_mo": 11.342860239547315,
+        "AudioEncoderQue": 9.053475604042353,
+        "webrtc_engine_w": 2.705636387414956,
+        "webrtc_engine_n": 1.352818193707478,
+        "threaded-ml": 1.1446923177524813,
+        "AsyncAudioProce": 0.41625175190999325,
+        "webrtc_engine_s": 0.10406293797749831
+       },
+       "pss_kb_median": 202746,
+       "pss_kb_max": 202756,
+       "uss_kb_median": 201556,
+       "rss_kb_median": 210596,
+       "threads_median": 28,
+       "threads_max": 28,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 15.367073063766338,
+      "core_busy_percent": [
+       14.87778958554729,
+       15.271966527196653,
+       14.662447257383967,
+       7.165437302423603,
+       16.156282998944032,
+       11.966701352757545,
+       22.66949152542373,
+       14.256198347107437,
+       14.010695187165775,
+       14.708994708994707,
+       24.050632911392405,
+       14.629049111807731
+      ]
+     }
+    },
+    "board": {
+     "duration_s": 9.618771627000115,
+     "procs": {
+      "board-daemon": {
+       "cpu_percent": 40.753644560979794,
+       "threads": {
+        "webrtc_audio_mo": 16.322250500188336,
+        "threaded-ml": 16.114323742224155,
+        "AudioEncoderQue": 5.614022465032932,
+        "webrtc_engine_w": 1.351523926767187,
+        "webrtc_engine_n": 1.0396337898209131,
+        "AsyncAudioProce": 0.4158535159283653
+       },
+       "pss_kb_median": 114793,
+       "pss_kb_max": 114821,
+       "uss_kb_median": 114248,
+       "rss_kb_median": 117324,
+       "threads_median": 24,
+       "threads_max": 24,
+       "voluntary_ctxt": 0,
+       "nonvoluntary_ctxt": 0,
+       "read_bytes": 0,
+       "write_bytes": 0
+      }
+     },
+     "system": {
+      "busy_percent": 8.351966329080627,
+      "core_busy_percent": [
+       9.881847475832437,
+       9.205020920502092,
+       16.23931623931624,
+       28.14814814814815,
+       0.41623309053069724,
+       0.9355509355509356,
+       2.212855637513172,
+       0.4149377593360996
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

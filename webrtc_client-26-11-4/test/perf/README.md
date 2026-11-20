@@ -51,6 +51,21 @@ python3 test/perf/perf_report.py /tmp/perf_results/perf_<时间>.json \
 首轮 PC 基线（2026-11-20，含两次矩阵与结论）：
 `test/perf/results/2026-11-20/README.md`。
 
+## 跨机测试（PC ↔ RK3588）
+
+- `perf_cross_smoke.py`：PC daemon ↔ 板卡 daemon 的注册/通话/DC 冒烟；
+- `perf_cross_params.py`：分辨率/帧率/码率参数 + 两端 daemon CPU/PSS/线程采样；
+- `perf_cross_report.py`：把跨机 JSON 转 Markdown；
+- 板卡通过免密 SSH 控制，默认 `WC_BOARD_HOST=192.168.1.121`，二进制在
+  `/home/elf/wc_arm_test/`，daemon 以 `elf` + `XDG_RUNTIME_DIR=/run/user/1000` 运行。
+
+```bash
+python3 test/perf/perf_cross_smoke.py --transport host
+python3 test/perf/perf_cross_params.py --transport host \
+  --profiles 640x480@30,1280x720@30 \
+  --bitrates 500,1500 --warmup 5 --window 10 --audio
+```
+
 ## 读数的注意事项
 
 - **场景会影响编码负载**：摄像头画面尽量静态、光照稳定；报告里附实际 render fps 供核对。

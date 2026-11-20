@@ -153,6 +153,18 @@
   先收到 stopped 再收到首帧。
 - **期望**：事件带 `seq` 或状态版本，前端按版本归并。
 
+### IF-21 `video_params.width/height` 不随 `set_video_profile` 更新
+
+- **现状**：切到 720p/1080p 后，`video_params` 的 `capture_width/height` 正确，但
+  `width/height`（编码参数）仍回显 640×480；对端 SHM `video_render` 的实际分辨率已是
+  720p/1080p。
+- **期望**：`width/height` 反映实际编码分辨率，或明确文档说明它只是"建轨时的初始编码参数"，
+  前端应以 `video_render`/`get_stats` 为准。
+- **影响**：UI/测试若用 `video_params` 判断实际分辨率会得到错误结论；跨机参数测试已据此改
+  用对端 SHM 校验。
+- **位置**：`webrtc_engine::GetVideoStatusImpl`（`state.width/height` 来源）；
+  `SetVideoProfileImpl` 切档后未同步编码参数回显。
+
 ## 已知功能/环境缺口（非接口 bug）
 
 - **板卡**：1024×600/arm64、nau8822/HDMI 输出、物理扬声器、硬件输出 sink 热插拔仍未实测。
