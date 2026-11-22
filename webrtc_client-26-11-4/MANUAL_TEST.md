@@ -1,191 +1,306 @@
-# 手动测试手册（webrtc_engine_main 后端）
+# 手动运行手册：嵌入式板卡（RK3588）
 
-本文记录如何**手动**启动 `webrtc_engine_main` 后端，通过 unix socket 走 IPC 协议驱动它，
-完成一次跨 NAT 的通话/断开测试。协议细节见 [IPC_PROTOCOL.md](IPC_PROTOCOL.md)。
+本文记录如何在 **ELF2 / RK3588 板卡**上启动 `webrtc_engine_main` 后端和 Qt UI，
+并完成注册、通话、视频/音频验证。协议细节见 [IPC_PROTOCOL.md](IPC_PROTOCOL.md)。
 
-## 1. 前置准备
+板卡信息：
 
-| 项 | 本地 | 云端 |
-|---|---|---|
-| 后端二进制 | `out/webrtc_client_x64/webrtc_engine_main` | `/root/stun_test/webrtc_engine_main` |
-| `.env` 配置 | [.env](.env)（`WEBRTC_SERVER=120.79.210.6`） | `/root/stun_test/.env`（`WEBRTC_SERVER=127.0.0.1`） |
-| 信令服务器 | — | 云端 `8888`（需已在运行） |
+| 项 | 值 |
+|---|---|
+| 地址 | `192.168.1.121` |
+| 普通/音频用户 | `elf` / `elf` |
+| root | `root` / `a` |
+| 架构 | aarch64，Ubuntu 22.04，RK3588 |
+| 音频 | PipeWire/Pulse 在 `elf` 的 `/run/user/1000` |
+| 显示 | Wayland socket `/run/user/1000/wayland-0` |
 
-`.env` 内容（关键键）：
+> 本机到板卡已配置免密 SSH（root + elf）；下面的命令默认从本机执行，
+> 标注“板卡上”的命令需要在板卡 shell 中执行。
+
+---
+
+## 1. 部署目录
+
+板卡上的部署目录：
+
+```
+/home/elf/wc_app/
+├── webrtc_engine_main       # 后端 daemon（arm64，H.264/H.265 可用）
+├── webrtc_engine_smoke      # 冒烟程序
+├── qt_console               # 新控制台 UI（arm64）
+├── ui_rk                    # 旧生产 UI（arm64，可选）
+├── .env                     # 与本地 PC .env 相同
+├── run_daemon.sh            # 启动后端（自动切到 elf）
+└── run_ui.sh                # 启动 qt_console（默认 offscreen）
+```
+
+`.env` 内容：
 
 ```ini
-WEBRTC_SERVER=120.79.210.6      # 云端 daemon 改成 127.0.0.1
+WEBRTC_SERVER=120.79.210.6
 WEBRTC_SERVER_PORT=8888
 WEBRTC_STUN=stun:stun.l.google.com:19302
 WEBRTC_TURN_SERVER=turn:120.79.210.6:3478
 WEBRTC_TURN_USER=test
 WEBRTC_TURN_PASSWORD=123
-ICE_TRANSPORTS=srflx           # auto / host / srflx / relay
+ICE_TRANSPORTS=relay
+WEBRTC_MIN_PORT=49152
+WEBRTC_MAX_PORT=65535
 ```
 
-## 2. 连接云服务器
+本地 PC 的 `.env` 也是同一份配置；两侧都连云端信令 `120.79.210.6:8888`，
+媒体默认走云端 coturn `turn:120.79.210.6:3478`。
+
+> 同 LAN 调试时可把 `ICE_TRANSPORTS` 改成 `host`，避免 TURN 抖动。
+> 两端不必完全一致：ICE mode 是每端本地的，但通常保持 relay/host 同一种更直观。
+
+### 更新板卡二进制
 
 ```bash
-ssh root@120.79.210.6
+# 本机（在仓库根目录）
+scp out/webrtc_client_arm64/webrtc_engine_main \
+  root@192.168.1.121:/home/elf/wc_app/webrtc_engine_main.new
+ssh root@192.168.1.121 '
+  cd /home/elf/wc_app &&
+  mv webrtc_engine_main.new webrtc_engine_main &&
+  chown elf:elf webrtc_engine_main &&
+  chmod +x webrtc_engine_main'
 ```
 
-## 3. 后台运行后端
+UI 同理（`ui/qt_console/build-arm64/qt_console` 或 `ui/qt_ui_arm64/build-arm64/ui_rk`）。
+运行中的旧二进制不会被覆盖影响；新进程会使用新文件。
 
-**本地（offerer）**：
+---
+
+## 2. 启动后端
+
+板卡上：
 
 ```bash
-cd /home/light/webrtc/checkout/src/out/webrtc_client_x64
-./webrtc_engine_main \
-  --socket_path=/tmp/wc_local.sock \
-  --env_file=/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/.env &
+cd /home/elf/wc_app
+
+# 前台（调试）
+./run_daemon.sh
+
+# 后台
+nohup ./run_daemon.sh > /tmp/wc_app_daemon.log 2>&1 &
 ```
 
-**云端（answerer）**：
+`run_daemon.sh` 会：
+
+- 若当前是 root，自动 `runuser -u elf`；
+- 设置 `XDG_RUNTIME_DIR=/run/user/1000`（Pulse 必需）；
+- 使用 `/tmp/wc_app.sock`、`/home/elf/wc_app/.env`、`/tmp/wc_app_logs`。
+
+等价的显式命令：
 
 ```bash
-ssh root@120.79.210.6 'cd /root/stun_test && nohup ./webrtc_engine_main \
-  --socket_path=/tmp/wc_cloud.sock \
-  --env_file=/root/stun_test/.env > /tmp/wc_cloud.log 2>&1 &'
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 \
+  /home/elf/wc_app/webrtc_engine_main \
+  --socket_path=/tmp/wc_app.sock \
+  --env_file=/home/elf/wc_app/.env \
+  --log_dir=/tmp/wc_app_logs
 ```
 
-> `--socket_path` 指定 unix socket 路径；`--log_dir` 指定日志目录（默认 `/tmp/webrtc_engine`）。
-> 重启前先 `rm -f <socket_path>` 清掉残留 socket。
-
-## 4. 连接 unix socket
+### 检查后端
 
 ```bash
-# 本地后端
-nc -U /tmp/wc_local.sock
-
-# 云端后端（从本地机连）
-ssh root@120.79.210.6 'nc -U /tmp/wc_cloud.sock'
+ls -l /tmp/wc_app.sock
+pgrep -af '[w]ebrtc_engine_main'
+ls -lt /tmp/wc_app_logs | head
+tail -50 /tmp/wc_app_logs/webrtc_engine_*.log
 ```
 
-> 连上后后端先回一行 `ipc.connected`（含全部命令清单），之后一行一条发命令、一行一个 JSON 事件。
-
-## 5. 命令速查（前端 → 后端）
-
-| 命令 | 作用 | 返回事件 |
-|---|---|---|
-| `register <name> [ip] [port]` | 注册到信令服务器 | `signal_client.signed_in`（id） |
-| `get_roster` | 查在线列表 | `signal_client.roster`（peers: id/name/state） |
-| `call <peer_id>` | 呼叫对端 | `peer_connection.state`=connected → `data_channel.state`=open |
-| `peer_connection_status` | 同步查状态 | `peer_connection_status`（signed_in/my_id/connected/...） |
-| `leave` | 挂断 | `signal_client.call_ended` |
-| `signal_disconnect` | 断信令（保留进程可重连） | `signal_client.disconnected` |
-| `data_channel_msg <text>` | 发数据消息 | — |
-| `signal_msg <peer_id> <text>` | 发信令文本 | — |
-| `get_stats` | 采集运行时状态 | `stats` |
-| `set_ice_transports <mode>` | 空闲时改下次 call 的 ICE 模式 | `ice_config` |
-| `switch_ice <mode>` | 通话中切本端 ICE 模式（重建 PC 重连） | `ice_switched`（success/failed） |
-| `reconnect` | 通话中 ICE 重启（复用旧候选，不改 mode） | `reconnected`（success/failed） |
-| `get_ice_config` | 查当前 ICE 配置 | `ice_config`（mode/stun/turn） |
-| `quit` | 退出后端进程 | — |
-
-## 6. 手把手：一次手动通话
-
-**终端 A（本地 offerer）**：
+启动成功时日志会有：
 
 ```
-$ nc -U /tmp/wc_local.sock
-{"event":"ipc.connected","commands":[...]}
-register offerer 120.79.210.6 8888
-{"event":"signal_client.signed_in","id":19}
-get_roster
-{"event":"signal_client.roster","peers":[{"id":20,"name":"answerer","state":"idle"},{"id":19,"name":"offerer","state":"idle"}]}
-call 20                                   ← answerer 的 id
-{"event":"peer_connection.state","state":"connected"}
-{"event":"data_channel.state","state":"open"}
-leave
-{"event":"signal_client.call_ended","from":20}
-quit
+unix socket: /tmp/wc_app.sock, signal server: 120.79.210.6:8888
 ```
 
-**终端 B（云端 answerer）**：
+冒烟：
 
-```
-$ ssh root@120.79.210.6 'nc -U /tmp/wc_cloud.sock'
-{"event":"ipc.connected","commands":[...]}
-register answerer 127.0.0.1 8888
-{"event":"signal_client.signed_in","id":20}
-{"event":"signal_client.incoming_call","from":19}     ← 收到来电（自动应答）
-{"event":"peer_connection.state","state":"connected"}
-{"event":"data_channel.state","state":"open"}
-{"event":"signal_client.call_ended","from":19}        ← 对方挂断
-quit
+```bash
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 \
+  /home/elf/wc_app/webrtc_engine_smoke
+# 输出：webrtc_engine_smoke: all pass
 ```
 
-> 注意：`call` 要传**数字 id**（从 `get_roster` 拿到），不是名字；id 每次注册递增，别写死。
+---
 
-## 7. 已知行为（bug 修复后）
+## 3. 启动 UI
 
-- 连接**失败**（`peer_connection.state`=failed）时，后端会自动发 `leave` 清掉信令服务器的
-  `busy` 状态并通知双方清理（不再一直卡 busy）。
-- `signal_disconnect` 后可再 `register` 重连（软断，保留进程）。
+### 3.1 无头 / 性能测试（offscreen）
 
-## 8. 通话中切换 ICE 模式 / 重连（流畅性测试）
+```bash
+cd /home/elf/wc_app
+./run_ui.sh
+# 或后台：
+nohup ./run_ui.sh > /tmp/wc_app_ui.log 2>&1 &
+```
 
-### 语义（先搞清楚，否则容易误判）
+UI 默认连接 `/tmp/wc_app.sock`。
 
-- **mode 是每端本地的**：`switch_ice <mode>` 只切换**被命令的那端**，对端 mode 不变。
-- `switch_ice <mode>` = **重建 PeerConnection**：释放旧候选（旧 TURN 分配）→ 用新 mode
-  重新采集 → 重新 offer/answer。候选类型变了，所以必须重建。
-- `reconnect` = **同 PC 上 ICE 重启**：复用旧候选（新 ufrag）、不重建、不改 mode。
-  对应「网络闪断又恢复」后手动重连的场景。
+### 3.2 有屏幕（Wayland）
 
-### 跨 NAT 的组合边界（本地 ↔ 云端）
+先确认 Wayland socket：
 
-| 组合 | 是否可连 | 原因 |
-|---|---|---|
-| srflx↔srflx / relay↔relay / srflx↔relay | ✅ | 两端都是公网候选 |
-| 含 host 的任意组合 | ❌ | host 是私网（本地 192.168.x / 云端 172.17.14.131），互相够不着 |
+```bash
+ls -l /run/user/1000/wayland-0
+```
 
-> 所以跨 NAT 测「切换流畅性」请用 **srflx / relay** 两档来回切；host 只在同网段（hairpin）有意义。
+启动：
 
-### 手把手流程
+```bash
+cd /home/elf/wc_app
+QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=wayland-0 ./run_ui.sh
+```
 
-**终端 A（本地 offerer）** 与 **终端 B（云端 answerer）** 分别 `nc -U` 连上后：
+如果 Wayland 不可用，可以试 X11（板卡有 `/tmp/.X11-unix/X1`）：
+
+```bash
+DISPLAY=:1 QT_QPA_PLATFORM=xcb ./run_ui.sh
+```
+
+### 3.3 旧生产 UI（可选）
+
+```bash
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 \
+  QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY=wayland-0 \
+  /home/elf/wc_app/ui_rk
+```
+
+`ui_rk` 依赖 Qt5 Widgets/OpenGL/GLES/EGL 和板卡 Mali 驱动；`ldd` 已确认无缺失库。
+
+---
+
+## 4. 验证通话与媒体
+
+### 4.1 通过 UI
+
+1. 打开 `qt_console`；
+2. socket 填 `/tmp/wc_app.sock`，点“连接”；
+3. 填注册名（如 `board01`）、服务端 `120.79.210.6:8888`，点“注册”；
+4. 等 roster 出现对端（PC 的 daemon 注册名）；
+5. 选中对端 → 呼叫；
+6. 视频 tab：选 USB 摄像头 → `video_on`；音频 tab：`audio_on`；
+7. 对端应收到视频/音频；状态栏可看 fps/rtt/level。
+
+### 4.2 手动 IPC（不依赖 UI）
+
+```bash
+nc -U /tmp/wc_app.sock
+```
+
+一行一条命令，事件是一行一个 JSON：
 
 ```text
-# --- 建立通话：answerer 用 auto（host/srflx/relay 都采集，方便任意 offerer mode 配对）
-B> set_ice_transports auto
-A> set_ice_transports relay
-A> call <B的id>
-    ... 双方 peer_connection.state=connected
-
-# --- 切模式：offerer relay -> srflx（重建 PC，旧 relay 分配释放）
-A> switch_ice srflx
-A< {"event":"ice_switched","result":"success"}       # 完成信号
-A> get_ice_config                                    # mode=srflx
-A> get_stats                                         # selected 类型应为 srflx
-A> peer_connection_status                            # connected 仍为 true（流畅）
-
-# --- 切回来：offerer srflx -> relay
-A> switch_ice relay
-A< {"event":"ice_switched","result":"success"}
-
-# --- answerer 被命令：answerer auto -> relay（offerer 保持 relay 不变）
-B> switch_ice relay
-B< {"event":"ice_switched","result":"success"}
-
-# --- 重连：ICE 重启（复用旧候选，不重建、不改 mode）
-A> reconnect
-A< {"event":"reconnected","result":"success"}
-A> get_ice_config                                    # mode 仍是 relay（不变）
+peer_connection_status
+register board01
+get_roster
+get_video_devices
+set_video_device v4l2:usb-fc880000.usb-1.2
+set_video_profile 640 480 30
+video_on
+get_video_status
+get_audio_devices
+audio_on
+get_audio_status
+quit
 ```
 
-### 要观察的事件
+常用验证：
 
-| 事件 | 何时出现 |
+```bash
+# 摄像头
+v4l2-ctl --list-devices
+ls -l /dev/video*
+
+# 音频（必须用 elf + XDG_RUNTIME_DIR）
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 pactl info
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 pactl list short sources
+runuser -u elf -- env XDG_RUNTIME_DIR=/run/user/1000 pactl list short sinks
+```
+
+板卡音频设备：
+
+- 采集：`alsa_input.platform-nau8822-sound.stereo-fallback` 等
+- 播放：`alsa_output.platform-nau8822-sound.stereo-fallback` / HDMI / DP
+
+---
+
+## 5. 停止与清理
+
+```bash
+# 停 UI
+pkill -f '/home/elf/wc_app/qt_console' || true
+
+# 停后端
+pkill -f -- '--socket_path=/tmp/wc_app.sock' || true
+rm -f /tmp/wc_app.sock
+
+# 确认无残留
+pgrep -af '[w]ebrtc_engine_main'
+```
+
+如果使用 `nohup ./run_daemon.sh` 启动，`pkill` 会杀掉 daemon；`runuser` 父进程会随之退出。
+
+---
+
+## 6. H.264 / H.265 说明
+
+当前板卡二进制：
+
+- **H.264**：MPP 硬编/硬解，板卡↔PC 已验证；
+- **H.265**：MPP 硬编/硬解，板卡↔板卡已验证；PC 目前没有 H265 解码器；
+- H264/H265 协商由 SDP 自动选择，默认 H264 优先；
+- 板内做 H265 验证时可设置环境变量：
+
+```bash
+WEBRTC_PREFER_CODEC=h265 ./run_daemon.sh
+```
+
+（两个板内 daemon 都要设置；PC 端不要设置 H265，除非已有 H265 解码器。）
+
+---
+
+## 7. 常见问题
+
+| 现象 | 处理 |
 |---|---|
-| `ice_switched` | `switch_ice` 后（重建 PC 重新连通用 success/failed 报告） |
-| `reconnected` | `reconnect` 后（ICE 重启协商完成 success/failed 报告） |
-| `signal_client.switch_ice` | 对端收到你的 switch_ice 请求（它会被动重建） |
-| `signal_client.reconnect` | 对端收到你的 reconnect 请求（offerer 会被动发起 ICE 重启） |
+| `pa_context_connect() failed: Connection refused` | 没用 `elf` 或没设 `XDG_RUNTIME_DIR=/run/user/1000`；用 `run_daemon.sh` 或显式 `runuser` |
+| UI 连不上 daemon | 确认 socket 路径一致；`ls -l /tmp/wc_app.sock`；daemon 是否启动 |
+| Wayland 启动失败 | 用 `QT_QPA_PLATFORM=offscreen` 做无头测试；或试 `DISPLAY=:1 QT_QPA_PLATFORM=xcb` |
+| 摄像头打不开/被占用 | `v4l2-ctl --list-devices`；同一摄像头不能被两个 daemon 同时独占；换设备或 synthetic |
+| PC 收不到板卡 H264 | PC 需要 H264 解码（x64 构建需 `rtc_use_h264=true` + `ffmpeg_branding="Chrome"`） |
+| PC→板卡 720p 被降到 320×180 | PC 端 QualityScaler/码率限制；换 release 构建或提高码率 |
+| relay 重呼一直失败 | 云端 coturn 残留 allocation，重启 coturn 或等待过期 |
+| 更新二进制提示 `Text file busy` | 先停旧 daemon，或上传为 `.new` 后 `mv` 覆盖 |
 
-### 流畅性判据
+---
 
-- 切模式 / 重连期间 `peer_connection.state` 短暂波动（connected→connecting→connected），
-  最终稳定在 `connected`，`data_channel.state` 保持 `open`，即算流畅。
-- 每次 `switch_ice`/`reconnect` 都应收到对应的 `ice_switched`/`reconnected` success；
-  若收到 `failed` 或一直收不到，说明该组合/该网络下连不上（参考上面的组合边界）。
+## 8. 从本机部署/更新的完整命令
+
+```bash
+# 后端
+scp out/webrtc_client_arm64/webrtc_engine_main \
+  root@192.168.1.121:/home/elf/wc_app/
+scp out/webrtc_client_arm64/webrtc_engine_smoke \
+  root@192.168.1.121:/home/elf/wc_app/
+
+# 新控制台 UI（qmake shadow build 产物）
+scp apps/ui/qt_console/build-arm64/qt_console \
+  root@192.168.1.121:/home/elf/wc_app/
+
+# 旧 UI（可选）
+scp apps/ui/qt_ui_arm64/build-arm64/ui_rk \
+  root@192.168.1.121:/home/elf/wc_app/
+
+# 修正属主/权限
+ssh root@192.168.1.121 '
+  cd /home/elf/wc_app &&
+  chown elf:elf * .env &&
+  chmod +x webrtc_engine_main webrtc_engine_smoke qt_console ui_rk run_daemon.sh run_ui.sh &&
+  chmod 644 .env'
+```
+
+> 约束：本仓库不做 git 提交；板卡上的部署文件也不在 git 中。

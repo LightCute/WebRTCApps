@@ -14,6 +14,8 @@ rtc_build_examples=false
 rtc_build_tools=false
 rtc_include_tests=false
 rtc_include_pulse_audio=true
+rtc_use_h264=true
+ffmpeg_branding="Chrome"
 use_clang_modules=false
 use_sysroot=true'
 

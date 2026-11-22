@@ -73,6 +73,23 @@ rtc_static_library("media_video") {
     "src/media/video_source.cc",
     "src/media/video_source.h",
   ]
+  if (target_cpu == "arm64") {
+    sources += [
+      "src/media/rockchip/nv12_dma_stub.cc",
+      "src/media/rockchip/rk_mpp_codec.cc",
+      "src/media/rockchip/rk_mpp_stubs.cc",
+      "src/media/rockchip/video_codec_rockchip.cc",
+    ]
+    include_dirs = [
+      "../peerconnection/mpp/inc",
+      "../peerconnection/mpp/osal/inc",
+      "../peerconnection/mpp/utils",
+      "../peerconnection/mpp/mpp/base/inc",
+    ]
+  } else {
+    sources += [ "src/media/rockchip/video_codec_rockchip_stub.cc" ]
+  }
+  libs = [ "dl" ]
   deps = [
     "../../api:create_frame_generator",
     "../../api:enable_media",
@@ -87,8 +104,10 @@ rtc_static_library("media_video") {
     "../../api/video_codecs:video_codecs_api",
     "../../api/video_codecs:video_decoder_factory_template",
     "../../api/video_codecs:video_decoder_factory_template_libvpx_vp8_adapter",
+    "../../api/video_codecs:video_decoder_factory_template_open_h264_adapter",
     "../../api/video_codecs:video_encoder_factory_template",
     "../../api/video_codecs:video_encoder_factory_template_libvpx_vp8_adapter",
+    "../../api/video_codecs:video_encoder_factory_template_open_h264_adapter",
     "../../media:video_broadcaster",
     "../../modules/video_capture:video_capture_module",
     "../../modules/video_capture:video_capture_internal_impl",

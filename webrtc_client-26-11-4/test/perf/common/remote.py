@@ -127,12 +127,13 @@ class RemoteClient:
 
 class RemoteDaemon:
     def __init__(self, name, socket_path, env_file, log_dir="/tmp/wc_cross_logs",
-                 ssh=None):
+                 ssh=None, extra_env=None):
         self.name = name
         self.socket_path = socket_path
         self.env_file = env_file
         self.log_dir = log_dir
         self.ssh = ssh or Ssh()
+        self.extra_env = extra_env or {}
         self.pid = 0
         self.client = None
 
@@ -140,11 +141,13 @@ class RemoteDaemon:
         self.ssh.check("rm -f %s" % self.socket_path)
         self.ssh.check("runuser -u %s -- mkdir -p %s" %
                        (BOARD_ELF, self.log_dir))
+        extra = "".join(" %s=%s" % (k, v)
+                        for k, v in self.extra_env.items())
         cmd = (
-            "setsid runuser -u %s -- env XDG_RUNTIME_DIR=%s %s "
+            "setsid runuser -u %s -- env XDG_RUNTIME_DIR=%s%s %s "
             "--socket_path=%s --env_file=%s --log_dir=%s "
             ">/tmp/%s.stdout 2>&1 < /dev/null & echo $!"
-            % (BOARD_ELF, BOARD_RUNTIME, BOARD_BIN, self.socket_path,
+            % (BOARD_ELF, BOARD_RUNTIME, extra, BOARD_BIN, self.socket_path,
                self.env_file, self.log_dir, self.name))
         out = self.ssh.check(cmd).strip()
         for _ in range(60):

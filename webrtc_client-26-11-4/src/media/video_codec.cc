@@ -8,8 +8,11 @@
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_decoder_factory_template.h"
 #include "api/video_codecs/video_decoder_factory_template_libvpx_vp8_adapter.h"
+#include "api/video_codecs/video_decoder_factory_template_open_h264_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template.h"
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
+#include "api/video_codecs/video_encoder_factory_template_open_h264_adapter.h"
+#include "media/rockchip/video_codec_rockchip.h"
 #include "rtc_base/logging.h"
 
 namespace webrtc_media {
@@ -44,12 +47,21 @@ CreateRemoteVideoFrameCounter() {
 void ConfigureVideoCodecs(webrtc::PeerConnectionFactoryDependencies& deps) {
   deps.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   deps.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-  deps.video_encoder_factory =
-      std::make_unique<webrtc::VideoEncoderFactoryTemplate<
-          webrtc::LibvpxVp8EncoderTemplateAdapter>>();
-  deps.video_decoder_factory =
-      std::make_unique<webrtc::VideoDecoderFactoryTemplate<
-          webrtc::LibvpxVp8DecoderTemplateAdapter>>();
+  // Rockchip 平台优先用 MPP 硬件工厂（arm64）；x64 返回 nullptr。
+  deps.video_encoder_factory = CreateRockchipEncoderFactory();
+  deps.video_decoder_factory = CreateRockchipDecoderFactory();
+  if (!deps.video_encoder_factory) {
+    deps.video_encoder_factory =
+        std::make_unique<webrtc::VideoEncoderFactoryTemplate<
+            webrtc::OpenH264EncoderTemplateAdapter,
+            webrtc::LibvpxVp8EncoderTemplateAdapter>>();
+  }
+  if (!deps.video_decoder_factory) {
+    deps.video_decoder_factory =
+        std::make_unique<webrtc::VideoDecoderFactoryTemplate<
+            webrtc::OpenH264DecoderTemplateAdapter,
+            webrtc::LibvpxVp8DecoderTemplateAdapter>>();
+  }
   webrtc::EnableMedia(deps);
 }
 

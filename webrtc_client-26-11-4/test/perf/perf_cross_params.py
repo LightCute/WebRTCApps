@@ -171,6 +171,19 @@ def render_info(client, channel="remote"):
             "name": ev.get("name")}
 
 
+def assert_codec(stats, expected, side):
+    if expected == "any":
+        return
+    codecs = []
+    for key in ("inbound_rtp", "outbound_rtp"):
+        for s in stats.get(key, []):
+            if s.get("kind") == "video":
+                codecs.append((s.get("codec") or "").lower())
+    if not any(expected in c for c in codecs):
+        raise RuntimeError("%s 视频 codec 不是 %s: %s" %
+                           (side, expected, codecs))
+
+
 def snapshot(client):
     client.drain()
     client.send("get_stats")
@@ -225,6 +238,8 @@ def main():
     ap.add_argument("--warmup", type=float, default=5.0)
     ap.add_argument("--window", type=float, default=10.0)
     ap.add_argument("--audio", action="store_true")
+    ap.add_argument("--expect-codec", choices=["any", "h264", "vp8", "vp9"],
+                    default="any")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -331,6 +346,10 @@ def main():
                     time.sleep(args.warmup)
                     sample = sample_window(pc.proc.pid, board.pid, probe,
                                            args.window)
+                    pc_stats = snapshot(pc)
+                    board_stats = snapshot(board)
+                    assert_codec(pc_stats, args.expect_codec, "PC")
+                    assert_codec(board_stats, args.expect_codec, "board")
                     results.append({
                         "transport": args.transport,
                         "direction": args.direction,
@@ -342,8 +361,8 @@ def main():
                         "pc_render": pc_render,
                         "board_render": board_render,
                         "render_ok": render_ok,
-                        "pc_stats": snapshot(pc),
-                        "board_stats": snapshot(board),
+                        "pc_stats": pc_stats,
+                        "board_stats": board_stats,
                         "sample": sample,
                     })
                     print("PASS %dx%d@%d %dkbps %dfps pc_cpu=%.1f%% board_cpu=%.1f%%"

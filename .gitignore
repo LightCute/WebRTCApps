@@ -17,3 +17,4 @@ mcp_ssh/
 __pycache__
 _archive
 build-arm64
+webrtc_client-26-11-4/test/perf/results/
