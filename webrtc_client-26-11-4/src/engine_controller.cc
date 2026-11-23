@@ -716,6 +716,8 @@ void EngineController::OnVideoRender(const VideoRenderInfo& info) {
   v["slot_size"] = static_cast<Json::UInt>(info.slot_size);
   v["slots"] = static_cast<Json::UInt>(info.slots);
   v["ready"] = info.ready;
+  v["mode"] = info.mode;
+  v["dma_socket"] = info.dma_socket;
   Send(SerializeJson(v));
 }
 

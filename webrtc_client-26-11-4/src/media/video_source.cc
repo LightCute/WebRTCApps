@@ -1,5 +1,9 @@
 #include "media/video_source.h"
 
+#include "media/rockchip/gst_helper_capture.h"
+
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,8 +30,9 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
  public:
   static webrtc::scoped_refptr<MediaVideoSource> Create(
       const VideoDeviceInfo& dev,
-      webrtc::TaskQueueFactory& task_queue_factory) {
-    auto capturer = MakeCapturer(dev, task_queue_factory);
+      webrtc::TaskQueueFactory& task_queue_factory,
+      std::string* dma_socket) {
+    auto capturer = MakeCapturer(dev, task_queue_factory, dma_socket);
     if (!capturer) {
       RTC_LOG(LS_ERROR) << "CreateVideoSource: MakeCapturer failed for "
                         << dev.id;
@@ -36,6 +41,7 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
     auto source = webrtc::make_ref_counted<MediaVideoSource>(&task_queue_factory);
     source->SetCapturer(std::move(capturer));
     source->current_ = dev;
+    source->dma_socket_ = dma_socket ? *dma_socket : std::string();
     return source;
   }
 
@@ -49,9 +55,11 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
         capturer_->Stop();
         capturer_.reset();
       }
-      auto new_capturer = MakeCapturer(dev, *task_queue_factory_);
+      dma_socket_.clear();
+      auto new_capturer = MakeCapturer(dev, *task_queue_factory_, &dma_socket_);
       if (!new_capturer) {
-        auto rollback = MakeCapturer(previous, *task_queue_factory_);
+        dma_socket_.clear();
+        auto rollback = MakeCapturer(previous, *task_queue_factory_, &dma_socket_);
         if (rollback) {
           rollback->AddOrUpdateSink(&broadcaster_, broadcaster_.wants());
           rollback->Start();
@@ -72,7 +80,8 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
     }
 
     // 不同设备：先建新的再停旧的（尽量无缝）。
-    auto new_capturer = MakeCapturer(dev, *task_queue_factory_);
+    dma_socket_.clear();
+    auto new_capturer = MakeCapturer(dev, *task_queue_factory_, &dma_socket_);
     if (!new_capturer) {
       RTC_LOG(LS_ERROR) << "SwitchDevice: MakeCapturer failed for " << dev.id;
       return false;  // 保留原设备
@@ -110,6 +119,8 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
     return &broadcaster_;
   }
 
+  const std::string& dma_socket() const { return dma_socket_; }
+
  protected:
   explicit MediaVideoSource(webrtc::TaskQueueFactory* task_queue_factory)
       : webrtc::VideoTrackSource(/*remote=*/false),
@@ -133,7 +144,8 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
 
   static std::unique_ptr<webrtc::test::TestVideoCapturer> MakeCapturer(
       const VideoDeviceInfo& dev,
-      webrtc::TaskQueueFactory& task_queue_factory) {
+      webrtc::TaskQueueFactory& task_queue_factory,
+      std::string* dma_socket) {
     if (dev.is_synthetic) {
       auto generator = webrtc::test::CreateSquareFrameGenerator(
           dev.width, dev.height, std::nullopt, std::nullopt);
@@ -146,6 +158,24 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
       RTC_LOG(LS_ERROR) << "MakeCapturer: V4L2 device not found: " << dev.id;
       return nullptr;
     }
+
+    const char* backend = std::getenv("WEBRTC_CAPTURE_BACKEND");
+    const bool force_gst = backend && std::strcmp(backend, "gst") == 0;
+    const bool allow_gst = !backend || std::strcmp(backend, "webrtc") != 0;
+    if (allow_gst) {
+      auto helper = HelperVideoCapturer::Create(dev);
+      if (helper) {
+        if (dma_socket) *dma_socket = helper->dma_socket();
+        RTC_LOG(LS_INFO) << "MakeCapturer: using GStreamer MPP helper for "
+                         << dev.id;
+        return helper;
+      }
+      if (force_gst) {
+        RTC_LOG(LS_ERROR) << "MakeCapturer: gst backend requested but helper "
+                             "unavailable for "
+                          << dev.id;
+      }
+    }
     return webrtc::test::CreateVideoCapturer(dev.width, dev.height, dev.fps,
                                              index);
   }
@@ -154,6 +184,7 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
   webrtc::VideoBroadcaster broadcaster_;
   std::unique_ptr<webrtc::test::TestVideoCapturer> capturer_;
   VideoDeviceInfo current_;  // 当前设备+档位（用于判断同设备换档位）
+  std::string dma_socket_;
 };
 
 }  // namespace
@@ -161,7 +192,14 @@ class MediaVideoSource : public webrtc::VideoTrackSource {
 webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> CreateVideoSource(
     const VideoDeviceInfo& dev,
     webrtc::TaskQueueFactory& task_queue_factory) {
-  return MediaVideoSource::Create(dev, task_queue_factory);
+  std::string dma_socket;
+  return MediaVideoSource::Create(dev, task_queue_factory, &dma_socket);
+}
+
+std::string GetVideoSourceDmaSocket(
+    webrtc::VideoTrackSourceInterface* source) {
+  auto* media = static_cast<MediaVideoSource*>(source);
+  return media ? media->dma_socket() : std::string();
 }
 
 bool SwitchVideoSourceDevice(webrtc::VideoTrackSourceInterface* source,

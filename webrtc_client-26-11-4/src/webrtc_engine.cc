@@ -518,7 +518,11 @@ bool webrtc_engine::EnsureVideoSource() {
   }
   current_device_id_ = dev.id;
   pending_device_id_ = dev.id;
-  RTC_LOG(LS_INFO) << "Video source created with device: " << dev.id;
+  local_dma_socket_ =
+      webrtc_media::GetVideoSourceDmaSocket(video_source_.get());
+  local_video_mode_ = local_dma_socket_.empty() ? "shm" : "dmabuf";
+  RTC_LOG(LS_INFO) << "Video source created with device: " << dev.id
+                   << " mode=" << local_video_mode_;
   return true;
 }
 
@@ -2175,6 +2179,10 @@ VideoRenderInfo webrtc_engine::BuildVideoRenderInfo(
   info.slot_size = state.channel ? state.channel->slot_data_bytes() : 0;
   info.slots = state.channel ? state.channel->slot_count() : 0;
   info.ready = state.ready;
+  if (channel == "local") {
+    info.mode = local_video_mode_;
+    info.dma_socket = local_dma_socket_;
+  }
   return info;
 }
 

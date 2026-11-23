@@ -6,9 +6,11 @@
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 
 #include "media/rockchip/rk_mpp_codec.h"
+#include "media/rockchip/i420_dma.h"
 #include "media/rockchip/nv12_dma.h"
 
 #include <unistd.h>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -53,6 +55,16 @@ static bool MppLoad() {
 // MPP command values from rk_mpi_cmd.h — verified by official mpi_enc_test
 
 namespace webrtc {
+
+namespace {
+bool UseMppI420() {
+  static const bool enabled = [] {
+    const char* env = std::getenv("WEBRTC_MPP_I420");
+    return env && std::strcmp(env, "0") != 0;
+  }();
+  return enabled;
+}
+}  // namespace
 
 // ── Static decoded hook ───────────────────────────────────────
 DecodedImageCallback* MppH264Decoder::decoded_hook_ = nullptr;
@@ -288,7 +300,8 @@ struct MppH264Encoder::Impl {
     mpp_frame_set_height(frm, h);
     mpp_frame_set_hor_stride(frm, hor_stride);
     mpp_frame_set_ver_stride(frm, ver_stride);
-    mpp_frame_set_fmt(frm, MPP_FMT_YUV420SP);
+    const bool use_i420 = UseMppI420();
+    mpp_frame_set_fmt(frm, use_i420 ? MPP_FMT_YUV420P : MPP_FMT_YUV420SP);
 
     auto buf = frame.video_frame_buffer();
     if (buf->type() == webrtc::VideoFrameBuffer::Type::kNV12) {
@@ -321,19 +334,64 @@ struct MppH264Encoder::Impl {
         mpp_frame_set_buffer(frm, frm_buf);
       }
     } else {
+      const int i420_fd = GetI420DmaBufFd(frame);
+      if (i420_fd >= 0) {
+        if (i420_fd != imported_fd_) {
+          if (import_buf_) { mpp_buffer_put(import_buf_); import_buf_ = nullptr; }
+          MppBufferInfo info;
+          memset(&info, 0, sizeof(info));
+          info.type = MPP_BUFFER_TYPE_DRM;
+          info.fd = i420_fd;
+          info.size = frame_size;
+          MPP_RET ret = mpp_buffer_import_with_tag(
+              nullptr, &info, &import_buf_, MODULE_TAG, __func__);
+          imported_fd_ = (ret == MPP_OK) ? i420_fd : -1;
+        }
+        if (import_buf_) {
+          mpp_frame_set_fmt(frm, MPP_FMT_YUV420P);
+          mpp_frame_set_buffer(frm, import_buf_);
+          goto frame_ready;
+        }
+      }
+      {
       scoped_refptr<I420BufferInterface> i420 =
           frame.video_frame_buffer()->ToI420();
       if (!i420) { RTC_LOG(LS_ERROR) << "  ToI420 failed"; return WEBRTC_VIDEO_CODEC_ERROR; }
-      memcpy(dst, i420->DataY(), ys);
-      const uint8_t* u = i420->DataU();
-      const uint8_t* v = i420->DataV();
-      for (int i = 0; i < uvs; i++) {
-        dst[ys + i*2]     = u[i];
-        dst[ys + i*2 + 1] = v[i];
+      const bool i420_copy = use_i420 || i420_fd >= 0;
+      if (i420_copy) {
+        mpp_frame_set_fmt(frm, MPP_FMT_YUV420P);
+        // I420 layout: Y plane, then U, then V, all with aligned strides.
+        const int ys_aligned = hor_stride * ver_stride;
+        const int uv_w = (w + 1) / 2;
+        const int uv_h = (h + 1) / 2;
+        const int uv_stride = hor_stride / 2;
+        uint8_t* dst_y = dst;
+        uint8_t* dst_u = dst + ys_aligned;
+        uint8_t* dst_v = dst_u + uv_stride * ver_stride / 2;
+        for (int y = 0; y < h; ++y) {
+          memcpy(dst_y + y * hor_stride, i420->DataY() + y * i420->StrideY(),
+                 w);
+        }
+        for (int y = 0; y < uv_h; ++y) {
+          memcpy(dst_u + y * uv_stride, i420->DataU() + y * i420->StrideU(),
+                 uv_w);
+          memcpy(dst_v + y * uv_stride, i420->DataV() + y * i420->StrideV(),
+                 uv_w);
+        }
+      } else {
+        memcpy(dst, i420->DataY(), ys);
+        const uint8_t* u = i420->DataU();
+        const uint8_t* v = i420->DataV();
+        for (int i = 0; i < uvs; i++) {
+          dst[ys + i*2]     = u[i];
+          dst[ys + i*2 + 1] = v[i];
+        }
       }
       mpp_frame_set_buffer(frm, frm_buf);
+      }
     }
 
+frame_ready:
     // Force IDR frame when WebRTC requests a keyframe (PLI/FIR)
     if (frame_types) {
       for (auto t : *frame_types) {
@@ -503,7 +561,12 @@ VideoEncoder::EncoderInfo MppH264Encoder::GetEncoderInfo() const {
   if (impl_) {
     i.scaling_settings.min_pixels_per_frame = impl_->w * impl_->h;
   }
-  i.preferred_pixel_formats = {VideoFrameBuffer::Type::kNV12};
+  if (UseMppI420()) {
+    i.preferred_pixel_formats = {VideoFrameBuffer::Type::kI420,
+                                 VideoFrameBuffer::Type::kNV12};
+  } else {
+    i.preferred_pixel_formats = {VideoFrameBuffer::Type::kNV12};
+  }
   i.resolution_bitrate_limits = {
       VideoEncoder::ResolutionBitrateLimits(640 * 480, 150000, 100000, 2000000)};
   return i;

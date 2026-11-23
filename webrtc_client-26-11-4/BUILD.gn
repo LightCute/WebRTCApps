@@ -59,6 +59,9 @@ rtc_static_library("media_video") {
   configs += [ ":media_include_config" ]
   all_dependent_configs = [ ":shm_rt_link" ]
   sources = [
+    "src/media/gst_dma_ack.h",
+    "src/media/gst_dma_protocol.h",
+    "src/media/gst_helper_protocol.h",
     "src/media/shm_video_common.h",
     "src/media/shm_video_sink.cc",
     "src/media/shm_video_sink.h",
@@ -75,7 +78,18 @@ rtc_static_library("media_video") {
   ]
   if (target_cpu == "arm64") {
     sources += [
-      "src/media/rockchip/nv12_dma_stub.cc",
+      "src/media/rockchip/dma_buf_pool.cc",
+      "src/media/rockchip/dma_buf_pool.h",
+      "src/media/rockchip/gst_dma_ack.cc",
+      "src/media/rockchip/gst_dma_ack.h",
+      "src/media/rockchip/gst_helper_capture.cc",
+      "src/media/rockchip/gst_helper_capture.h",
+      "src/media/rockchip/i420_dma.cc",
+      "src/media/rockchip/i420_dma.h",
+      "src/media/rockchip/nv12_dma.cc",
+      "src/media/rockchip/nv12_dma.h",
+      "src/media/rockchip/rga_converter.cc",
+      "src/media/rockchip/rga_converter.h",
       "src/media/rockchip/rk_mpp_codec.cc",
       "src/media/rockchip/rk_mpp_stubs.cc",
       "src/media/rockchip/video_codec_rockchip.cc",

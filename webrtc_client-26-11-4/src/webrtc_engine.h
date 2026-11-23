@@ -421,6 +421,8 @@ class webrtc_engine : public SignalingClientObserver,
 
   // 视频
   bool video_enabled_ = false;
+  std::string local_dma_socket_;
+  std::string local_video_mode_ = "shm";
   bool video_switch_in_progress_ = false;  // video_on/off 重协商进行中
   webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> video_source_;
   webrtc::scoped_refptr<webrtc::VideoTrackInterface> video_track_;

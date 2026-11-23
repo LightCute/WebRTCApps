@@ -113,6 +113,8 @@ struct RenderInfo {
   int slotSize = 0;
   int slotCount = 0;
   bool ready = false;
+  QString mode = QStringLiteral("shm");
+  QString dmaSocket;
 };
 
 struct VideoProfileOption {

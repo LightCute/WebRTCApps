@@ -195,6 +195,15 @@ int ResolveV4l2Index(const VideoDeviceInfo& dev) {
   return -1;
 }
 
+int ResolveV4l2Node(const VideoDeviceInfo& dev) {
+  if (dev.is_synthetic) {
+    return -1;
+  }
+  const std::string bus_info =
+      dev.id.rfind("v4l2:", 0) == 0 ? dev.id.substr(5) : std::string();
+  return ResolveDeviceNode(bus_info);
+}
+
 std::vector<VideoFormatCapability> GetVideoDeviceCapabilities(
     const VideoDeviceInfo& dev) {
   std::vector<VideoFormatCapability> result;

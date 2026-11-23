@@ -217,6 +217,8 @@ struct VideoRenderInfo {
   uint32_t slot_size = 0;
   uint32_t slots = 0;
   bool ready = false;       // 已收到首帧
+  std::string mode = "shm"; // "dmabuf" | "shm"
+  std::string dma_socket;   // local helper DMA socket (dmabuf only)
 };
 
 // 音频完整配置快照（get_audio_config / set_audio_config 回显）。

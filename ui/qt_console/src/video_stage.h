@@ -9,6 +9,7 @@ class QLabel;
 class QPushButton;
 class QTimer;
 class ShmVideoSource;
+class DmaBufSource;
 class VideoWidget;
 
 // 视频舞台：主画面铺满 + 另一路作为右下角 PiP，可一键交换主/副。
@@ -31,10 +32,13 @@ class VideoStage : public QWidget {
   };
 
   explicit VideoStage(QWidget* parent = nullptr);
+  ~VideoStage() override;
 
   void setRemoteChannel(const QString& shmName, bool ready);
   void clearRemote();
-  void setLocalChannel(const QString& shmName, bool ready);
+  void setLocalChannel(const QString& shmName, bool ready,
+                       const QString& dmaSocket = QString(),
+                       const QString& mode = QString());
   void clearLocal();
 
   void setRemoteRenderEnabled(bool on);
@@ -65,6 +69,7 @@ class VideoStage : public QWidget {
 
   ShmVideoSource* remote_source_ = nullptr;
   ShmVideoSource* local_source_ = nullptr;
+  DmaBufSource* local_dma_source_ = nullptr;
   VideoWidget* remote_view_ = nullptr;
   VideoWidget* local_view_ = nullptr;
   QLabel* remote_placeholder_ = nullptr;
@@ -81,6 +86,9 @@ class VideoStage : public QWidget {
   QString local_shm_;
   QString remote_active_shm_;
   QString local_active_shm_;
+  QString local_dma_socket_;
+  QString local_shm_name_;
+  QString local_mode_ = QStringLiteral("shm");
   bool remote_ready_ = false;
   bool local_ready_ = false;
   bool remote_on_ = true;

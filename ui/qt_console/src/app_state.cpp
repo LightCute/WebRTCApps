@@ -386,6 +386,8 @@ void AppState::apply(const QJsonObject& event) {
     info.slotSize = event.value("slot_size").toInt();
     info.slotCount = event.value("slots").toInt();
     info.ready = event.value("ready").toBool(true);
+    info.mode = event.value("mode").toString(QStringLiteral("shm"));
+    info.dmaSocket = event.value("dma_socket").toString();
     if (channel == "local") {
       d.localRender = info;
       d.localShm = info.name;

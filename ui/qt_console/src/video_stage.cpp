@@ -11,8 +11,10 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <QDebug>
 
 #include "shm_video_source.h"
+#include "dma_buf_source.h"
 #include "video_widget.h"
 
 namespace {
@@ -41,6 +43,7 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   remote_source_->setThreadName(QStringLiteral("shm-remote"));
   local_source_ = new ShmVideoSource(this);
   local_source_->setThreadName(QStringLiteral("shm-local"));
+  local_dma_source_ = new DmaBufSource(this);
 
   remote_view_ = new VideoWidget(this);
   remote_view_->setObjectName(QStringLiteral("remoteVideo"));
@@ -120,6 +123,14 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   UpdateLayout();
 }
 
+VideoStage::~VideoStage() {
+  if (local_dma_source_) {
+    local_dma_source_->Stop();
+  }
+  if (local_source_ && local_source_->isRunning()) local_source_->Stop();
+  if (remote_source_ && remote_source_->isRunning()) remote_source_->Stop();
+}
+
 void VideoStage::setRemoteChannel(const QString& shmName, bool ready) {
   remote_shm_ = shmName;
   remote_ready_ = ready;
@@ -129,14 +140,32 @@ void VideoStage::setRemoteChannel(const QString& shmName, bool ready) {
 
 void VideoStage::clearRemote() { setRemoteChannel(QString(), false); }
 
-void VideoStage::setLocalChannel(const QString& shmName, bool ready) {
-  local_shm_ = shmName;
+void VideoStage::setLocalChannel(const QString& shmName, bool ready,
+                                 const QString& dmaSocket,
+                                 const QString& mode) {
+  local_shm_name_ = shmName;
+  QString chosen_socket = dmaSocket;
+  if (qEnvironmentVariable("WEBRTC_UI_VIDEO_MODE", "auto") == "shm") {
+    chosen_socket.clear();
+  }
+  local_dma_socket_ = chosen_socket;
+  local_mode_ = local_dma_socket_.isEmpty() ? QStringLiteral("shm")
+                                            : QStringLiteral("dmabuf");
+  (void)mode;
+  local_shm_ = local_dma_socket_.isEmpty() ? shmName : local_dma_socket_;
   local_ready_ = ready;
+  qInfo() << "VideoStage local mode" << local_mode_ << "shm" << local_shm_name_
+          << "dma" << local_dma_socket_;
   ApplySources();
   UpdateVisibility();
 }
 
-void VideoStage::clearLocal() { setLocalChannel(QString(), false); }
+void VideoStage::clearLocal() {
+  local_shm_name_.clear();
+  local_dma_socket_.clear();
+  local_mode_ = QStringLiteral("shm");
+  setLocalChannel(QString(), false);
+}
 
 void VideoStage::setRemoteRenderEnabled(bool on) {
   remote_on_ = on;
@@ -185,9 +214,24 @@ void VideoStage::ApplySources() {
   };
   configure(remote_source_, remote_on_, remote_shm_, &remote_active_shm_,
             &remote_stats_);
-  configure(local_source_, local_on_, local_shm_, &local_active_shm_,
-            &local_stats_);
-  const bool active = remote_source_->isRunning() || local_source_->isRunning();
+  if (local_dma_socket_.isEmpty()) {
+    if (local_dma_source_->isRunning()) local_dma_source_->Stop();
+    configure(local_source_, local_on_, local_shm_, &local_active_shm_,
+              &local_stats_);
+  } else {
+    if (local_source_->isRunning()) local_source_->Stop();
+    local_active_shm_.clear();
+    if (local_on_) {
+      if (!local_dma_source_->isRunning()) {
+        local_dma_source_->Start(local_dma_socket_);
+      }
+    } else if (local_dma_source_->isRunning()) {
+      local_dma_source_->Stop();
+    }
+  }
+  const bool active = remote_source_->isRunning() ||
+                      local_source_->isRunning() ||
+                      local_dma_source_->isRunning();
   // 有流时按 ~60fps 取帧；没有流时降到 5Hz，避免空转唤醒。
   tick_timer_->setInterval(active ? 16 : 200);
 }
@@ -241,7 +285,11 @@ void VideoStage::UpdateVisibility() {
   swap_button_->setVisible(both_live);
   pip_frame_->setVisible(pip_live);
   pip_tag_->setVisible(pip_live);
-  pip_tag_->setText(local_main ? QStringLiteral("远端") : QStringLiteral("本地"));
+  pip_tag_->setText(local_main
+                        ? QStringLiteral("远端")
+                        : (local_dma_socket_.isEmpty()
+                               ? QStringLiteral("本地 · SHM")
+                               : QStringLiteral("本地 · DMA")));
   copy_button_->setVisible(main_has);
   controls_->setVisible(!swap_button_->isHidden() || !copy_button_->isHidden());
   UpdateOverlayText();
@@ -252,6 +300,10 @@ void VideoStage::UpdateOverlayText() {
   const bool local_main = EffectiveLocalIsMain();
   const ChannelStats& stats = local_main ? local_stats_ : remote_stats_;
   QString text = local_main ? QStringLiteral("本地") : QStringLiteral("远端");
+  if (local_main) {
+    text += local_dma_socket_.isEmpty() ? QStringLiteral(" · SHM")
+                                        : QStringLiteral(" · DMA-BUF");
+  }
   if (stats.attached && stats.width > 0) {
     text += QStringLiteral(" · %1×%2 · %3 fps")
                 .arg(stats.width)
@@ -334,7 +386,36 @@ void VideoStage::Tick() {
     stats->staleMs = sample.stale_ms;
   };
   pump(remote_source_, remote_view_, &remote_stats_, remote_on_);
-  pump(local_source_, local_view_, &local_stats_, local_on_);
+  if (local_dma_socket_.isEmpty()) {
+    pump(local_source_, local_view_, &local_stats_, local_on_);
+  } else if (local_on_ && !local_dma_source_->isRunning() &&
+             !local_shm_name_.isEmpty()) {
+    qWarning() << "VideoStage: DMA source failed, fallback to SHM";
+    local_dma_socket_.clear();
+    local_mode_ = QStringLiteral("shm");
+    local_shm_ = local_shm_name_;
+    ApplySources();
+    UpdateVisibility();
+    local_stats_ = ChannelStats{};
+  } else if (local_on_ && local_dma_source_->isRunning()) {
+    QImage image;
+    DmaBufSource::Stats sample;
+    const bool got = local_dma_source_->TakeLatest(&image, &sample);
+    if (got) local_view_->setFrame(image);
+    local_view_->setStale(sample.stale, sample.stale_ms);
+    local_stats_.attached = sample.width > 0;
+    local_stats_.width = sample.width;
+    local_stats_.height = sample.height;
+    local_stats_.sourceFps = sample.source_fps;
+    local_stats_.displayFps = sample.display_fps;
+    local_stats_.skipped = sample.skipped;
+    local_stats_.drops = sample.writer_drops;
+    local_stats_.frames = sample.displayed_frames;
+    local_stats_.stale = sample.stale;
+    local_stats_.staleMs = sample.stale_ms;
+  } else {
+    local_stats_ = ChannelStats{};
+  }
 
   // 状态条 4Hz 刷新即可，不参与 60fps 节拍。
   const qint64 now = QDateTime::currentMSecsSinceEpoch();

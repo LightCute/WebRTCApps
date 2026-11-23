@@ -559,7 +559,9 @@ void MainWindow::ApplyState() {
     video_stage_->clearRemote();
   }
   if (state.localShmReady || !state.localShm.isEmpty()) {
-    video_stage_->setLocalChannel(state.localShm, state.localShmReady);
+    video_stage_->setLocalChannel(state.localShm, state.localShmReady,
+                                  state.localRender.dmaSocket,
+                                  state.localRender.mode);
   } else {
     video_stage_->clearLocal();
   }

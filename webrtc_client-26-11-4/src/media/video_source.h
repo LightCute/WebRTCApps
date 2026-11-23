@@ -1,6 +1,8 @@
 #ifndef APPS_WEBRTC_CLIENT_MEDIA_VIDEO_SOURCE_H_
 #define APPS_WEBRTC_CLIENT_MEDIA_VIDEO_SOURCE_H_
 
+#include <string>
+
 #include "api/media_stream_interface.h"
 #include "api/scoped_refptr.h"
 #include "api/task_queue/task_queue_factory.h"
@@ -20,6 +22,9 @@ webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> CreateVideoSource(
 // 必须在本端 worker 线程调用；失败返回 false 且保留原设备。
 bool SwitchVideoSourceDevice(webrtc::VideoTrackSourceInterface* source,
                              const VideoDeviceInfo& dev);
+
+// Local camera DMA-BUF socket exposed by the helper capturer ("" if SHM).
+std::string GetVideoSourceDmaSocket(webrtc::VideoTrackSourceInterface* source);
 
 }  // namespace webrtc_media
 

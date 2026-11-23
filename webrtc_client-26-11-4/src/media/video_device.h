@@ -53,6 +53,9 @@ bool IsProfileSupported(const std::vector<VideoFormatCapability>& caps,
 // 用 unique id 重新定位当前 V4L2 序号（拔插后序号会漂移）；找不到返回 -1。
 int ResolveV4l2Index(const VideoDeviceInfo& dev);
 
+// 按 bus_info 定位真实 /dev/videoN 节点号；找不到返回 -1。
+int ResolveV4l2Node(const VideoDeviceInfo& dev);
+
 }  // namespace webrtc_media
 
 #endif  // APPS_WEBRTC_CLIENT_MEDIA_VIDEO_DEVICE_H_

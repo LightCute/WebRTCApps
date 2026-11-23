@@ -1,14 +1,22 @@
 #ifndef APPS_WEBRTC_CLIENT_MEDIA_ROCKCHIP_NV12_DMA_H_
 #define APPS_WEBRTC_CLIENT_MEDIA_ROCKCHIP_NV12_DMA_H_
 
+#include "api/scoped_refptr.h"
+#include "api/video/video_frame_buffer.h"
+
 namespace webrtc {
 class VideoFrame;
 }
 
 namespace webrtc {
 
-// 返回 NV12 VideoFrame 背后的 DMA-BUF fd；普通 CPU buffer 返回 -1。
-// Phase 0 还没有 RGA/DMA-BUF 源，这里的实现总是 -1；Phase 2 再接入。
+// Creates an NV12 VideoFrameBuffer that carries a DMA-BUF fd. The CPU planes
+// are not populated; ToI420() converts from the fd with RGA.
+scoped_refptr<VideoFrameBuffer> CreateNv12DmaBufBuffer(int width,
+                                                       int height,
+                                                       int fd);
+
+// Returns the DMA-BUF fd behind an NV12 VideoFrame, or -1 for CPU buffers.
 int GetNv12DmaBufFd(const VideoFrame& frame);
 
 }  // namespace webrtc
