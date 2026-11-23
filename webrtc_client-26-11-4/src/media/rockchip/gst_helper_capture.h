@@ -41,6 +41,7 @@ class HelperVideoCapturer : public webrtc::test::TestVideoCapturer {
   void CloseShm();
   void KillHelper();
   void ReaderLoop();
+  void CountFrame();
 
   VideoDeviceInfo dev_;
   std::string device_path_;
@@ -68,6 +69,8 @@ class HelperVideoCapturer : public webrtc::test::TestVideoCapturer {
   bool helper_exited_ = false;
   std::atomic<bool> stop_{false};
   std::thread reader_;
+  uint64_t rate_frames_ = 0;
+  int64_t rate_start_ms_ = 0;
 };
 
 }  // namespace webrtc_media

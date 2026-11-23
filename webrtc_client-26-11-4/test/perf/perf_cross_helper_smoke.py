@@ -81,7 +81,6 @@ def main():
             "WEBRTC_CAPTURE_BACKEND": "gst",
             "WEBRTC_GST_HELPER": "/home/elf/wc_app/mjpeg_gst_helper",
             "WEBRTC_GST_DMABUF": "1",
-            "WEBRTC_MPP_I420": "1",
         })
     try:
         pc.start()

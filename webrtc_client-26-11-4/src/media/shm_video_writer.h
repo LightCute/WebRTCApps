@@ -46,6 +46,7 @@ class ShmVideoChannel {
   uint32_t slot_count() const { return kShmSlots; }
   uint32_t last_width() const { return last_width_.load(); }
   uint32_t last_height() const { return last_height_.load(); }
+  uint8_t last_format() const { return last_format_.load(); }
 
  private:
   struct Frame {
@@ -77,6 +78,7 @@ class ShmVideoChannel {
   bool first_frame_sent_ = false;
   std::atomic<uint32_t> last_width_{0};
   std::atomic<uint32_t> last_height_{0};
+  std::atomic<uint8_t> last_format_{0};
 };
 
 }  // namespace webrtc_media

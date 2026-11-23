@@ -174,6 +174,7 @@ void ShmVideoChannel::SubmitFrame(const ShmFrameHeader& head,
   if (!writing_ || !publish_enabled_) {
     return;
   }
+  last_format_.store(head.format);
   pending_ = Frame{head, std::move(data)};
   mailbox_cv_.notify_one();
 }

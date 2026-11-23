@@ -10,7 +10,7 @@ class QPushButton;
 class QTimer;
 class ShmVideoSource;
 class DmaBufSource;
-class VideoWidget;
+class VideoCanvas;
 
 // 视频舞台：主画面铺满 + 另一路作为右下角 PiP，可一键交换主/副。
 // 两个通道各自可开关，默认开启；关闭时不读 SHM。
@@ -35,7 +35,9 @@ class VideoStage : public QWidget {
   explicit VideoStage(QWidget* parent = nullptr);
   ~VideoStage() override;
 
-  void setRemoteChannel(const QString& shmName, bool ready);
+  void setRemoteChannel(const QString& shmName, bool ready,
+                        const QString& dmaSocket = QString(),
+                        const QString& mode = QString());
   void clearRemote();
   void setLocalChannel(const QString& shmName, bool ready,
                        const QString& dmaSocket = QString(),
@@ -53,6 +55,9 @@ class VideoStage : public QWidget {
 
   ChannelStats remoteStats() const { return remote_stats_; }
   ChannelStats localStats() const { return local_stats_; }
+  QString renderBackend() const {
+    return gl_mode_ ? QStringLiteral("opengl") : QStringLiteral("software");
+  }
 
  signals:
   void copyRequested(const QString& text);
@@ -71,8 +76,14 @@ class VideoStage : public QWidget {
   ShmVideoSource* remote_source_ = nullptr;
   ShmVideoSource* local_source_ = nullptr;
   DmaBufSource* local_dma_source_ = nullptr;
-  VideoWidget* remote_view_ = nullptr;
-  VideoWidget* local_view_ = nullptr;
+  DmaBufSource* remote_dma_source_ = nullptr;
+  // 单画布：一个视频控件内部维护 local/remote 两个槽位（0/1/2 路自适应）。
+  VideoCanvas* canvas_ = nullptr;
+  QWidget* canvas_widget_ = nullptr;
+  bool gl_mode_ = false;
+  bool pip_enabled_ = true;  // WEBRTC_UI_DISABLE_PIP=1 可关闭 PiP（合成问题定位）
+  bool has_last_main_ = false;
+  bool last_local_main_ = false;
   QLabel* remote_placeholder_ = nullptr;
   QLabel* local_placeholder_ = nullptr;
   QFrame* pip_frame_ = nullptr;
@@ -89,7 +100,10 @@ class VideoStage : public QWidget {
   QString local_active_shm_;
   QString local_dma_socket_;
   QString local_dma_active_socket_;  // 当前 DmaBufSource 正在连的 socket
+  QString remote_dma_socket_;
+  QString remote_dma_active_socket_;
   QString local_shm_name_;
+  QString remote_shm_name_;
   QString local_mode_ = QStringLiteral("shm");
   bool remote_ready_ = false;
   bool local_ready_ = false;

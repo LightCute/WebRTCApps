@@ -554,7 +554,9 @@ void MainWindow::ApplyState() {
   diagnostics_panel_->applyState(state);
 
   if (state.remoteShmReady || !state.remoteShm.isEmpty()) {
-    video_stage_->setRemoteChannel(state.remoteShm, state.remoteShmReady);
+    video_stage_->setRemoteChannel(state.remoteShm, state.remoteShmReady,
+                                   state.remoteRender.dmaSocket,
+                                   state.remoteRender.mode);
   } else {
     video_stage_->clearRemote();
   }
@@ -588,6 +590,7 @@ QJsonObject MainWindow::BuildStateJson() const {
 
   QJsonObject video = root.value("video").toObject();
   QJsonObject render = video.value("render").toObject();
+  render["backend"] = video_stage_->renderBackend();
   render["remoteEnabled"] = video_stage_->remoteRenderEnabled();
   render["localEnabled"] = video_stage_->localRenderEnabled();
   render["mainChannel"] = video_stage_->mainChannel();

@@ -5,8 +5,10 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QOpenGLContext>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QSurfaceFormat>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -15,7 +17,8 @@
 
 #include "shm_video_source.h"
 #include "dma_buf_source.h"
-#include "video_widget.h"
+#include "video_canvas.h"
+#include "video_view.h"
 
 namespace {
 
@@ -44,19 +47,35 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
   local_source_ = new ShmVideoSource(this);
   local_source_->setThreadName(QStringLiteral("shm-local"));
   local_dma_source_ = new DmaBufSource(this);
+  remote_dma_source_ = new DmaBufSource(this);
 
-  remote_view_ = new VideoWidget(this);
-  remote_view_->setObjectName(QStringLiteral("remoteVideo"));
-  remote_view_->setMinimumSize(0, 0);
-  remote_view_->setCompact(true);
-  remote_view_->setWaitingText(QStringLiteral("等待首帧…"));
-  remote_view_->setNoSignalText(QStringLiteral("无信号"));
-  local_view_ = new VideoWidget(this);
-  local_view_->setObjectName(QStringLiteral("localVideo"));
-  local_view_->setMinimumSize(0, 0);
-  local_view_->setCompact(true);
-  local_view_->setWaitingText(QStringLiteral("等待首帧…"));
-  local_view_->setNoSignalText(QStringLiteral("无信号"));
+  // 渲染后端选择：默认 GPU（QOpenGLWidget），失败或强制时退回软件光栅。
+  bool want_gl = qEnvironmentVariable("WEBRTC_UI_RENDER", "gl") != "sw";
+  if (want_gl) {
+    QSurfaceFormat fmt;
+    fmt.setRenderableType(QSurfaceFormat::OpenGL);
+    fmt.setVersion(3, 0);
+    fmt.setProfile(QSurfaceFormat::CompatibilityProfile);
+    QOpenGLContext probe;
+    probe.setFormat(fmt);
+    want_gl = probe.create();
+    if (!want_gl) qWarning() << "VideoStage: OpenGL unavailable, software";
+  }
+  gl_mode_ = want_gl;
+  canvas_ = CreateVideoCanvas(this, want_gl);
+  canvas_widget_ = canvas_->asWidget();
+  canvas_widget_->setObjectName(QStringLiteral("videoCanvas"));
+  canvas_widget_->setMinimumSize(0, 0);
+  canvas_->SetWaitingText(QStringLiteral("等待画面"));
+  pip_enabled_ = !qEnvironmentVariableIsSet("WEBRTC_UI_DISABLE_PIP");
+  canvas_->SetPipEnabled(pip_enabled_);
+  // 源统一输出原始帧；GL 画布零拷贝上传，软件画布内部转换。
+  remote_source_->SetRawOutput(true);
+  local_source_->SetRawOutput(true);
+  local_dma_source_->SetRawOutput(true);
+  remote_dma_source_->SetRawOutput(true);
+  qInfo() << "VideoStage render backend" << (gl_mode_ ? "gl" : "software")
+          << "canvas pip" << pip_enabled_ << "build 2026-11-23-canvas";
 
   remote_placeholder_ = new QLabel(QStringLiteral("等待后端渲染段"), this);
   remote_placeholder_->setObjectName(QStringLiteral("remoteStageText"));
@@ -127,18 +146,38 @@ VideoStage::~VideoStage() {
   if (local_dma_source_) {
     local_dma_source_->Stop();
   }
+  if (remote_dma_source_) {
+    remote_dma_source_->Stop();
+  }
   if (local_source_ && local_source_->isRunning()) local_source_->Stop();
   if (remote_source_ && remote_source_->isRunning()) remote_source_->Stop();
 }
 
-void VideoStage::setRemoteChannel(const QString& shmName, bool ready) {
-  remote_shm_ = shmName;
+void VideoStage::setRemoteChannel(const QString& shmName, bool ready,
+                                  const QString& dmaSocket,
+                                  const QString& mode) {
+  remote_shm_name_ = shmName;
+  QString chosen_socket = dmaSocket;
+  if (qEnvironmentVariable("WEBRTC_UI_VIDEO_MODE", "auto") == "shm") {
+    chosen_socket.clear();
+  }
+  remote_dma_socket_ = chosen_socket;
+  remote_shm_ = remote_dma_socket_.isEmpty() ? shmName : remote_dma_socket_;
   remote_ready_ = ready;
+  (void)mode;
+  qInfo() << "VideoStage remote mode" << (remote_dma_socket_.isEmpty() ? "shm"
+                                                                      : "dmabuf")
+          << "shm" << remote_shm_name_ << "dma" << remote_dma_socket_
+          << "view" << (mode.isEmpty() ? QStringLiteral("?") : mode);
   ApplySources();
   UpdateVisibility();
 }
 
-void VideoStage::clearRemote() { setRemoteChannel(QString(), false); }
+void VideoStage::clearRemote() {
+  remote_shm_name_.clear();
+  remote_dma_socket_.clear();
+  setRemoteChannel(QString(), false);
+}
 
 void VideoStage::setLocalChannel(const QString& shmName, bool ready,
                                  const QString& dmaSocket,
@@ -212,8 +251,28 @@ void VideoStage::ApplySources() {
     source->Start(name);
     *active = name;
   };
-  configure(remote_source_, remote_on_, remote_shm_, &remote_active_shm_,
-            &remote_stats_);
+  if (remote_dma_socket_.isEmpty()) {
+    if (remote_dma_source_->isRunning()) remote_dma_source_->Stop();
+    remote_dma_active_socket_.clear();
+    configure(remote_source_, remote_on_, remote_shm_, &remote_active_shm_,
+              &remote_stats_);
+  } else {
+    if (remote_source_->isRunning()) remote_source_->Stop();
+    remote_active_shm_.clear();
+    if (remote_dma_source_->isRunning() &&
+        remote_dma_active_socket_ != remote_dma_socket_) {
+      remote_dma_source_->Stop();
+    }
+    if (remote_on_) {
+      if (!remote_dma_source_->isRunning()) {
+        remote_dma_source_->Start(remote_dma_socket_);
+        remote_dma_active_socket_ = remote_dma_socket_;
+      }
+    } else if (remote_dma_source_->isRunning()) {
+      remote_dma_source_->Stop();
+      remote_dma_active_socket_.clear();
+    }
+  }
   if (local_dma_socket_.isEmpty()) {
     if (local_dma_source_->isRunning()) local_dma_source_->Stop();
     local_dma_active_socket_.clear();
@@ -249,8 +308,6 @@ void VideoStage::UpdateVisibility() {
   const bool remote_live = remote_on_ && !remote_shm_.isEmpty();
   const bool local_live = local_on_ && !local_shm_.isEmpty();
 
-  VideoWidget* main_view = local_main ? local_view_ : remote_view_;
-  VideoWidget* pip_view = local_main ? remote_view_ : local_view_;
   QLabel* main_placeholder = local_main ? local_placeholder_ : remote_placeholder_;
   QLabel* pip_placeholder = local_main ? remote_placeholder_ : local_placeholder_;
   const bool main_live = local_main ? local_live : remote_live;
@@ -260,9 +317,8 @@ void VideoStage::UpdateVisibility() {
   const bool main_has = local_main ? !local_shm_.isEmpty()
                                    : !remote_shm_.isEmpty();
 
-  main_view->setVisible(main_live);
+  canvas_widget_->setVisible(main_live || pip_live);
   main_placeholder->setVisible(!main_live);
-  pip_view->setVisible(pip_live);
   // 副画面不可用时直接隐藏（不占位、不改变主画面布局）。
   pip_placeholder->setVisible(false);
 
@@ -291,8 +347,9 @@ void VideoStage::UpdateVisibility() {
 
   const bool both_live = remote_live && local_live;
   swap_button_->setVisible(both_live);
-  pip_frame_->setVisible(pip_live);
-  pip_tag_->setVisible(pip_live);
+  const bool pip_shown = pip_live && pip_enabled_;
+  pip_frame_->setVisible(pip_shown);
+  pip_tag_->setVisible(pip_shown);
   pip_tag_->setText(local_main
                         ? QStringLiteral("远端")
                         : (local_dma_socket_.isEmpty()
@@ -314,7 +371,11 @@ void VideoStage::UpdateOverlayText() {
     if (!local_dma_socket_.isEmpty() && !stats.connected) {
       text += QStringLiteral(" · 重连中");
     }
+  } else {
+    text += remote_dma_socket_.isEmpty() ? QStringLiteral(" · SHM")
+                                         : QStringLiteral(" · DMA-BUF");
   }
+  text += gl_mode_ ? QStringLiteral(" · OpenGL") : QStringLiteral(" · 软件");
   if (stats.attached && stats.width > 0) {
     text += QStringLiteral(" · %1×%2 · %3 fps")
                 .arg(stats.width)
@@ -331,29 +392,18 @@ void VideoStage::UpdateLayout() {
   const QRect area = rect();
   const bool local_main = EffectiveLocalIsMain();
 
-  VideoWidget* main_view = local_main ? local_view_ : remote_view_;
-  VideoWidget* pip_view = local_main ? remote_view_ : local_view_;
   QLabel* main_placeholder = local_main ? local_placeholder_ : remote_placeholder_;
   QLabel* pip_placeholder = local_main ? remote_placeholder_ : local_placeholder_;
 
-  main_view->setGeometry(area);
+  canvas_widget_->setGeometry(area);
   main_placeholder->setGeometry(area);
-
-  int pip_width = std::clamp(static_cast<int>(area.width() * 0.26), 200, 400);
-  pip_width = std::min(pip_width, std::max(160, area.width() - 2 * kPipMargin));
-  int pip_height = std::max(90, pip_width * 9 / 16);
-  pip_height = std::min(pip_height, std::max(80, area.height() - 2 * kPipMargin));
-  const QRect pip_rect(area.width() - pip_width - kPipMargin,
-                       area.height() - pip_height - kPipMargin, pip_width,
-                       pip_height);
-  pip_view->setGeometry(pip_rect);
+  const QRect pip_rect = canvas_->PipRect();
   pip_placeholder->setGeometry(pip_rect);
   pip_frame_->setGeometry(pip_rect);
   pip_tag_->adjustSize();
   pip_tag_->move(pip_rect.left() + 8, pip_rect.top() + 8);
 
-  if (!main_view->isHidden()) main_view->raise();
-  if (!pip_view->isHidden()) pip_view->raise();
+  if (!canvas_widget_->isHidden()) canvas_widget_->raise();
   if (!pip_frame_->isHidden()) pip_frame_->raise();
   if (!pip_tag_->isHidden()) pip_tag_->raise();
   status_label_->raise();
@@ -373,53 +423,114 @@ void VideoStage::resizeEvent(QResizeEvent* event) {
 }
 
 void VideoStage::Tick() {
-  auto pump = [](ShmVideoSource* source, VideoWidget* view,
-                 ChannelStats* stats, bool enabled) {
-    if (!enabled || source == nullptr || !source->isRunning()) {
-      *stats = ChannelStats{};
-      return;
+  const bool local_main = EffectiveLocalIsMain();
+  if (!has_last_main_ || last_local_main_ != local_main) {
+    has_last_main_ = true;
+    last_local_main_ = local_main;
+    qInfo() << "VideoStage main view" << (local_main ? "local" : "remote");
+    UpdateVisibility();
+  }
+
+  bool remote_active = false;
+  if (remote_on_) {
+    if (!remote_dma_socket_.isEmpty() && remote_dma_source_->isRunning()) {
+      remote_active = true;
+      DmaBufSource::Stats sample;
+      VideoFrameData frame;
+      if (remote_dma_source_->TakeLatestFrame(&frame, &sample)) {
+        canvas_->SetFrame(VideoCanvas::kRemote, frame);
+      }
+      canvas_->SetStale(VideoCanvas::kRemote, sample.stale, sample.stale_ms);
+      remote_stats_.attached = sample.width > 0;
+      remote_stats_.width = sample.width;
+      remote_stats_.height = sample.height;
+      remote_stats_.sourceFps = sample.source_fps;
+      remote_stats_.displayFps = sample.display_fps;
+      remote_stats_.skipped = sample.skipped;
+      remote_stats_.drops = sample.writer_drops;
+      remote_stats_.frames = sample.displayed_frames;
+      remote_stats_.stale = sample.stale;
+      remote_stats_.staleMs = sample.stale_ms;
+      remote_stats_.connected = sample.connected;
+    } else if (remote_dma_socket_.isEmpty() && !remote_shm_.isEmpty() &&
+               remote_source_->isRunning()) {
+      remote_active = true;
+      ShmVideoSource::Stats sample;
+      VideoFrameData frame;
+      if (remote_source_->TakeLatestFrame(&frame, &sample)) {
+        canvas_->SetFrame(VideoCanvas::kRemote, frame);
+      }
+      canvas_->SetStale(VideoCanvas::kRemote, sample.stale, sample.stale_ms);
+      remote_stats_.attached = sample.width > 0;
+      remote_stats_.width = sample.width;
+      remote_stats_.height = sample.height;
+      remote_stats_.sourceFps = sample.source_fps;
+      remote_stats_.displayFps = sample.display_fps;
+      remote_stats_.skipped = sample.skipped;
+      remote_stats_.drops = sample.writer_drops;
+      remote_stats_.frames = sample.displayed_frames;
+      remote_stats_.stale = sample.stale;
+      remote_stats_.staleMs = sample.stale_ms;
+    } else {
+      remote_stats_ = ChannelStats{};
     }
-    QImage image;
-    ShmVideoSource::Stats sample;
-    const bool got = source->TakeLatest(&image, &sample);
-    // 只在有新帧时重绘；紧凑控件不显示统计，setStats 不再触发 update。
-    if (got) view->setFrame(image);
-    view->setStale(sample.stale, sample.stale_ms);
-    stats->attached = sample.width > 0;
-    stats->width = sample.width;
-    stats->height = sample.height;
-    stats->sourceFps = sample.source_fps;
-    stats->displayFps = sample.display_fps;
-    stats->skipped = sample.skipped;
-    stats->drops = sample.writer_drops;
-    stats->frames = sample.displayed_frames;
-    stats->stale = sample.stale;
-    stats->staleMs = sample.stale_ms;
-  };
-  pump(remote_source_, remote_view_, &remote_stats_, remote_on_);
-  if (local_dma_socket_.isEmpty()) {
-    pump(local_source_, local_view_, &local_stats_, local_on_);
-  } else if (local_on_ && local_dma_source_->isRunning()) {
-    // DMA 源自己负责重连；断开期间保留最后一帧并显示“重连中”。
-    QImage image;
-    DmaBufSource::Stats sample;
-    const bool got = local_dma_source_->TakeLatest(&image, &sample);
-    if (got) local_view_->setFrame(image);
-    local_view_->setStale(sample.stale, sample.stale_ms);
-    local_stats_.attached = sample.width > 0;
-    local_stats_.width = sample.width;
-    local_stats_.height = sample.height;
-    local_stats_.sourceFps = sample.source_fps;
-    local_stats_.displayFps = sample.display_fps;
-    local_stats_.skipped = sample.skipped;
-    local_stats_.drops = sample.writer_drops;
-    local_stats_.frames = sample.displayed_frames;
-    local_stats_.stale = sample.stale;
-    local_stats_.staleMs = sample.stale_ms;
-    local_stats_.connected = sample.connected;
+  } else {
+    remote_stats_ = ChannelStats{};
+  }
+
+  bool local_active = false;
+  if (local_on_) {
+    if (!local_dma_socket_.isEmpty() && local_dma_source_->isRunning()) {
+      local_active = true;
+      DmaBufSource::Stats sample;
+      VideoFrameData frame;
+      if (local_dma_source_->TakeLatestFrame(&frame, &sample)) {
+        canvas_->SetFrame(VideoCanvas::kLocal, frame);
+      }
+      canvas_->SetStale(VideoCanvas::kLocal, sample.stale, sample.stale_ms);
+      local_stats_.attached = sample.width > 0;
+      local_stats_.width = sample.width;
+      local_stats_.height = sample.height;
+      local_stats_.sourceFps = sample.source_fps;
+      local_stats_.displayFps = sample.display_fps;
+      local_stats_.skipped = sample.skipped;
+      local_stats_.drops = sample.writer_drops;
+      local_stats_.frames = sample.displayed_frames;
+      local_stats_.stale = sample.stale;
+      local_stats_.staleMs = sample.stale_ms;
+      local_stats_.connected = sample.connected;
+    } else if (local_dma_socket_.isEmpty() && !local_shm_.isEmpty() &&
+               local_source_->isRunning()) {
+      local_active = true;
+      ShmVideoSource::Stats sample;
+      VideoFrameData frame;
+      if (local_source_->TakeLatestFrame(&frame, &sample)) {
+        canvas_->SetFrame(VideoCanvas::kLocal, frame);
+      }
+      canvas_->SetStale(VideoCanvas::kLocal, sample.stale, sample.stale_ms);
+      local_stats_.attached = sample.width > 0;
+      local_stats_.width = sample.width;
+      local_stats_.height = sample.height;
+      local_stats_.sourceFps = sample.source_fps;
+      local_stats_.displayFps = sample.display_fps;
+      local_stats_.skipped = sample.skipped;
+      local_stats_.drops = sample.writer_drops;
+      local_stats_.frames = sample.displayed_frames;
+      local_stats_.stale = sample.stale;
+      local_stats_.staleMs = sample.stale_ms;
+    } else {
+      local_stats_ = ChannelStats{};
+    }
   } else {
     local_stats_ = ChannelStats{};
   }
+
+  canvas_->SetActive(VideoCanvas::kRemote, remote_active);
+  canvas_->SetActive(VideoCanvas::kLocal, local_active);
+  canvas_->SetMainChannel(local_main ? VideoCanvas::kLocal
+                                     : VideoCanvas::kRemote);
+  canvas_->SetPipEnabled(pip_enabled_);
+  canvas_widget_->setVisible(remote_active || local_active);
 
   // 状态条 4Hz 刷新即可，不参与 60fps 节拍。
   const qint64 now = QDateTime::currentMSecsSinceEpoch();

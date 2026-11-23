@@ -13,6 +13,7 @@
 
 #include "rate_meter.h"
 #include "shm_video_reader.h"
+#include "video_view.h"
 
 // 独立线程读 SHM：显示节拍驱动的 latest-image 模型。
 // 读者等 GUI 取走上一张后才读下一帧；I420/ARGB 缓冲复用；只保留一张最新图。
@@ -45,6 +46,9 @@ class ShmVideoSource : public QThread {
 
   // GUI 显示节拍调用：有最新图就取走（非阻塞），并返回统计快照。
   bool TakeLatest(QImage* image, Stats* stats);
+  // GPU 路径：取原始 I420/NV12 平面，跳过 libyuv 转换。
+  bool TakeLatestFrame(VideoFrameData* frame, Stats* stats);
+  void SetRawOutput(bool on) { raw_output_ = on; }
   // 统计定时器调用：只取快照，不消费图像。
   void SnapshotStats(Stats* stats) const;
   void set_stale_ms(int ms) { stale_ms_ = ms; }
@@ -65,7 +69,10 @@ class ShmVideoSource : public QThread {
   mutable std::mutex mutex_;
   std::condition_variable cv_;
   QImage latest_;
+  VideoFrameData latest_frame_;
   bool has_new_ = false;
+  bool latest_is_raw_ = false;
+  std::atomic<bool> raw_output_{false};
   Stats stats_;  // width/height/skipped/writer_drops 由读者更新
   uint64_t displayed_frames_ = 0;
   uint64_t total_skipped_ = 0;  // 跨段 reopen 累计的读者跳过数

@@ -72,6 +72,7 @@ struct State {
   GstElement* pipeline = nullptr;
   DmaBufPool* dma_pool = nullptr;
   size_t dma_frame_size = 0;
+  int dma_ver_stride = 0;
   int dma_server_fd = -1;
   std::thread dma_thread;
   std::atomic<bool> dma_running{false};
@@ -168,7 +169,10 @@ bool CreateShm(State* s) {
 bool CreateDma(State* s) {
   if (!s->opt.dma) return true;
   const int stride = ((s->opt.width + 31) / 32) * 32;
-  s->dma_frame_size = static_cast<size_t>(stride) * s->opt.height * 3 / 2;
+  // NV12 的 UV 平面按 16 对齐高度存放（2592×1944 这类非 16 对齐高度必需）。
+  s->dma_ver_stride = (s->opt.height + 15) & ~15;
+  s->dma_frame_size =
+      static_cast<size_t>(stride) * s->dma_ver_stride * 3 / 2;
   s->dma_pool = new DmaBufPool();
   if (s->dma_pool->Allocate(s->dma_frame_size) != 0) {
     std::fprintf(stderr, "helper: DMA-BUF pool allocation failed\n");
@@ -277,6 +281,8 @@ void DmaServerLoop(State* s) {
         hs.height = s->opt.height;
         hs.stride = ((s->opt.width + 31) / 32) * 32;
         hs.frame_size = s->dma_frame_size;
+        hs.format = static_cast<uint32_t>(GstPixelFormat::kNV12DmaBuf);
+        hs.ver_stride = static_cast<uint32_t>(s->dma_ver_stride);
         std::strncpy(hs.ack_name, s->ack_name.c_str(),
                      sizeof(hs.ack_name) - 1);
         int fds[DmaBufPool::kNumSlots];
@@ -425,26 +431,26 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
     } else {
       dst.virAddr = s->shm + off + sizeof(GstShmSlotHeader);
     }
-    dst.format = (s->opt.dma && s->dma_pool) ? RK_FORMAT_YCbCr_420_P
-                                            : RK_FORMAT_YCbCr_420_SP;
+    // v4：DMA 输出统一 NV12（MPP 编码器/UI 着色器都吃 NV12），不再转 I420。
+    dst.format = RK_FORMAT_YCbCr_420_SP;
     dst.rect.width = w;
     dst.rect.height = h;
     dst.rect.wstride = stride;
-    dst.rect.hstride = h;
+    dst.rect.hstride = (s->opt.dma && s->dma_pool) ? s->dma_ver_stride : h;
     dst.rect.format = dst.format;
     dst.mmuFlag = 1;
     dst.sync_mode = (s->opt.dma && s->dma_pool) ? 0 : 1;
     const int64_t rga_t0 = g_get_monotonic_time();
     const int rga_ret = c_RkRgaBlit(&src, &dst, nullptr);
     static uint64_t rga_n = 0;
-    if (rga_n++ % 30 == 0) {
-      std::fprintf(stderr, "helper: rga ret=%d dt=%lldus dma=%d\n", rga_ret,
-                   (long long)(g_get_monotonic_time() - rga_t0),
+    if (rga_n++ == 0) {
+      std::fprintf(stderr, "helper: first rga ret=%d dt=%lldus dma=%d\n",
+                   rga_ret, (long long)(g_get_monotonic_time() - rga_t0),
                    s->opt.dma ? 1 : 0);
     }
     if (rga_ret == 0) {
       if (s->opt.dma && s->dma_pool) {
-        fmt = static_cast<uint32_t>(GstPixelFormat::kI420DmaBuf);
+        fmt = static_cast<uint32_t>(GstPixelFormat::kNV12DmaBuf);
         size = s->dma_frame_size;
       } else {
         fmt = static_cast<uint32_t>(GstPixelFormat::kNV12);

@@ -96,7 +96,7 @@ def check_abi(name):
         mm = mmap.mmap(fd, size, prot=mmap.PROT_READ)
         try:
             ctl = ShmCtl.from_buffer_copy(mm[:ctypes.sizeof(ShmCtl)])
-            if ctl.magic != 0x57455631 or ctl.version != 3:
+            if ctl.magic != 0x57455631 or ctl.version != 4:
                 fail(f"ABI magic/version 错误: {ctl.magic}/{ctl.version}")
             if ctl.slot_data_bytes != 8 * 1024 * 1024:
                 fail(f"slot_data_bytes 错误: {ctl.slot_data_bytes}")

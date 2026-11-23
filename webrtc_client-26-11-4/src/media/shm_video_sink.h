@@ -2,6 +2,8 @@
 #define APPS_WEBRTC_CLIENT_MEDIA_SHM_VIDEO_SINK_H_
 
 #include <atomic>
+#include <cstdint>
+#include <string>
 
 #include "api/video/video_frame.h"
 #include "api/video/video_sink_interface.h"
@@ -13,7 +15,7 @@ namespace webrtc_media {
 // OnFrame 在 WebRTC 视频回调线程，不能阻塞。
 class ShmVideoSink : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
  public:
-  explicit ShmVideoSink(ShmVideoChannel* channel);
+  explicit ShmVideoSink(ShmVideoChannel* channel, std::string label = "shm");
   ~ShmVideoSink() override = default;
 
   void OnFrame(const webrtc::VideoFrame& frame) override;
@@ -25,7 +27,10 @@ class ShmVideoSink : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
 
  private:
   ShmVideoChannel* channel_;
+  std::string label_;
   std::atomic<bool> stopped_{false};
+  uint64_t rate_frames_ = 0;
+  int64_t rate_start_ms_ = 0;
 };
 
 }  // namespace webrtc_media

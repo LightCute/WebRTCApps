@@ -15,6 +15,7 @@
 #include "api/rtp_parameters.h"
 #include "api/stats/rtcstats_objects.h"
 #include "media/audio_mute.h"
+#include "media/rockchip/remote_dma_relay.h"
 #include "media/shm_video_sink.h"
 #include "media/shm_video_writer.h"
 #include "modules/audio_device/audio_device_impl.h"
@@ -571,7 +572,7 @@ void webrtc_engine::EnsureLocalPreview() {
     return;
   }
   local_shm_.sink =
-      std::make_unique<webrtc_media::ShmVideoSink>(local_shm_.channel.get());
+      std::make_unique<webrtc_media::ShmVideoSink>(local_shm_.channel.get(), "local");
   video_source_->AddOrUpdateSink(local_shm_.sink.get(),
                                  webrtc::VideoSinkWants());
   local_shm_.channel->StartWriting();
@@ -2138,7 +2139,7 @@ void webrtc_engine::StartRemoteShmSink(webrtc::VideoTrackInterface* track) {
   }
   remote_video_track_ = track;
   remote_shm_.sink =
-      std::make_unique<webrtc_media::ShmVideoSink>(remote_shm_.channel.get());
+      std::make_unique<webrtc_media::ShmVideoSink>(remote_shm_.channel.get(), "remote");
   track->AddOrUpdateSink(remote_shm_.sink.get(), VideoSinkWants());
   remote_shm_.channel->StartWriting();
   remote_shm_.sink_active = true;
@@ -2211,16 +2212,35 @@ VideoRenderInfo webrtc_engine::BuildVideoRenderInfo(
   info.channel = channel;
   info.name = state.channel ? state.channel->name() : state.name;
   info.format = "I420";
+  if (state.channel) {
+    info.format =
+        state.channel->last_format() ==
+                static_cast<uint8_t>(webrtc_media::ShmPixelFormat::kNV12)
+            ? "NV12"
+            : "I420";
+  }
   // 以最新帧为准（设备/档位切换后尺寸会变）。
   info.width = state.channel ? state.channel->last_width() : state.width;
   info.height = state.channel ? state.channel->last_height() : state.height;
   info.slot_size = state.channel ? state.channel->slot_data_bytes() : 0;
   info.slots = state.channel ? state.channel->slot_count() : 0;
   info.ready = state.ready;
+  if (channel == "remote") {
+    webrtc_media::RemoteDmaRelay* relay =
+        webrtc_media::RemoteDmaRelay::Instance();
+    if (relay != nullptr) {
+      const std::string socket = relay->socket_path();
+      if (!socket.empty()) {
+        info.mode = "dmabuf";
+        info.dma_socket = socket;
+      }
+    }
+  }
   if (channel == "local") {
     info.mode = local_video_mode_;
     info.dma_socket = local_dma_socket_;
     if (!local_dma_socket_.empty()) {
+      info.format = "NV12";
       // DMA 模式下没有 SHM 通道，尺寸回落到采集档位。
       info.ready = local_preview_active_;
       if (info.width == 0) {

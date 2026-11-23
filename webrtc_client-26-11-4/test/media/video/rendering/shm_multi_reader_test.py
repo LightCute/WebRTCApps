@@ -67,7 +67,7 @@ def read_ctl(name):
 
 def check_abi_v2(name):
     ctl = read_ctl(name)
-    if ctl.magic != 0x57455631 or ctl.version != 3:
+    if ctl.magic != 0x57455631 or ctl.version != 4:
         fail(f"ABI magic/version 错误: {ctl.magic:#x}/{ctl.version}")
     if ctl.slot_count != 4 or ctl.slot_data_bytes != 8 * 1024 * 1024:
         fail(f"槽参数错误: {ctl.slot_count} x {ctl.slot_data_bytes}")

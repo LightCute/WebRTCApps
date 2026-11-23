@@ -4,10 +4,9 @@
 #pragma GCC diagnostic ignored "-Wunsafe-buffer-usage"
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 
-#include <dlfcn.h>
+#include <sys/mman.h>
 
 #include <cstdint>
-#include <mutex>
 
 #include "api/make_ref_counted.h"
 #include "api/video/i420_buffer.h"
@@ -15,28 +14,10 @@
 #include "api/video/video_frame.h"
 #include "rtc_base/logging.h"
 
-#include "media/rockchip/rga_headers/drmrga.h"
+#include <libyuv/convert.h>
 
 namespace webrtc {
 namespace {
-
-using RgaBlitFn = int (*)(rga_info_t*, rga_info_t*, rga_info_t*);
-
-RgaBlitFn GetRgaBlit() {
-  static RgaBlitFn fn = nullptr;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    void* lib = dlopen("librga.so.2", RTLD_NOW | RTLD_LOCAL);
-    if (!lib) lib = dlopen("librga.so", RTLD_NOW | RTLD_LOCAL);
-    if (lib) {
-      fn = reinterpret_cast<RgaBlitFn>(dlsym(lib, "c_RkRgaBlit"));
-    }
-    if (!fn) {
-      RTC_LOG(LS_WARNING) << "librga unavailable for DMA-BUF ToI420";
-    }
-  });
-  return fn;
-}
 
 class Nv12DmaBufBuffer : public NV12Buffer {
  public:
@@ -48,44 +29,36 @@ class Nv12DmaBufBuffer : public NV12Buffer {
   bool IsDmaBuf() const { return magic_ == kMagic; }
   int fd() const { return fd_; }
 
-  scoped_refptr<I420BufferInterface> ToI420() override {
-    auto i420 = I420Buffer::Create(width(), height());
-    if (!i420) return nullptr;
-    RgaBlitFn blit = GetRgaBlit();
-    if (!blit) return nullptr;
-
-    rga_info_t src{};
-    src.fd = fd_;
-    src.format = RK_FORMAT_YCbCr_420_SP;
-    src.rect.width = width();
-    src.rect.height = height();
-    src.rect.wstride = width();
-    src.rect.hstride = height();
-    src.rect.format = RK_FORMAT_YCbCr_420_SP;
-    src.mmuFlag = 1;
-    src.sync_mode = 1;
-
-    rga_info_t dst{};
-    dst.virAddr = i420->MutableDataY();
-    dst.format = RK_FORMAT_YCbCr_420_P;
-    dst.rect.width = width();
-    dst.rect.height = height();
-    dst.rect.wstride = i420->StrideY();
-    dst.rect.hstride = height();
-    dst.rect.format = RK_FORMAT_YCbCr_420_P;
-    dst.mmuFlag = 1;
-    dst.sync_mode = 1;
-
-    if (blit(&src, &dst, nullptr) != 0) {
-      RTC_LOG(LS_WARNING) << "RGA NV12 fd -> I420 failed for preview";
-      return nullptr;
-    }
-    return i420;
+  ~Nv12DmaBufBuffer() override {
+    if (map_ != nullptr) munmap(map_, map_size_);
   }
 
+  // 兜底：DMA 缓冲转 I420 用 CPU（libyuv），绝不在 daemon 里提交 RGA。
+  scoped_refptr<I420BufferInterface> ToI420() override {
+    const size_t y_size = static_cast<size_t>(width()) * height();
+    const size_t size = y_size * 3 / 2;
+    if (map_ == nullptr) {
+      map_ = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd_, 0);
+      if (map_ == MAP_FAILED) {
+        map_ = nullptr;
+        return nullptr;
+      }
+      map_size_ = size;
+    }
+    auto i420 = I420Buffer::Create(width(), height());
+    if (!i420) return nullptr;
+    const auto* src = static_cast<const uint8_t*>(map_);
+    libyuv::NV12ToI420(src, width(), src + y_size, width(), i420->MutableDataY(),
+                       i420->StrideY(), i420->MutableDataU(), i420->StrideU(),
+                       i420->MutableDataV(), i420->StrideV(), width(),
+                       height());
+    return i420;
+  }
  private:
   uint32_t magic_;
   int fd_;
+  void* map_ = nullptr;
+  size_t map_size_ = 0;
 };
 
 }  // namespace

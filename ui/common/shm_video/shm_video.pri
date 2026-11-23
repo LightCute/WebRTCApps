@@ -12,13 +12,18 @@ SOURCES += \
     $$PWD/shm_video_source.cpp \
     $$PWD/dma_buf_source.cpp \
     $$WEBSRC/apps/webrtc_client-26-11-4/src/media/rockchip/gst_dma_ack.cc \
-    $$PWD/video_widget.cpp
+    $$PWD/video_widget.cpp \
+    $$PWD/video_gl_widget.cpp \
+    $$PWD/video_canvas.cpp
 
 HEADERS += \
     $$PWD/shm_video_reader.h \
     $$PWD/shm_video_source.h \
     $$PWD/dma_buf_source.h \
     $$PWD/video_widget.h \
+    $$PWD/video_gl_widget.h \
+    $$PWD/video_canvas.h \
+    $$PWD/video_view.h \
     $$PWD/rate_meter.h
 
 contains(QT_ARCH, arm64)|contains(QT_ARCH, aarch64) {

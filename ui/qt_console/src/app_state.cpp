@@ -399,11 +399,13 @@ void AppState::apply(const QJsonObject& event) {
     }
   } else if (name == "video_render_stopped") {
     if (event.value("channel").toString() == "local") {
+      d.localShm.clear();
       d.localShmReady = false;
-      d.localRender.ready = false;
+      d.localRender = RenderInfo{};
     } else {
+      d.remoteShm.clear();
       d.remoteShmReady = false;
-      d.remoteRender.ready = false;
+      d.remoteRender = RenderInfo{};
     }
   } else if (name == "keyframe_requested") {
     d.keyframeResult = event.value("result").toString();

@@ -41,6 +41,7 @@ constexpr const char* kPython = "/usr/bin/python3";
 
 std::atomic<uint32_t> g_shm_counter{0};
 
+
 std::string HelperPath() {
   const char* env = std::getenv("WEBRTC_GST_HELPER");
   if (env && *env) return env;
@@ -409,6 +410,19 @@ void HelperVideoCapturer::CloseDma() {
   }
 }
 
+void HelperVideoCapturer::CountFrame() {
+  const int64_t now = webrtc::TimeMillis();
+  ++rate_frames_;
+  if (rate_start_ms_ == 0) {
+    rate_start_ms_ = now;
+  } else if (now - rate_start_ms_ >= 1000) {
+    RTC_LOG(LS_INFO) << "HelperVideoCapturer fps="
+                     << rate_frames_ * 1000.0 / (now - rate_start_ms_);
+    rate_frames_ = 0;
+    rate_start_ms_ = now;
+  }
+}
+
 void HelperVideoCapturer::ReaderLoop() {
   uint32_t last_seq = 0;
   bool logged_first = false;
@@ -480,6 +494,7 @@ void HelperVideoCapturer::ReaderLoop() {
                 .set_timestamp_us(webrtc::TimeMicros())
                 .build();
         OnFrame(frame);
+        CountFrame();
         if (dma_ack_) DmaAck(dma_ack_, dma_consumer_id_, best->seq);
         if (!logged_first) {
           logged_first = true;
@@ -496,8 +511,6 @@ void HelperVideoCapturer::ReaderLoop() {
         }
         auto buf = webrtc::CreateNv12DmaBufBuffer(width_, height_,
                                                   dma_fds_[slot]);
-        RTC_LOG(LS_INFO) << "HelperVideoCapturer: DMA frame slot=" << slot
-                         << " fd=" << dma_fds_[slot] << " buf=" << buf.get();
         if (!buf) {
           continue;
         }
@@ -507,6 +520,7 @@ void HelperVideoCapturer::ReaderLoop() {
                 .set_timestamp_us(webrtc::TimeMicros())
                 .build();
         OnFrame(frame);
+        CountFrame();
         if (dma_ack_) DmaAck(dma_ack_, dma_consumer_id_, best->seq);
         if (!logged_first) {
           logged_first = true;
@@ -551,6 +565,7 @@ void HelperVideoCapturer::ReaderLoop() {
               .set_timestamp_us(webrtc::TimeMicros())
               .build();
       OnFrame(frame);
+      CountFrame();
       if (!logged_first) {
         logged_first = true;
         RTC_LOG(LS_INFO) << "HelperVideoCapturer: first frame " << width_ << "x"

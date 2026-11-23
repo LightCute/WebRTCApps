@@ -258,8 +258,16 @@ def main():
     ssh.check("chmod 644 /tmp/wc_cross_board.env")
 
     pc = harness.Daemon("pc", "/tmp/wc_cross_pc.sock")
-    board = RemoteDaemon("board", "/tmp/wc_cross_board.sock",
-                         "/tmp/wc_cross_board.env", ssh=ssh)
+    board = RemoteDaemon(
+        "board", "/tmp/wc_cross_board.sock", "/tmp/wc_cross_board.env",
+        ssh=ssh,
+        extra_env={
+            "WEBRTC_CAPTURE_BACKEND": os.environ.get("WC_CAPTURE", "gst"),
+            "WEBRTC_GST_HELPER": "/home/elf/wc_app/mjpeg_gst_helper",
+            "WEBRTC_GST_DMABUF": os.environ.get("WC_GST_DMABUF", "1"),
+            "WEBRTC_REMOTE_DMABUF": os.environ.get("WC_REMOTE_DMABUF", "1"),
+            "WEBRTC_VIDEO_CODEC": os.environ.get("WC_VIDEO_CODEC", "auto"),
+        })
     probe = RemoteProbe(ssh)
     results = []
     try:

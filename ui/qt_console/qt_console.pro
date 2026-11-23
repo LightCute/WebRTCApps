@@ -51,3 +51,9 @@ HEADERS += \
     $$PWD/src/panels/audio_panel.h \
     $$PWD/src/panels/diagnostics_panel.h \
     $$PWD/src/panels/diagnostics_pages.h
+
+# 板卡运行时是 Ubuntu Qt + Mesa Panfrost；buildroot sysroot 的 Mali 库
+# （libmali-g610-x11）会在全局符号表里劫持 EGL，导致 wayland-egl 初始化失败。
+# qmake 会在 .pro 之后追加 sysroot 的 -lmali*，所以用 --as-needed 让链接器
+# 丢弃这些未被引用的库，避免 DT_NEEDED 里出现 libmali。
+QMAKE_LFLAGS += -Wl,--as-needed

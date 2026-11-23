@@ -50,10 +50,32 @@ bool ShmVideoSource::TakeLatest(QImage* image, Stats* stats) {
   const int64_t now = NowMs();
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    got = has_new_;
+    got = has_new_ && !latest_is_raw_;
     if (got) {
       if (image != nullptr) {
         *image = std::move(latest_);
+      }
+      has_new_ = false;
+      ++displayed_frames_;
+      display_meter_.Add(now, displayed_frames_);
+    }
+    if (stats != nullptr) {
+      *stats = BuildStatsLocked(now);
+    }
+  }
+  cv_.notify_all();
+  return got;
+}
+
+bool ShmVideoSource::TakeLatestFrame(VideoFrameData* frame, Stats* stats) {
+  bool got = false;
+  const int64_t now = NowMs();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    got = has_new_ && latest_is_raw_;
+    if (got) {
+      if (frame != nullptr) {
+        *frame = latest_frame_;
       }
       has_new_ = false;
       ++displayed_frames_;
@@ -179,8 +201,36 @@ void ShmVideoSource::run() {
     const int half_h = (height + 1) / 2;
     const size_t y_size = static_cast<size_t>(width) * height;
     const size_t uv_size = static_cast<size_t>(half_w) * half_h;
+    const bool is_nv12 =
+        head.format == static_cast<uint8_t>(webrtc_media::ShmPixelFormat::kNV12);
     if (width <= 0 || height <= 0 ||
-        data_.size() < y_size + 2 * uv_size) {
+        data_.size() < (is_nv12 ? y_size + y_size / 2 : y_size + 2 * uv_size)) {
+      continue;
+    }
+    if (raw_output_) {
+      // GPU 路径：直接交紧凑 I420，不做 libyuv 转换。
+      const size_t frame_len = std::min<size_t>(head.frame_len, data_.size());
+      auto buf = std::make_shared<std::vector<uint8_t>>(
+          data_.begin(), data_.begin() + frame_len);
+      VideoFrameData frame;
+      frame.format = is_nv12 ? VideoFrameData::Format::kNV12
+                             : VideoFrameData::Format::kI420;
+      frame.width = width;
+      frame.height = height;
+      frame.data = std::move(buf);
+      const int64_t now = NowMs();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latest_frame_ = std::move(frame);
+        latest_is_raw_ = true;
+        has_new_ = true;
+        stats_.width = width;
+        stats_.height = height;
+        stats_.skipped = total_skipped_ + reader_.skipped_frames();
+        stats_.writer_drops = reader_.dropped_frames();
+        last_source_activity_ms_ = now;
+      }
+      cv_.notify_all();
       continue;
     }
     if (width != buf_w_ || height != buf_h_) {
@@ -191,8 +241,13 @@ void ShmVideoSource::run() {
     const uint8_t* y = data_.data();
     const uint8_t* u = y + y_size;
     const uint8_t* v = u + uv_size;
-    if (libyuv::I420ToARGB(y, width, u, half_w, v, half_w, argb_.data(),
-                           width * 4, width, height) != 0) {
+    if (is_nv12) {
+      if (libyuv::NV12ToARGB(y, width, u, width, argb_.data(), width * 4,
+                             width, height) != 0) {
+        continue;
+      }
+    } else if (libyuv::I420ToARGB(y, width, u, half_w, v, half_w, argb_.data(),
+                                  width * 4, width, height) != 0) {
       continue;
     }
     QImage image(argb_.data(), width, height, width * 4,

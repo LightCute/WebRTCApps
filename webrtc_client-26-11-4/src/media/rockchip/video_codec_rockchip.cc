@@ -23,6 +23,12 @@ CreateRockchipEncoderFactory() {
     RTC_LOG(LS_INFO) << "MPP not available, skip rockchip encoder factory";
     return nullptr;
   }
+  const char* mode = std::getenv("WEBRTC_VIDEO_CODEC");
+  if (mode != nullptr && std::strcmp(mode, "h264_mpp") == 0) {
+    RTC_LOG(LS_INFO) << "MPP available, force MppH264 encoder only";
+    return std::make_unique<webrtc::VideoEncoderFactoryTemplate<
+        webrtc::MppH264EncoderTemplateAdapter>>();
+  }
   const char* prefer = std::getenv("WEBRTC_PREFER_CODEC");
   const bool prefer_h265 = prefer != nullptr && std::strcmp(prefer, "h265") == 0;
   if (prefer_h265) {

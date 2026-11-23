@@ -10,8 +10,9 @@
 
 #include <algorithm>
 #include <chrono>
-#include <thread>
 #include <cstring>
+#include <memory>
+#include <thread>
 
 #include <libyuv/convert.h>
 
@@ -91,9 +92,12 @@ bool DmaBufSource::Open(const QString& socket_path) {
   width_ = hs.width;
   height_ = hs.height;
   stride_ = hs.stride;
+  ver_stride_ = hs.ver_stride != 0 ? hs.ver_stride : hs.height;
+  format_ = hs.format;
   frame_size_ = hs.frame_size;
   if (slots_ == 0 || slots_ > 16 || frame_size_ == 0 ||
-      stride_ * height_ * 3 / 2 > frame_size_) {
+      static_cast<size_t>(stride_) * std::max(height_, ver_stride_) * 3 / 2 >
+          frame_size_) {
     close(sock);
     return false;
   }
@@ -132,12 +136,23 @@ bool DmaBufSource::Open(const QString& socket_path) {
   // DmaLatestSeq 内部处理 robust mutex 的 EOWNERDEAD：producer 崩溃时
   // 不会把 reader 永远卡在锁上。
   last_seq_ = DmaLatestSeq(ack_);
-  fprintf(stderr, "DmaBufSource: consumer=%d slots=%u %ux%u stride=%u\n",
-          consumer_id_, slots_, width_, height_, stride_);
+  fprintf(stderr,
+          "DmaBufSource: consumer=%d slots=%u %ux%u stride=%u ver=%u fmt=%u\n",
+          consumer_id_, slots_, width_, height_, stride_, ver_stride_,
+          format_);
   return true;
 }
 
 void DmaBufSource::Close() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (latest_frame_.release) {
+      latest_frame_.release();
+      latest_frame_.release = nullptr;
+    }
+    latest_frame_ = VideoFrameData{};
+    has_new_ = false;
+  }
   if (ack_ && consumer_id_ >= 0) {
     UnregisterDmaConsumer(ack_, consumer_id_);
   }
@@ -225,16 +240,78 @@ void DmaBufSource::ReadFrames() {
     const uint32_t slot = frame_index % slots_;
     if (slot >= maps_.size() || !maps_[slot]) continue;
     const uint8_t* y = static_cast<const uint8_t*>(maps_[slot]);
-    const uint8_t* u = y + static_cast<size_t>(stride_) * height_;
+    const size_t uv_off = static_cast<size_t>(stride_) *
+                          (format_ == 3 ? ver_stride_ : height_);
+    const uint8_t* u = y + uv_off;
     const uint8_t* v = u + static_cast<size_t>(uv_stride) * (height_ / 2);
-    libyuv::I420ToARGB(y, stride_, u, uv_stride, v, uv_stride, argb.data(),
-                       width_ * 4, width_, height_);
+    if (raw_output_) {
+      const int w = static_cast<int>(width_);
+      const int h = static_cast<int>(height_);
+      const bool is_nv12 = format_ == 3;  // GstPixelFormat::kNV12DmaBuf
+      // 零拷贝：直接把 mmap 的平面指针交给渲染器，GPU 上传后 release→DmaAck。
+      VideoFrameData frame;
+      frame.format = is_nv12 ? VideoFrameData::Format::kNV12
+                             : VideoFrameData::Format::kI420;
+      frame.width = w;
+      frame.height = h;
+      frame.planes[0] = y;
+      frame.planes[1] = u;
+      frame.planes[2] = is_nv12 ? nullptr : v;
+      frame.strides[0] = static_cast<int>(stride_);
+      frame.strides[1] = is_nv12 ? static_cast<int>(stride_) : uv_stride;
+      frame.strides[2] = is_nv12 ? 0 : uv_stride;
+      frame.plane_offsets[0] = 0;
+      frame.plane_offsets[1] = static_cast<int>(uv_off);
+      frame.plane_offsets[2] =
+          is_nv12 ? 0
+                  : static_cast<int>(uv_off + static_cast<size_t>(uv_stride) *
+                                                  (height_ / 2));
+      if (slot < fds_.size()) {
+        frame.dma_fds[0] = fds_[slot];
+        frame.dma_fds[1] = fds_[slot];
+        frame.dma_fds[2] = fds_[slot];
+      }
+      DmaAckBlock* ack = ack_;
+      const int cid = consumer_id_;
+      frame.release = [ack, cid, seq]() { DmaAck(ack, cid, seq); };
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // 上一帧还没被渲染就被新帧替代：立即 ack，避免 producer 等死。
+        if (latest_frame_.release) latest_frame_.release();
+        latest_frame_ = std::move(frame);
+        latest_is_raw_ = true;
+        has_new_ = true;
+        received_++;
+        const int64_t now = NowMs();
+        if (fps_window_ms_ == 0) fps_window_ms_ = now;
+        fps_window_frames_++;
+        if (now - fps_window_ms_ >= 1000) {
+          stats_.source_fps =
+              fps_window_frames_ * 1000.0 / (now - fps_window_ms_);
+          fps_window_ms_ = now;
+          fps_window_frames_ = 0;
+        }
+        last_frame_ms_ = now;
+        stats_.width = w;
+        stats_.height = h;
+      }
+      cv_.notify_all();
+      continue;
+    }
+    if (format_ == 3) {
+      libyuv::NV12ToARGB(y, stride_, u, stride_, argb.data(), width_ * 4,
+                         width_, height_);
+    } else {
+      libyuv::I420ToARGB(y, stride_, u, uv_stride, v, uv_stride, argb.data(),
+                         width_ * 4, width_, height_);
+    }
 
     QImage image(argb.data(), width_, height_, width_ * 4,
                  QImage::Format_ARGB32);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       latest_ = image.copy();
+      latest_is_raw_ = false;
       has_new_ = true;
       received_++;
       const int64_t now = NowMs();
@@ -257,7 +334,7 @@ void DmaBufSource::ReadFrames() {
 
 bool DmaBufSource::TakeLatest(QImage* image, Stats* stats) {
   std::lock_guard<std::mutex> lock(mutex_);
-  const bool got = has_new_ && image != nullptr;
+  const bool got = has_new_ && !latest_is_raw_ && image != nullptr;
   if (got) {
     *image = latest_;
     has_new_ = false;
@@ -265,6 +342,24 @@ bool DmaBufSource::TakeLatest(QImage* image, Stats* stats) {
     stats_.displayed_frames = displayed_;
   }
   // 即使没有新帧也要给出最新状态（UI 用来显示“重连中/无信号”）。
+  stats_.stale = !stats_.connected ||
+                 (last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000);
+  stats_.stale_ms = last_frame_ms_ > 0
+                        ? static_cast<int>(NowMs() - last_frame_ms_)
+                        : 0;
+  if (stats) *stats = stats_;
+  return got;
+}
+
+bool DmaBufSource::TakeLatestFrame(VideoFrameData* frame, Stats* stats) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const bool got = has_new_ && latest_is_raw_ && frame != nullptr;
+  if (got) {
+    *frame = latest_frame_;
+    has_new_ = false;
+    displayed_++;
+    stats_.displayed_frames = displayed_;
+  }
   stats_.stale = !stats_.connected ||
                  (last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000);
   stats_.stale_ms = last_frame_ms_ > 0

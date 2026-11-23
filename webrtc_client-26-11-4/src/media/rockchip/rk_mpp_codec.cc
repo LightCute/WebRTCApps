@@ -12,11 +12,13 @@
 #include <unistd.h>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <vector>
 
 #include "api/scoped_refptr.h"
 #include "api/video/encoded_image.h"
 #include "api/video/i420_buffer.h"
+#include "api/video/nv12_buffer.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "modules/video_coding/codecs/h264/include/h264.h"
@@ -157,6 +159,10 @@ struct MppH264Encoder::Impl {
   bool ready = false;
   bool needs_reinit = false;  // defer reinit to Encode() for dynamic resolution
   std::vector<uint8_t> sps_pps_;
+  std::map<int, MppBuffer> import_cache_;
+  uint64_t rate_frames_ = 0;
+  int64_t rate_start_ms_ = 0;
+  int64_t last_rates_ms_ = 0;
 
   ~Impl() { RTC_LOG(LS_INFO) << "~Impl() enc"; Release(); }
 
@@ -166,6 +172,10 @@ struct MppH264Encoder::Impl {
     frm_buf = nullptr;
     import_buf_ = nullptr;
     imported_fd_ = -1;
+    for (auto& kv : import_cache_) {
+      if (kv.second) mpp_buffer_put(kv.second);
+    }
+    import_cache_.clear();
     pkt_buf = nullptr;
     if (ctx && mpi) {
 //      RTC_LOG(LS_INFO) << "  Release: calling reset...";
@@ -283,9 +293,25 @@ struct MppH264Encoder::Impl {
     // current bitrate; skip them rather than reconfiguring.
     int fw = frame.width(), fh = frame.height();
     if (fw != w || fh != h) {
-//      RTC_LOG(LS_INFO) << "  EncodeOne: skip frame " << fw << "x" << fh
-//                       << " (configured for " << w << "x" << h << ")";
+      static std::atomic<uint64_t> skip_n{0};
+      const uint64_t n = skip_n.fetch_add(1) + 1;
+      if (n == 1 || n % 30 == 0) {
+        RTC_LOG(LS_INFO) << "MppEncoder skip size " << fw << "x" << fh
+                         << " configured " << w << "x" << h << " n=" << n;
+      }
       return WEBRTC_VIDEO_CODEC_OK;
+    }
+    {
+      const int64_t now_ms = webrtc::TimeMillis();
+      ++rate_frames_;
+      if (rate_start_ms_ == 0) {
+        rate_start_ms_ = now_ms;
+      } else if (now_ms - rate_start_ms_ >= 1000) {
+        RTC_LOG(LS_INFO) << "MppEncoder input fps="
+                         << rate_frames_ * 1000.0 / (now_ms - rate_start_ms_);
+        rate_frames_ = 0;
+        rate_start_ms_ = now_ms;
+      }
     }
     int ys = w * h, uvs = ys / 4;
 //    RTC_LOG(LS_INFO) << "  EncodeOne: get buf ptr...";
@@ -308,19 +334,26 @@ struct MppH264Encoder::Impl {
       auto* nv12_buf = static_cast<const webrtc::NV12BufferInterface*>(buf.get());
       int external_fd = GetNv12DmaBufFd(frame);
       if (external_fd >= 0) {
-        if (external_fd != imported_fd_) {
-          if (import_buf_) { mpp_buffer_put(import_buf_); import_buf_ = nullptr; }
+        // 按 fd 缓存 import 结果：DMA 环有 8 个不同 fd，逐帧 import 会成为瓶颈。
+        MppBuffer imported = nullptr;
+        auto it = import_cache_.find(external_fd);
+        if (it != import_cache_.end()) {
+          imported = it->second;
+        } else {
           MppBufferInfo info;
           memset(&info, 0, sizeof(info));
           info.type = MPP_BUFFER_TYPE_DRM;
           info.fd = external_fd;
           info.size = frame_size;
-          MPP_RET ret = mpp_buffer_import_with_tag(nullptr, &info, &import_buf_, MODULE_TAG, __func__);
-//          RTC_LOG(LS_INFO) << "  EncodeOne: DMA-BUF import fd=" << external_fd << " ret=" << ret << " buf=" << (void*)import_buf_;
-          imported_fd_ = (ret == MPP_OK) ? external_fd : -1;
+          if (mpp_buffer_import_with_tag(nullptr, &info, &imported, MODULE_TAG,
+                                         __func__) == MPP_OK) {
+            import_cache_[external_fd] = imported;
+          } else {
+            imported = nullptr;
+          }
         }
-        if (import_buf_) {
-          mpp_frame_set_buffer(frm, import_buf_);
+        if (imported) {
+          mpp_frame_set_buffer(frm, imported);
         } else {
 //          RTC_LOG(LS_WARNING) << "  DMA-BUF import failed, CPU fallback";
           memcpy(dst, nv12_buf->DataY(), ys);
@@ -548,12 +581,23 @@ void MppH264Encoder::SetRates(const RateControlParameters& p) {
   }
   impl_->mpi->control(impl_->ctx, MPP_ENC_SET_CFG, cfg);
   mpp_enc_cfg_deinit(cfg);
+  const int64_t now_ms = webrtc::TimeMillis();
+  if (now_ms - impl_->last_rates_ms_ >= 1000) {
+    impl_->last_rates_ms_ = now_ms;
+    RTC_LOG(LS_INFO) << "MppEncoder SetRates bps=" << bps
+                     << " fps=" << p.framerate_fps;
+  }
 }
 
 VideoEncoder::EncoderInfo MppH264Encoder::GetEncoderInfo() const {
   EncoderInfo i;
   i.implementation_name = "RK3588 MPP H264";
   i.is_hardware_accelerated = true;
+  // 编码器可以直接吃 NV12/DMA-BUF：声明 native handle，避免 WebRTC 在
+  // 编码前调用 ToI420()（DMA 缓冲的 ToI420 会走 RGA，既慢又违反进程约束）。
+  i.supports_native_handle = true;
+  // MPP 自带码控；声明可信后 WebRTC 不再用 FrameDropper 预丢帧。
+  i.has_trusted_rate_controller = true;
   i.scaling_settings = VideoEncoder::ScalingSettings::kOff;
   // Prevent quality scaler from downscaling below configured resolution.
   // MPP encoder needs reinit on resolution change; keeping it stable
@@ -690,21 +734,26 @@ struct MppH264Decoder::Impl {
       last_nv12_fd_ = mpp_buffer_get_fd(dec_buf);
 
       uint8_t* src = (uint8_t*)mpp_buffer_get_ptr_with_caller(dec_buf, __func__);
-      scoped_refptr<I420Buffer> i420 = I420Buffer::Create(w, h);
-      if (!i420) {
+      // v4：NV12 直传，不再 CPU 解交织成 I420。
+      scoped_refptr<NV12Buffer> nv12 = NV12Buffer::Create(w, h);
+      if (!nv12) {
         mpp_frame_deinit(&frame);
         continue;
       }
-
-      int ys = w * h, uvs = ys / 4;
-      memcpy(i420->MutableDataY(), src, ys);
-      for (int i = 0; i < uvs; i++) {
-        i420->MutableDataU()[i] = src[ys + i*2];
-        i420->MutableDataV()[i] = src[ys + i*2 + 1];
+      const int uv_h = (h + 1) / 2;
+      const size_t y_plane = static_cast<size_t>(hor_stride) * ver_stride;
+      for (int row = 0; row < h; ++row) {
+        memcpy(nv12->MutableDataY() + static_cast<size_t>(row) * nv12->StrideY(),
+               src + static_cast<size_t>(row) * hor_stride, w);
+      }
+      for (int row = 0; row < uv_h; ++row) {
+        memcpy(nv12->MutableDataUV() +
+                   static_cast<size_t>(row) * nv12->StrideUV(),
+               src + y_plane + static_cast<size_t>(row) * hor_stride, w);
       }
 
       VideoFrame decoded_frame = VideoFrame::Builder()
-          .set_video_frame_buffer(i420)
+          .set_video_frame_buffer(nv12)
           .set_rtp_timestamp(input_image.RtpTimestamp())
           .set_ntp_time_ms(input_image.NtpTimeMs())
           .set_timestamp_us(TimeMicros())

@@ -4,6 +4,10 @@
 #include <QPainter>
 #include <QPaintEvent>
 
+#include <libyuv/convert.h>
+
+#include <cstdio>
+
 VideoWidget::VideoWidget(QWidget* parent) : QWidget(parent) {
   setMinimumSize(320, 240);
   setAutoFillBackground(false);
@@ -11,8 +15,70 @@ VideoWidget::VideoWidget(QWidget* parent) : QWidget(parent) {
   setAttribute(Qt::WA_OpaquePaintEvent, true);
 }
 
+void VideoWidget::LogFrameAvg() {
+  if (debug_logged_ || !qEnvironmentVariableIsSet("WEBRTC_UI_GL_DEBUG") ||
+      frame_.isNull()) {
+    return;
+  }
+  debug_logged_ = true;
+  uint64_t sr = 0, sg = 0, sb = 0, n = 0;
+  for (int y = 0; y < frame_.height(); y += 8) {
+    for (int x = 0; x < frame_.width(); x += 8) {
+      const QRgb c = frame_.pixel(x, y);
+      sr += qRed(c);
+      sg += qGreen(c);
+      sb += qBlue(c);
+      ++n;
+    }
+  }
+  fprintf(stderr, "VideoWidget[%s]: frame avg %llu,%llu,%llu (%dx%d)\n",
+          qPrintable(objectName()), static_cast<unsigned long long>(sr / n),
+          static_cast<unsigned long long>(sg / n),
+          static_cast<unsigned long long>(sb / n), frame_.width(),
+          frame_.height());
+}
+
 void VideoWidget::setFrame(const QImage& frame) {
   frame_ = frame;
+  LogFrameAvg();
+  update();
+}
+
+void VideoWidget::setFrameData(const VideoFrameData& frame) {
+  if (frame.width <= 0 || frame.height <= 0) return;
+  const int w = frame.width;
+  const int h = frame.height;
+  const int cw = (w + 1) / 2;
+  const int ch = (h + 1) / 2;
+  QImage image(w, h, QImage::Format_ARGB32);
+  if (frame.planes[0] != nullptr) {
+    if (frame.format == VideoFrameData::Format::kNV12) {
+      libyuv::NV12ToARGB(frame.planes[0], frame.strides[0], frame.planes[1],
+                         frame.strides[1], image.bits(), w * 4, w, h);
+    } else {
+      libyuv::I420ToARGB(frame.planes[0], frame.strides[0], frame.planes[1],
+                         frame.strides[1], frame.planes[2], frame.strides[2],
+                         image.bits(), w * 4, w, h);
+    }
+  } else if (frame.data) {
+    const auto& buf = *frame.data;
+    if (frame.format == VideoFrameData::Format::kNV12) {
+      if (buf.size() < static_cast<size_t>(w) * h * 3 / 2) return;
+      libyuv::NV12ToARGB(buf.data(), w, buf.data() + static_cast<size_t>(w) * h,
+                         w, image.bits(), w * 4, w, h);
+    } else {
+      if (buf.size() < static_cast<size_t>(w) * h + 2ull * cw * ch) return;
+      const uint8_t* y = buf.data();
+      const uint8_t* u = y + static_cast<size_t>(w) * h;
+      const uint8_t* v = u + static_cast<size_t>(cw) * ch;
+      libyuv::I420ToARGB(y, w, u, cw, v, cw, image.bits(), w * 4, w, h);
+    }
+  } else {
+    return;
+  }
+  if (frame.release) frame.release();
+  frame_ = image;
+  LogFrameAvg();
   update();
 }
 

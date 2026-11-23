@@ -6,20 +6,25 @@
 
 #include <cstdint>
 
+#include "video_view.h"
+
 // 最小渲染控件：黑色背景 + 等比缩放画面 + 左上角统计叠加 + 无信号覆盖层。
-class VideoWidget : public QWidget {
+// 软件光栅实现；GPU 路径见 VideoGLWidget。
+class VideoWidget : public QWidget, public VideoView {
  public:
   explicit VideoWidget(QWidget* parent = nullptr);
 
-  void setFrame(const QImage& frame);
+  QWidget* asWidget() override { return this; }
+  void setFrame(const QImage& frame) override;
+  void setFrameData(const VideoFrameData& frame) override;
   void setStats(int width, int height, double source_fps, double display_fps,
-                uint64_t skipped, uint64_t drops, uint64_t frames);
-  void setStale(bool stale, int stale_ms);
+                uint64_t skipped, uint64_t drops, uint64_t frames) override;
+  void setStale(bool stale, int stale_ms) override;
 
   // 紧凑模式：不画内置统计/等待文案，由外层舞台自绘（控制台用）。
-  void setCompact(bool compact);
-  void setWaitingText(const QString& text);
-  void setNoSignalText(const QString& text);
+  void setCompact(bool compact) override;
+  void setWaitingText(const QString& text) override;
+  void setNoSignalText(const QString& text) override;
 
   QSize sizeHint() const override { return QSize(960, 540); }
 
@@ -27,6 +32,7 @@ class VideoWidget : public QWidget {
   void paintEvent(QPaintEvent* event) override;
 
  private:
+  void LogFrameAvg();
   QImage frame_;
   int width_ = 0;
   int height_ = 0;
@@ -39,6 +45,7 @@ class VideoWidget : public QWidget {
   int stale_ms_ = 0;
   int stale_tick_ = -1;  // stale_ms / 100，用于限制覆盖层重绘频率
   bool compact_ = false;
+  bool debug_logged_ = false;
   QString waiting_text_ = QStringLiteral("waiting for video...");
   QString no_signal_text_ = QStringLiteral("NO SIGNAL");
 };

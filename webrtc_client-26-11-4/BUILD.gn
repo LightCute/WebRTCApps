@@ -88,6 +88,8 @@ rtc_static_library("media_video") {
       "src/media/rockchip/i420_dma.h",
       "src/media/rockchip/nv12_dma.cc",
       "src/media/rockchip/nv12_dma.h",
+      "src/media/rockchip/remote_dma_relay.cc",
+      "src/media/rockchip/remote_dma_relay.h",
       "src/media/rockchip/rga_converter.cc",
       "src/media/rockchip/rga_converter.h",
       "src/media/rockchip/rk_mpp_codec.cc",
@@ -103,6 +105,7 @@ rtc_static_library("media_video") {
   } else {
     sources += [
       "src/media/rockchip/gst_helper_capture_stub.cc",
+      "src/media/rockchip/remote_dma_relay_stub.cc",
       "src/media/rockchip/video_codec_rockchip_stub.cc",
     ]
   }

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "media/gst_dma_ack.h"
+#include "video_view.h"
 
 // Direct DMA-BUF reader for the local helper stream. It is a second consumer
 // of the same slots used by the WebRTC encoder.
@@ -37,6 +38,9 @@ class DmaBufSource : public QThread {
   void Start(const QString& dma_socket);
   void Stop();
   bool TakeLatest(QImage* image, Stats* stats);
+  // GPU 路径：直接交紧凑 I420/NV12 平面，跳过 libyuv。
+  bool TakeLatestFrame(VideoFrameData* frame, Stats* stats);
+  void SetRawOutput(bool on) { raw_output_ = on; }
   QString mode() const { return QStringLiteral("dmabuf"); }
 
  protected:
@@ -58,6 +62,8 @@ class DmaBufSource : public QThread {
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   uint32_t stride_ = 0;
+  uint32_t ver_stride_ = 0;
+  uint32_t format_ = 0;  // GstPixelFormat：3=NV12 DMA，0/4=I420 DMA
   size_t frame_size_ = 0;
   uint32_t last_seq_ = 0;
   std::vector<int> fds_;
@@ -66,7 +72,10 @@ class DmaBufSource : public QThread {
   mutable std::mutex mutex_;
   std::condition_variable cv_;
   QImage latest_;
+  VideoFrameData latest_frame_;
   bool has_new_ = false;
+  bool latest_is_raw_ = false;
+  std::atomic<bool> raw_output_{false};
   Stats stats_;
   uint64_t received_ = 0;
   uint64_t displayed_ = 0;
