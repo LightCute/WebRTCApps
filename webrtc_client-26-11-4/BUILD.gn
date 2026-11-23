@@ -101,7 +101,10 @@ rtc_static_library("media_video") {
       "../peerconnection/mpp/mpp/base/inc",
     ]
   } else {
-    sources += [ "src/media/rockchip/video_codec_rockchip_stub.cc" ]
+    sources += [
+      "src/media/rockchip/gst_helper_capture_stub.cc",
+      "src/media/rockchip/video_codec_rockchip_stub.cc",
+    ]
   }
   libs = [ "dl" ]
   deps = [
@@ -251,6 +254,15 @@ rtc_executable("shm_probe") {
   sources = [ "test/media/video/rendering/shm_probe.cc" ]
   configs += [ ":media_include_config" ]
   deps = []
+  libs = [ "pthread", "rt" ]
+}
+
+# SHM 槽容量单元测试（2592×1944 I420 需要 8MB 槽）。
+rtc_executable("shm_slot_test") {
+  testonly = true
+  sources = [ "test/media/video/rendering/shm_slot_test.cc" ]
+  configs += [ ":media_include_config" ]
+  deps = [ ":media_video" ]
   libs = [ "pthread", "rt" ]
 }
 

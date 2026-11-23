@@ -29,6 +29,7 @@ class VideoStage : public QWidget {
     qulonglong frames = 0;
     bool stale = false;
     int staleMs = 0;
+    bool connected = true;  // 仅 DMA 源使用
   };
 
   explicit VideoStage(QWidget* parent = nullptr);
@@ -87,6 +88,7 @@ class VideoStage : public QWidget {
   QString remote_active_shm_;
   QString local_active_shm_;
   QString local_dma_socket_;
+  QString local_dma_active_socket_;  // 当前 DmaBufSource 正在连的 socket
   QString local_shm_name_;
   QString local_mode_ = QStringLiteral("shm");
   bool remote_ready_ = false;

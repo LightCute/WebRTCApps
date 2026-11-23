@@ -96,11 +96,11 @@ def check_abi(name):
         mm = mmap.mmap(fd, size, prot=mmap.PROT_READ)
         try:
             ctl = ShmCtl.from_buffer_copy(mm[:ctypes.sizeof(ShmCtl)])
-            if ctl.magic != 0x57455631 or ctl.version != 2:
+            if ctl.magic != 0x57455631 or ctl.version != 3:
                 fail(f"ABI magic/version 错误: {ctl.magic}/{ctl.version}")
-            if ctl.slot_data_bytes != 4 * 1024 * 1024:
+            if ctl.slot_data_bytes != 8 * 1024 * 1024:
                 fail(f"slot_data_bytes 错误: {ctl.slot_data_bytes}")
-            if ctl.slot_count != 8:
+            if ctl.slot_count != 4:
                 fail(f"slot_count 错误: {ctl.slot_count}")
             if ctl.slot_header_size != ctypes.sizeof(ShmSlotHeader):
                 fail(f"slot_header_size 错误: {ctl.slot_header_size}")
@@ -181,7 +181,7 @@ def main():
         name = ev["name"]
         if not name.startswith("/wc_video_remote_"):
             fail(f"SHM 名异常: {name}")
-        if ev.get("format") != "I420" or ev.get("slot_size") != 4 * 1024 * 1024:
+        if ev.get("format") != "I420" or ev.get("slot_size") != 8 * 1024 * 1024:
             fail(f"video_render 字段异常: {ev}")
         time.sleep(0.5)
         check_abi(name)

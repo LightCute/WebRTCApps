@@ -107,6 +107,14 @@ void DmaAck(DmaAckBlock* ack, int consumer_id, uint32_t seq) {
   Unlock(ack);
 }
 
+uint32_t DmaLatestSeq(DmaAckBlock* ack) {
+  if (!ack) return 0;
+  Lock(ack);
+  const uint32_t seq = ack->latest_seq;
+  Unlock(ack);
+  return seq;
+}
+
 }  // namespace webrtc_media
 
 #pragma GCC diagnostic pop

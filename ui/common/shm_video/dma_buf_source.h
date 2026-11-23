@@ -28,6 +28,7 @@ class DmaBufSource : public QThread {
     uint64_t displayed_frames = 0;
     bool stale = false;
     int stale_ms = 0;
+    bool connected = false;  // producer 在线（重连期间为 false）
   };
 
   explicit DmaBufSource(QObject* parent = nullptr);
@@ -44,6 +45,8 @@ class DmaBufSource : public QThread {
  private:
   bool Open(const QString& socket_path);
   void Close();
+  // 连接后的读循环；producer 断开或 Stop() 时返回。
+  void ReadFrames();
 
   QString socket_path_;
   std::atomic<bool> running_{false};

@@ -378,7 +378,12 @@ class webrtc_engine : public SignalingClientObserver,
   };
   ShmRenderState remote_shm_;
   ShmRenderState local_shm_;
+  // 本地预览是否已开启。DMA 模式下没有 SHM sink（UI 直读 DMA-BUF），
+  // 所以不能再用 local_shm_.sink_active 表示“预览开着”。
+  bool local_preview_active_ = false;
   void EnsureShmChannel(ShmRenderState* state, const std::string& channel);
+  // 设备/档位切换后 capturer 重建，DMA socket 可能变化；同步本地端点并重发渲染信息。
+  void RefreshLocalVideoEndpoint();
   void StartRemoteShmSink(webrtc::VideoTrackInterface* track);
   // detach=false 用于 track/PC 正在销毁的路径（不 RemoveSink，退休 sink）。
   void StopRemoteShmRendering(bool detach, bool emit_event);

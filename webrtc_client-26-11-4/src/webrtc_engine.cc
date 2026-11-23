@@ -390,7 +390,7 @@ void webrtc_engine::VideoOnImpl() {
       if (engine_observer_) engine_observer_->OnVideoSwitched(true, true);
       return;
     }
-    if (!peer_connection_ && video_source_ && local_shm_.sink_active) {
+    if (!peer_connection_ && video_source_ && local_preview_active_) {
       if (engine_observer_) engine_observer_->OnVideoStateChanged(true);
       return;
     }
@@ -432,7 +432,7 @@ void webrtc_engine::VideoOnImpl() {
 void webrtc_engine::VideoOffImpl() {
   const bool in_call = peer_connection_ != nullptr;
   const bool already_off = !video_enabled_ && !video_source_ &&
-                           !local_shm_.sink_active && !video_sender_;
+                           !local_preview_active_ && !video_sender_;
   if (already_off) {
     if (engine_observer_) {
       if (in_call) {
@@ -552,7 +552,18 @@ void webrtc_engine::StopCamera() {
 }
 
 void webrtc_engine::EnsureLocalPreview() {
-  if (!video_source_ || local_shm_.sink_active) {
+  if (!video_source_ || local_preview_active_) {
+    return;
+  }
+  // DMA 模式：helper 已经把 I420 写进 DMA-BUF，daemon 再往 SHM 拷一份纯属浪费。
+  // UI 直接读 helper 的 fd；这里只标记预览已开启并上报渲染信息。
+  if (!local_dma_socket_.empty()) {
+    local_preview_active_ = true;
+    if (engine_observer_) {
+      engine_observer_->OnVideoRender(
+          BuildVideoRenderInfo(local_shm_, "local"));
+    }
+    RTC_LOG(LS_INFO) << "Local DMA preview started: " << local_dma_socket_;
     return;
   }
   EnsureShmChannel(&local_shm_, "local");
@@ -565,11 +576,33 @@ void webrtc_engine::EnsureLocalPreview() {
                                  webrtc::VideoSinkWants());
   local_shm_.channel->StartWriting();
   local_shm_.sink_active = true;
+  local_preview_active_ = true;
   if (local_shm_.ready && engine_observer_) {
     engine_observer_->OnVideoRender(
         BuildVideoRenderInfo(local_shm_, "local"));
   }
   RTC_LOG(LS_INFO) << "Local SHM preview started: " << local_shm_.name;
+}
+
+void webrtc_engine::RefreshLocalVideoEndpoint() {
+  if (!video_source_) return;
+  const std::string socket =
+      webrtc_media::GetVideoSourceDmaSocket(video_source_.get());
+  const std::string mode = socket.empty() ? "shm" : "dmabuf";
+  if (socket == local_dma_socket_ && mode == local_video_mode_) return;
+  local_dma_socket_ = socket;
+  local_video_mode_ = mode;
+  RTC_LOG(LS_INFO) << "Local video endpoint changed: mode=" << mode
+                   << " dma=" << socket;
+  // 来源路径变了（DMA↔SHM 或换了 capturer），重建本地预览并通知 UI 新端点。
+  if (local_preview_active_) {
+    StopLocalShmRendering(false);
+    EnsureLocalPreview();
+    if (engine_observer_) {
+      engine_observer_->OnVideoRender(
+          BuildVideoRenderInfo(local_shm_, "local"));
+    }
+  }
 }
 
 // 懒创建 VideoTrack（source 可复用，track 每 PC 重建）。
@@ -1809,6 +1842,8 @@ bool webrtc_engine::SetVideoDeviceImpl(const std::string& id) {
     capture_fps_ = dev.fps;
     capture_profile_explicit_ = false;
   }
+  // 成功或回滚都会重建 capturer，DMA socket 可能已经变化。
+  RefreshLocalVideoEndpoint();
   RTC_LOG(LS_INFO) << "SetVideoDevice: " << id << " ok=" << ok;
   if (engine_observer_) {
     engine_observer_->OnVideoDeviceChanged(
@@ -1895,6 +1930,8 @@ bool webrtc_engine::SetVideoProfileImpl(int width, int height, int fps) {
     capture_fps_ = fps;
     capture_profile_explicit_ = true;
   }
+  // 成功或回滚都会重建 capturer，DMA socket 可能已经变化。
+  RefreshLocalVideoEndpoint();
   RTC_LOG(LS_INFO) << "SetVideoProfile: " << width << "x" << height << "@" << fps
                    << " ok=" << ok;
   if (engine_observer_) {
@@ -2147,8 +2184,9 @@ void webrtc_engine::StopLocalShmRendering(bool emit_event) {
   if (local_shm_.channel) {
     local_shm_.channel->Unpublish();
   }
-  const bool was_active = local_shm_.sink_active;
+  const bool was_active = local_preview_active_;
   local_shm_.sink_active = false;
+  local_preview_active_ = false;
   if (emit_event && was_active && engine_observer_) {
     engine_observer_->OnVideoRenderStopped("local");
   }
@@ -2182,6 +2220,14 @@ VideoRenderInfo webrtc_engine::BuildVideoRenderInfo(
   if (channel == "local") {
     info.mode = local_video_mode_;
     info.dma_socket = local_dma_socket_;
+    if (!local_dma_socket_.empty()) {
+      // DMA 模式下没有 SHM 通道，尺寸回落到采集档位。
+      info.ready = local_preview_active_;
+      if (info.width == 0) {
+        info.width = capture_width_;
+        info.height = capture_height_;
+      }
+    }
   }
   return info;
 }
@@ -2202,7 +2248,18 @@ bool webrtc_engine::GetVideoRenderImpl(const std::string& channel) {
   ShmRenderState* state = (channel == "local")     ? &local_shm_
                           : (channel == "remote") ? &remote_shm_
                                                   : nullptr;
-  if (state == nullptr || !state->channel) {
+  if (state == nullptr) {
+    return false;
+  }
+  if (!state->channel) {
+    // DMA 模式的 local 通道没有 SHM 段，但渲染信息仍然有效。
+    if (channel == "local" && !local_dma_socket_.empty() &&
+        local_preview_active_) {
+      if (engine_observer_) {
+        engine_observer_->OnVideoRender(BuildVideoRenderInfo(*state, channel));
+      }
+      return true;
+    }
     return false;
   }
   if (engine_observer_) {
@@ -2255,7 +2312,7 @@ void webrtc_engine::OnVideoDevicesChangedImpl(
     RTC_LOG(LS_WARNING) << "Current video device removed: " << previous_current;
     // 统一走停止路径：空闲 local 预览也必须停 sink/释放 source，否则
     // sink_active 残留会让后续 video_on 跳过 EnsureLocalPreview。
-    if (video_enabled_ || video_source_ || local_shm_.sink_active) {
+    if (video_enabled_ || video_source_ || local_preview_active_) {
       VideoOffImpl();
     } else {
       StopCamera();

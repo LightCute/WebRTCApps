@@ -129,9 +129,9 @@ bool DmaBufSource::Open(const QString& socket_path) {
     return false;
   }
   sock_fd_ = sock;
-  pthread_mutex_lock(&ack_->mtx);
-  last_seq_ = ack_->latest_seq;
-  pthread_mutex_unlock(&ack_->mtx);
+  // DmaLatestSeq 内部处理 robust mutex 的 EOWNERDEAD：producer 崩溃时
+  // 不会把 reader 永远卡在锁上。
+  last_seq_ = DmaLatestSeq(ack_);
   fprintf(stderr, "DmaBufSource: consumer=%d slots=%u %ux%u stride=%u\n",
           consumer_id_, slots_, width_, height_, stride_);
   return true;
@@ -163,34 +163,47 @@ void DmaBufSource::Close() {
 }
 
 void DmaBufSource::run() {
-  if (!Open(socket_path_)) {
-    fprintf(stderr, "DmaBufSource: open %s failed\n",
-            socket_path_.toUtf8().constData());
-    running_ = false;
-    return;
+  int backoff_ms = 200;
+  while (running_) {
+    Close();
+    if (!Open(socket_path_)) {
+      if (!running_) break;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stats_.connected = false;
+      }
+      fprintf(stderr, "DmaBufSource: connect %s failed, retry in %dms\n",
+              socket_path_.toUtf8().constData(), backoff_ms);
+      std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+      backoff_ms = std::min(backoff_ms * 2, 2000);
+      continue;
+    }
+    backoff_ms = 200;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stats_.connected = true;
+      stats_.width = static_cast<int>(width_);
+      stats_.height = static_cast<int>(height_);
+    }
+    ReadFrames();
+    Close();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      stats_.connected = false;
+    }
+    if (!running_) break;
+    fprintf(stderr, "DmaBufSource: producer disconnected, reconnecting\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
   }
+  Close();
+  running_ = false;
+}
 
+void DmaBufSource::ReadFrames() {
   std::vector<uint8_t> argb(static_cast<size_t>(width_) * height_ * 4);
   const int uv_stride = stride_ / 2;
   while (running_) {
-    uint32_t seq = 0;
-    pthread_mutex_lock(&ack_->mtx);
-    while (running_ && ack_->latest_seq <= last_seq_) {
-      struct timespec ts;
-      clock_gettime(CLOCK_REALTIME, &ts);
-      ts.tv_nsec += 50 * 1000000;
-      if (ts.tv_nsec >= 1000000000) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000;
-      }
-      pthread_cond_timedwait(&ack_->cv, &ack_->mtx, &ts);
-    }
-    if (!running_) {
-      pthread_mutex_unlock(&ack_->mtx);
-      break;
-    }
-    seq = ack_->latest_seq;
-    pthread_mutex_unlock(&ack_->mtx);
+    // 先查 producer 存活：helper 退出时 recv 返回 0，交给外层重连。
     {
       char dummy;
       const ssize_t n =
@@ -200,7 +213,12 @@ void DmaBufSource::run() {
         break;
       }
     }
-    if (seq <= last_seq_) continue;
+    // 不用 pthread_cond_timedwait；直接轮询最新序号，配合 recv 探活。
+    const uint32_t seq = DmaLatestSeq(ack_);
+    if (seq <= last_seq_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      continue;
+    }
     last_seq_ = seq;
 
     const uint32_t frame_index = seq / 2 - 1;
@@ -235,22 +253,23 @@ void DmaBufSource::run() {
     cv_.notify_all();
     DmaAck(ack_, consumer_id_, seq);
   }
-
-  Close();
-  running_ = false;
 }
 
 bool DmaBufSource::TakeLatest(QImage* image, Stats* stats) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!has_new_ || !image) return false;
-  *image = latest_;
-  has_new_ = false;
-  displayed_++;
-  stats_.displayed_frames = displayed_;
-  stats_.stale = last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000;
+  const bool got = has_new_ && image != nullptr;
+  if (got) {
+    *image = latest_;
+    has_new_ = false;
+    displayed_++;
+    stats_.displayed_frames = displayed_;
+  }
+  // 即使没有新帧也要给出最新状态（UI 用来显示“重连中/无信号”）。
+  stats_.stale = !stats_.connected ||
+                 (last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000);
   stats_.stale_ms = last_frame_ms_ > 0
                         ? static_cast<int>(NowMs() - last_frame_ms_)
                         : 0;
   if (stats) *stats = stats_;
-  return true;
+  return got;
 }

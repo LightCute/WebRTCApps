@@ -38,6 +38,10 @@ void DmaFinishWrite(DmaAckBlock* ack, int slot, uint32_t seq);
 // Consumer side: mark a sequence as fully consumed.
 void DmaAck(DmaAckBlock* ack, int consumer_id, uint32_t seq);
 
+// 读取最新已发布序号。内部处理 robust mutex 的 EOWNERDEAD：
+// producer 崩溃后 reader 仍能拿到有效值并继续走断线重连。
+uint32_t DmaLatestSeq(DmaAckBlock* ack);
+
 }  // namespace webrtc_media
 
 #endif  // APPS_WEBRTC_CLIENT_MEDIA_GST_DMA_ACK_H_

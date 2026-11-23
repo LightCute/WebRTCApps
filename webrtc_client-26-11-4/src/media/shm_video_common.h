@@ -8,12 +8,15 @@
 
 namespace webrtc_media {
 
-// SHM ABI v2：单写者、多读者、最新帧语义。
+// SHM ABI v3：单写者、多读者、最新帧语义。
 // 改动布局/尺寸必须提升 kShmVersion。
+// v3：槽数 8→4、槽大小 4MB→8MB，覆盖 2592×1944 I420（7.2MB），
+//     单通道总内存仍为 32MB。ShmControl 内嵌 slot_mutexes[kShmSlots]，
+//     槽数变化改变了结构体布局，因此必须提升版本号。
 inline constexpr uint32_t kShmMagic = 0x57455631;  // "WEV1"（魔数沿用）
-inline constexpr uint32_t kShmVersion = 2;
-inline constexpr uint32_t kShmSlots = 8;
-inline constexpr uint32_t kShmSlotDataBytes = 4 * 1024 * 1024;  // 覆盖 1080p I420
+inline constexpr uint32_t kShmVersion = 3;
+inline constexpr uint32_t kShmSlots = 4;
+inline constexpr uint32_t kShmSlotDataBytes = 8 * 1024 * 1024;  // 覆盖 2592×1944 I420
 
 enum class ShmPixelFormat : uint8_t {
   kI420 = 0,

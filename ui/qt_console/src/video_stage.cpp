@@ -216,17 +216,25 @@ void VideoStage::ApplySources() {
             &remote_stats_);
   if (local_dma_socket_.isEmpty()) {
     if (local_dma_source_->isRunning()) local_dma_source_->Stop();
+    local_dma_active_socket_.clear();
     configure(local_source_, local_on_, local_shm_, &local_active_shm_,
               &local_stats_);
   } else {
     if (local_source_->isRunning()) local_source_->Stop();
     local_active_shm_.clear();
+    // 设备/档位切换会换 helper socket，必须重启到新地址。
+    if (local_dma_source_->isRunning() &&
+        local_dma_active_socket_ != local_dma_socket_) {
+      local_dma_source_->Stop();
+    }
     if (local_on_) {
       if (!local_dma_source_->isRunning()) {
         local_dma_source_->Start(local_dma_socket_);
+        local_dma_active_socket_ = local_dma_socket_;
       }
     } else if (local_dma_source_->isRunning()) {
       local_dma_source_->Stop();
+      local_dma_active_socket_.clear();
     }
   }
   const bool active = remote_source_->isRunning() ||
@@ -303,6 +311,9 @@ void VideoStage::UpdateOverlayText() {
   if (local_main) {
     text += local_dma_socket_.isEmpty() ? QStringLiteral(" · SHM")
                                         : QStringLiteral(" · DMA-BUF");
+    if (!local_dma_socket_.isEmpty() && !stats.connected) {
+      text += QStringLiteral(" · 重连中");
+    }
   }
   if (stats.attached && stats.width > 0) {
     text += QStringLiteral(" · %1×%2 · %3 fps")
@@ -388,16 +399,8 @@ void VideoStage::Tick() {
   pump(remote_source_, remote_view_, &remote_stats_, remote_on_);
   if (local_dma_socket_.isEmpty()) {
     pump(local_source_, local_view_, &local_stats_, local_on_);
-  } else if (local_on_ && !local_dma_source_->isRunning() &&
-             !local_shm_name_.isEmpty()) {
-    qWarning() << "VideoStage: DMA source failed, fallback to SHM";
-    local_dma_socket_.clear();
-    local_mode_ = QStringLiteral("shm");
-    local_shm_ = local_shm_name_;
-    ApplySources();
-    UpdateVisibility();
-    local_stats_ = ChannelStats{};
   } else if (local_on_ && local_dma_source_->isRunning()) {
+    // DMA 源自己负责重连；断开期间保留最后一帧并显示“重连中”。
     QImage image;
     DmaBufSource::Stats sample;
     const bool got = local_dma_source_->TakeLatest(&image, &sample);
@@ -413,6 +416,7 @@ void VideoStage::Tick() {
     local_stats_.frames = sample.displayed_frames;
     local_stats_.stale = sample.stale;
     local_stats_.staleMs = sample.stale_ms;
+    local_stats_.connected = sample.connected;
   } else {
     local_stats_ = ChannelStats{};
   }
