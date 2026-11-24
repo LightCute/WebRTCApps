@@ -101,6 +101,11 @@ void ScriptRunner::RunNext() {
       }
       continue;
     }
+    if (keyword == "closewindow") {
+      // 触发 MainWindow::closeEvent（黑盒验证“关窗停 daemon”）。
+      if (root_ != nullptr) root_->close();
+      continue;
+    }
     if (keyword == "screenshot") {
       if (rest.isEmpty() || !root_->grab().save(rest)) {
         Finish(4);

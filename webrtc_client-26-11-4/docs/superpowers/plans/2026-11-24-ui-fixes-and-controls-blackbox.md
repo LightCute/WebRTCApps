@@ -415,6 +415,18 @@ test/perf/perf_cross_params.py                  # srflx 取值
 已知小问题：`get_stats` 在诊断页点击时可能发 2 次（刷新栏 + 页面按钮各一次），
 用例按 ≥1 断言；后续可去重。
 
+**桌面图标 / 关窗停 daemon（方案 B，已完成）**：
+
+- UI 新增 `--quit-daemon-on-exit` / `WEBRTC_UI_QUIT_DAEMON=1`（默认关）：
+  `closeEvent` 先停重连、发 `quit`、最多等 1.5s，再关窗；
+- `closewindow` 脚本动词（黑盒测试用）；
+- `tst_main_window` 新增 4 个用例、`tst_script_runner` 1 个；
+  E2E `test/ui/call/ui_quit_on_exit_test.py`（8 checks：带开关/不带开关/通话中）；
+- 板卡 `deploy/board/wc_app.sh` + `wc-app.desktop`（单图标）：
+  单实例锁、启动 daemon + 前台 UI、UI 异常退出兜底停 daemon、日志轮转；
+- 真机验收：桌面图标可见，`gtk-launch wc-app` 启动成功，点击窗口 X 后
+  daemon/helper/socket/启动器全部退出（daemon 日志正常析构）。
+
 **最终回归**：QtTest 12 套件全绿（`tst_app_state` 39、`tst_main_window` 18、
 `tst_script_runner` 19、`tst_video_stage` 10，其余同前，共 196 项）；
 PC 本地四套件、PC↔板卡 relay/auto 四套件、板卡本地四套件全部通过。

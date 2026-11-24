@@ -75,6 +75,57 @@ VideoCanvasGL: GL renderer Mali-G610 (Panfrost)
 
 ---
 
+## 0.1 桌面图标一键启动（板卡真机）
+
+桌面上有 **「启动 WebRTC 通话」** 图标（`~/Desktop/WC-App.desktop`），双击即可：
+
+1. 启动 `webrtc_engine_main`（`/tmp/wc_app.sock`）；
+2. 等 socket 就绪后，前台启动 Wayland 下的 `qt_console --auto-connect`；
+3. **关闭 UI 窗口 = 停整套**：UI 先给 daemon 发 `quit`，等它退出后再关窗；
+4. 如果 UI 被 `kill -9`/崩溃，启动器在 UI 退出后兜底停 daemon、清 socket；
+5. 已经在运行时再点图标：只提示“已在运行”，不会起第二套。
+
+脚本与日志：
+
+```text
+/home/elf/wc_app/wc_app.sh        # 图标入口（单实例锁）
+/home/elf/wc_app/logs/daemon.log  # 后端日志（保留 5 份）
+/home/elf/wc_app/logs/ui.log      # UI 日志（保留 5 份）
+```
+
+手动/自动化运行时注意：`gtk-launch` 是同步阻塞的（会一直等应用退出），
+通过 SSH 验证时用：
+
+```bash
+setsid --fork env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+  XDG_RUNTIME_DIR=/run/user/1000 gtk-launch wc-app
+# 或直接：setsid --fork ./wc_app.sh >/tmp/wc_launch.out 2>&1 </dev/null
+```
+
+---
+
+## 0.2 本机（PC）桌面图标一键启动
+
+桌面上有 **「启动 WebRTC 通话（PC）」** 图标（`~/Desktop/wc-app-pc.desktop`），
+Exec 指向仓库内 `deploy/pc/wc_app.sh`：
+
+1. 启动 `out/webrtc_client_x64/webrtc_engine_main`（`/tmp/wc_app.sock`，
+   `--env_file=<项目>/.env`）；
+2. 前台运行 `apps/ui/qt_console/build/qt_console --auto-connect
+   --quit-daemon-on-exit`；
+3. 关闭窗口即停整套（UI 先发 `quit`，最多等 1.5s）；
+4. UI 被 `kill -9`/崩溃时，启动器兜底停 daemon；
+5. 已在运行时再点图标只提示“已在运行”。
+
+日志：`${XDG_STATE_HOME:-~/.local/state}/wc-app/logs/{daemon,ui}.log`（保留 5 份）。
+
+```bash
+# 终端等价启动（不要把常驻进程放在前台阻塞 SSH）
+setsid --fork ./deploy/pc/wc_app.sh >/tmp/wc_launch.out 2>&1 </dev/null
+```
+
+---
+
 ## 1. 部署目录与更新
 
 ### 1.1 目录

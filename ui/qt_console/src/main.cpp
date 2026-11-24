@@ -75,6 +75,15 @@ int main(int argc, char* argv[]) {
 
   const bool auto_connect = HasFlag(argc, argv, "auto-connect");
   const bool auto_register = HasFlag(argc, argv, "auto-register");
+  // 关闭窗口时先给 daemon 发 quit（板卡图标启动器使用）。CLI 优先于环境变量。
+  bool quit_on_exit = HasFlag(argc, argv, "quit-daemon-on-exit");
+  if (const char* env = std::getenv("WEBRTC_UI_QUIT_DAEMON")) {
+    const std::string value(env);
+    if (value == "1" || value == "true" || value == "on") {
+      quit_on_exit = true;
+    }
+  }
+  if (quit_on_exit) window.setQuitDaemonOnExit(true);
   const std::string script = ParseStr(argc, argv, "script", "");
 
   window.show();

@@ -3,7 +3,10 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QGuiApplication>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -722,6 +725,21 @@ void MainWindow::SaveSettings() {
 void MainWindow::closeEvent(QCloseEvent* event) {
   SaveSettings();
   if (!state_json_path_.isEmpty()) writeStateJson(state_json_path_);
+  if (quit_daemon_on_exit_ && backend_->isConnected()) {
+    // 关窗即停后端：先断开重连意图，避免 quit 之后又自动重连。
+    want_connected_ = false;
+    if (reconnect_timer_) reconnect_timer_->stop();
+    if (retry_countdown_timer_) retry_countdown_timer_->stop();
+    if (hydration_timer_) hydration_timer_->stop();
+    backend_->sendText(QStringLiteral("quit"));
+    // 等 daemon 退出（socket 断开）；最多 1.5s，超时也关窗。
+    QElapsedTimer timer;
+    timer.start();
+    while (backend_->isConnected() && timer.elapsed() < 1500) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+      QThread::msleep(10);
+    }
+  }
   backend_->disconnectFromDaemon();
   QMainWindow::closeEvent(event);
 }

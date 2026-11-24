@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=启动 WebRTC 通话（PC）
+Name[zh_CN]=启动 WebRTC 通话（PC）
+Comment=Start WebRTC daemon and console UI (PC)
+Comment[zh_CN]=启动后端与控制台界面；关闭窗口即停止后端
+Exec=/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/deploy/pc/wc_app.sh
+Icon=camera-web
+Terminal=false
+Categories=AudioVideo;Network;
+StartupNotify=true

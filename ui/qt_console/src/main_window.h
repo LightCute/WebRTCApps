@@ -45,6 +45,8 @@ class MainWindow : public QMainWindow {
   void StartAutoConnect();
   void StartAutoRegister();
   void setReconnectDelayMs(int ms) { reconnect_delay_ms_ = ms; }
+  // 关闭窗口时先给 daemon 发 quit 并等它退出（图标启动器使用）。
+  void setQuitDaemonOnExit(bool on) { quit_daemon_on_exit_ = on; }
   void setStateJsonPath(const QString& path);
   void setCommandLogPath(const QString& path);
   bool writeStateJson(const QString& path);
@@ -97,6 +99,7 @@ class MainWindow : public QMainWindow {
   bool auto_register_requested_ = false;
   bool auto_register_pending_ = false;
   bool want_connected_ = false;
+  bool quit_daemon_on_exit_ = false;
   bool roster_requested_ = false;
   QTimer* reconnect_timer_ = nullptr;
   QTimer* retry_countdown_timer_ = nullptr;

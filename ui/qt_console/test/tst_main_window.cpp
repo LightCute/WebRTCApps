@@ -39,11 +39,16 @@ class TestMainWindow : public QObject {
   void renderTogglesFlowIntoSnapshot();
   void profileSuccessReQueriesStatus();
   void commandResultLoggedAndDeduped();
+  void quitOnExitOff();
+  void quitOnExitOn();
+  void quitOnExitTimeout();
+  void quitOnExitDisconnected();
 
  private:
   bool Accept(int timeout_ms = 3000);
   QStringList ReadFor(int ms);
   bool ContainsCommand(const QStringList& lines, const QString& cmd) const;
+  int CountRaw(const QStringList& lines, const QString& line) const;
   void SendHydrationReplies();
 
   QString path_;
@@ -104,6 +109,15 @@ bool TestMainWindow::ContainsCommand(const QStringList& lines,
     if (obj.value("cmd").toString() == cmd) return true;
   }
   return false;
+}
+
+int TestMainWindow::CountRaw(const QStringList& lines,
+                             const QString& line) const {
+  int count = 0;
+  for (const QString& item : lines) {
+    if (item.trimmed() == line) ++count;
+  }
+  return count;
 }
 
 void TestMainWindow::SendHydrationReplies() {
@@ -245,6 +259,51 @@ void TestMainWindow::commandResultLoggedAndDeduped() {
     }
   }
   QVERIFY(failed);
+}
+
+void TestMainWindow::quitOnExitOff() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  window_->close();
+  const QStringList lines = ReadFor(400);
+  QCOMPARE(CountRaw(lines, QStringLiteral("quit")), 0);
+}
+
+void TestMainWindow::quitOnExitOn() {
+  window_->setQuitDaemonOnExit(true);
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  QElapsedTimer timer;
+  timer.start();
+  window_->close();
+  const qint64 elapsed = timer.elapsed();
+  const QStringList lines = ReadFor(300);
+  QCOMPARE(CountRaw(lines, QStringLiteral("quit")), 1);
+  QVERIFY(elapsed < 3000);
+  // 关闭后不得重连。
+  QTest::qWait(400);
+  QVERIFY(!server_.hasPendingConnections());
+}
+
+void TestMainWindow::quitOnExitTimeout() {
+  window_->setQuitDaemonOnExit(true);
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  QElapsedTimer timer;
+  timer.start();
+  window_->close();
+  const qint64 elapsed = timer.elapsed();
+  // 对端不主动断开：最多等 1.5s 左右也必须关窗。
+  QVERIFY(elapsed >= 1000);
+  QVERIFY(elapsed < 3200);
+}
+
+void TestMainWindow::quitOnExitDisconnected() {
+  window_->setQuitDaemonOnExit(true);
+  QElapsedTimer timer;
+  timer.start();
+  window_->close();
+  QVERIFY(timer.elapsed() < 1000);
 }
 
 void TestMainWindow::capabilitiesRequestedOncePerDevice() {

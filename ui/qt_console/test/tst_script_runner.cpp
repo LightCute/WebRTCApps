@@ -55,6 +55,7 @@ class TestScriptRunner : public QObject {
   void softexpectContinues();
   void expectEmptyValue();
   void expectUsesStateProvider();
+  void closewindowVerb();
 
  private:
   QString WriteScript(const QByteArray& body);
@@ -240,6 +241,18 @@ void TestScriptRunner::expectUsesStateProvider() {
   runner.start();
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
   QCOMPARE(spy.at(0).at(0).toInt(), 0);
+}
+
+void TestScriptRunner::closewindowVerb() {
+  ScriptRunner runner(client_, state_, root_);
+  QString error;
+  QVERIFY(root_->isVisible());
+  QVERIFY(runner.load(WriteScript("closewindow\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+  QVERIFY(!root_->isVisible());
 }
 
 void TestScriptRunner::screenshotWritesFile() {
