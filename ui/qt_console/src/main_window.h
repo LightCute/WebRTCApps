@@ -21,6 +21,9 @@ class QPushButton;
 class QTabWidget;
 class QTimer;
 class RawConsole;
+class RemoteAgent;
+class RemoteController;
+class RemoteDevicesPanel;
 class SessionBar;
 class VideoPanel;
 class AudioPanel;
@@ -70,6 +73,7 @@ class MainWindow : public QMainWindow {
   void ApplyState();
 
   void OnEvent(const QJsonObject& event);
+  void HandleRemoteEvent(const QJsonObject& event);
   void Hydrate();
   void BeginHydrationTracking();
   void FinishHydration();
@@ -94,6 +98,9 @@ class MainWindow : public QMainWindow {
   VideoPanel* video_panel_ = nullptr;
   AudioPanel* audio_panel_ = nullptr;
   DiagnosticsPanel* diagnostics_panel_ = nullptr;
+  RemoteDevicesPanel* remote_panel_ = nullptr;
+  RemoteController* remote_controller_ = nullptr;
+  RemoteAgent* remote_agent_ = nullptr;
   StatsController* stats_controller_ = nullptr;
   EventLogModel* log_model_ = nullptr;
   QListView* log_view_ = nullptr;
@@ -110,6 +117,8 @@ class MainWindow : public QMainWindow {
   bool auto_register_pending_ = false;
   bool want_connected_ = false;
   bool quit_daemon_on_exit_ = false;
+  bool remote_page_enabled_ = true;
+  bool remote_agent_enabled_ = false;
   bool compact_mode_ = false;
   bool log_visible_ = true;
   bool tabs_visible_ = true;

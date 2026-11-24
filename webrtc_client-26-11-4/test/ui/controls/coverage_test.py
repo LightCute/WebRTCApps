@@ -30,6 +30,7 @@ SUITES = {
     "video": "controls_video_test.py",
     "audio": "controls_audio_test.py",
     "diagnostics": "controls_diagnostics_test.py",
+    "remote": "controls_remote_test.py",
 }
 # 动态命名（VideoStage 的标签辅助函数）不在扫描范围。
 PATTERN = re.compile(r'setObjectName\(QStringLiteral\("([A-Za-z0-9_]+)"\)\)')

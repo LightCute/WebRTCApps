@@ -88,6 +88,8 @@ rotate "$LOG_DIR/ui.log"
 env XDG_RUNTIME_DIR="/run/user/$(id -u)" \
   QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY="$WAYLAND" \
   WEBRTC_UI_QUIT_DAEMON=1 \
+  WEBRTC_UI_REMOTE_AGENT=1 \
+  WEBRTC_UI_REMOTE_PAGE=0 \
   "$DIR/run_ui.sh" --auto-connect >>"$LOG_DIR/ui.log" 2>&1
 rc=$?
 notify "WebRTC 已退出" "退出码 $rc"

@@ -56,6 +56,12 @@ class TestAppState : public QObject {
   void videoDevicesRecordDefaultProfile();
   void lastActionFromCommandResult();
   void lastActionFromError();
+  void remoteSupportedAndPolicy();
+  void remoteDevicesParsed();
+  void remoteCapsBuildsProfiles();
+  void remoteStatusUpdatesDevice();
+  void remoteResultFailureRecordsError();
+  void remoteUnsupportedClearsDevices();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -633,6 +639,110 @@ void TestAppState::lastActionFromError() {
   QVERIFY(!last.value("ok").toBool());
   QCOMPARE(last.value("code").toString(), QStringLiteral("peer_offline"));
   QVERIFY(last.value("atMs").toDouble() > 0);
+}
+
+
+void TestAppState::remoteSupportedAndPolicy() {
+  AppState state;
+  state.setRemoteAgentEnabled(true);
+  state.apply(Ev(R"({"event":"remote_supported","supported":true,
+                    "allowed":false,"proto":1})"));
+  QJsonObject remote = Sub(state, "remote");
+  QCOMPARE(remote.value("supportedKnown").toBool(), true);
+  QCOMPARE(remote.value("supported").toBool(), true);
+  QCOMPARE(remote.value("permitted").toBool(), false);
+  state.apply(Ev(R"({"event":"remote_policy","allowed":false})"));
+  remote = Sub(state, "remote");
+  QCOMPARE(remote.value("agent").toObject().value("enabled").toBool(), true);
+  QCOMPARE(remote.value("agent").toObject().value("allowed").toBool(), false);
+}
+
+void TestAppState::remoteDevicesParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"remote_devices",
+    "video_devices":[{"id":"synthetic","name":"Synthetic","synthetic":true,
+                      "width":640,"height":480,"fps":30}],
+    "audio_in":[{"id":"mic-1","name":"USB MIC","available":"yes",
+                 "hardware_sample_rate":48000,"hardware_channels":2}],
+    "audio_out":[{"id":"spk-1","name":"Speaker","available":"yes",
+                  "default":true}],
+    "status":{"video_enabled":false,"video_device_id":"synthetic",
+              "video_device_name":"Synthetic","width":640,"height":480,
+              "fps":30,"audio_enabled":false}})")); 
+  QJsonObject remote = Sub(state, "remote");
+  QCOMPARE(remote.value("present").toBool(), true);
+  QCOMPARE(remote.value("videoDevices").toArray().size(), 1);
+  QCOMPARE(remote.value("audioIn").toArray().size(), 1);
+  QCOMPARE(remote.value("audioOut").toArray().size(), 1);
+  QCOMPARE(remote.value("status").toObject().value("videoDeviceId").toString(),
+           QStringLiteral("synthetic"));
+}
+
+void TestAppState::remoteCapsBuildsProfiles() {
+  AppState state;
+  state.apply(Ev(R"({"event":"remote_devices",
+    "video_devices":[{"id":"synthetic","name":"Synthetic"}],
+    "audio_in":[],"audio_out":[],
+    "status":{"video_device_id":"synthetic"}})"));
+  state.apply(Ev(R"({"event":"remote_caps","id":"synthetic","formats":[
+    {"pixel_format":"MJPG","sizes":[
+      {"width":640,"height":480,"fps":[30],"selectable":true},
+      {"width":1280,"height":720,"fps":[60],"selectable":false}]}]})"));
+  const QJsonObject remote = Sub(state, "remote");
+  QCOMPARE(remote.value("profiles").toArray().size(), 1);
+  const QJsonObject profile = remote.value("profiles").toArray().first().toObject();
+  QCOMPARE(profile.value("width").toInt(), 640);
+  QCOMPARE(profile.value("fps").toInt(), 30);
+}
+
+void TestAppState::remoteStatusUpdatesDevice() {
+  AppState state;
+  state.apply(Ev(R"({"event":"remote_status","video_enabled":true,
+    "video_device_id":"synthetic","video_device_name":"Synthetic",
+    "width":640,"height":480,"fps":30,"audio_enabled":true,
+    "audio_device_id":"mic-1","audio_device_name":"USB MIC",
+    "bitrate_kbps":800,"encode_fps":20,"degradation":"balanced",
+    "speaker_volume":55,"speaker_muted":true,"mic_muted":false,
+    "speaker_enabled":false,"aec":false,"ns":true,"agc":false})"));
+  const AppStateData& data = state.data();
+  QVERIFY(data.remote.status.videoEnabled);
+  QCOMPARE(data.remote.status.width, 640);
+  QCOMPARE(data.remote.status.audioInId, QStringLiteral("mic-1"));
+  QCOMPARE(data.remote.status.bitrateKbps, 800);
+  QCOMPARE(data.remote.status.encodeFps, 20);
+  QCOMPARE(data.remote.status.degradation, QStringLiteral("balanced"));
+  QCOMPARE(data.remote.status.speakerVolume, 55);
+  QVERIFY(data.remote.status.speakerMuted);
+  QVERIFY(!data.remote.status.speakerEnabled);
+  QVERIFY(!data.remote.status.aec);
+  QVERIFY(!data.remote.status.agc);
+  const QJsonObject remote = Sub(state, "remote");
+  QCOMPARE(remote.value("status").toObject().value("bitrateKbps").toInt(),
+           800);
+}
+
+void TestAppState::remoteResultFailureRecordsError() {
+  AppState state;
+  state.apply(Ev(R"({"event":"remote_control.result","cmd":"remote_video_on",
+                    "ok":false,"code":"denied","msg":"disabled"})"));
+  QVERIFY(state.data().lastError.contains(QStringLiteral("denied")));
+  const QJsonObject last = Sub(state, "actions").value("last").toObject();
+  QCOMPARE(last.value("command").toString(), QStringLiteral("remote_video_on"));
+  QCOMPARE(last.value("channel").toString(), QStringLiteral("remote"));
+  QVERIFY(!last.value("ok").toBool());
+}
+
+void TestAppState::remoteUnsupportedClearsDevices() {
+  AppState state;
+  state.apply(Ev(R"({"event":"remote_devices",
+    "video_devices":[{"id":"synthetic"}],"audio_in":[],"audio_out":[],
+    "status":{"video_device_id":"synthetic"}})"));
+  state.apply(Ev(R"({"event":"remote_supported","supported":false,
+                    "reason":"no_agent"})"));
+  const QJsonObject remote = Sub(state, "remote");
+  QCOMPARE(remote.value("supported").toBool(), false);
+  QCOMPARE(remote.value("present").toBool(), false);
+  QCOMPARE(remote.value("videoDevices").toArray().size(), 0);
 }
 
 QTEST_MAIN(TestAppState)

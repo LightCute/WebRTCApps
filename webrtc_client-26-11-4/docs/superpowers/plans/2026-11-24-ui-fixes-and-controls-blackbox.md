@@ -427,6 +427,22 @@ test/perf/perf_cross_params.py                  # srflx 取值
 - 真机验收：桌面图标可见，`gtk-launch wc-app` 启动成功，点击窗口 X 后
   daemon/helper/socket/启动器全部退出（daemon 日志正常析构）。
 
+**板卡小屏 1024×600 适配 + 面板收起（2026-11-24）**：
+
+- 板卡实际显示：DSI-1 1024×600（横屏，HDMI/DP 断开）；
+- `setCompactMode`（<1280×800 自动，`--compact`/`WEBRTC_UI_COMPACT=1` 可强制）：
+  窗口不超屏、分栏 52/48、底部 100–150px、Tab 页套 `QScrollArea`、
+  视频状态文字换行、日志字号 11px；
+- 会话栏新增「日志」「配置」按钮（F9/F10）：
+  板卡紧凑模式**默认两个都收起（视频满屏）**，PC 默认展开；每次启动恢复默认；
+  收起/展开恢复 Splitter 尺寸，不影响采集/通话；
+- 快照新增 `ui.compact/logVisible/tabsVisible/windowWidth/Height/screenWidth/Height`；
+- 测试：`tst_main_window` 27（新增紧凑布局、面板切换、默认值、快捷键）；
+  E2E `ui_panes_toggle_test.py` 9 checks；
+- 板卡真机截图：默认（视频满屏）/ 仅配置页 / 配置+日志；S4 在紧凑布局下
+  通过（画布 527×374，本地 720p DMA、远端 640，Mali GL）；
+- 板卡四控件套件在紧凑默认（面板收起）下全部通过。
+
 **最终回归**：QtTest 12 套件全绿（`tst_app_state` 39、`tst_main_window` 18、
 `tst_script_runner` 19、`tst_video_stage` 10，其余同前，共 196 项）；
 PC 本地四套件、PC↔板卡 relay/auto 四套件、板卡本地四套件全部通过。

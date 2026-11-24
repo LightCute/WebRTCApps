@@ -58,6 +58,12 @@ void BackendClient::setJsonSupported(bool supported) {
 }
 
 bool BackendClient::sendCommand(const QString& cmd, const QVariantMap& params) {
+  return sendCommand(cmd, params, nullptr);
+}
+
+bool BackendClient::sendCommand(const QString& cmd, const QVariantMap& params,
+                                int* out_id) {
+  if (out_id != nullptr) *out_id = -1;
   if (!isConnected()) return false;
   if (json_supported_) {
     QJsonObject object;
@@ -73,6 +79,7 @@ bool BackendClient::sendCommand(const QString& cmd, const QVariantMap& params) {
     const bool ok = socket_.write(line) == line.size();
     socket_.flush();
     if (ok) {
+      if (out_id != nullptr) *out_id = id;
       LogCommand(QStringLiteral("json"), cmd,
                  QJsonObject::fromVariantMap(params),
                  QString::fromUtf8(line).trimmed(), id);
@@ -86,6 +93,11 @@ bool BackendClient::sendCommand(const QString& cmd, const QVariantMap& params) {
     return false;
   }
   return sendText(text);
+}
+
+bool BackendClient::Send(const QString& cmd, const QVariantMap& params,
+                         int* out_id) {
+  return sendCommand(cmd, params, out_id);
 }
 
 bool BackendClient::sendText(const QString& line) {

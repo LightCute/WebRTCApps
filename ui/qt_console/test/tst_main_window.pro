@@ -24,6 +24,10 @@ SOURCES += \
     $$PWD/../src/panels/audio_panel.cpp \
     $$PWD/../src/panels/diagnostics_panel.cpp \
     $$PWD/../src/panels/diagnostics_pages.cpp \
+    $$PWD/../src/panels/remote_devices_panel.cpp \
+    $$PWD/../src/remote/remote_protocol.cpp \
+    $$PWD/../src/remote/remote_controller.cpp \
+    $$PWD/../src/remote/remote_agent.cpp \
     $$PWD/../src/sparkline.cpp \
     $$PWD/../src/stats_controller.cpp
 
@@ -42,5 +46,9 @@ HEADERS += \
     $$PWD/../src/panels/audio_panel.h \
     $$PWD/../src/panels/diagnostics_panel.h \
     $$PWD/../src/panels/diagnostics_pages.h \
+    $$PWD/../src/panels/remote_devices_panel.h \
+    $$PWD/../src/remote/remote_protocol.h \
+    $$PWD/../src/remote/remote_controller.h \
+    $$PWD/../src/remote/remote_agent.h \
     $$PWD/../src/sparkline.h \
     $$PWD/../src/stats_controller.h

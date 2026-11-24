@@ -1,6 +1,7 @@
 #ifndef QT_CONSOLE_APP_STATE_H_
 #define QT_CONSOLE_APP_STATE_H_
 
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -181,6 +182,72 @@ struct ActionInfo {
   qint64 atMs = 0;
 };
 
+// ===== 远端设备控制（PC controller / 板卡 agent）=====
+struct RemoteDeviceInfo {
+  QString id;
+  QString name;
+  bool synthetic = false;
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+};
+
+struct RemoteAudioDevice {
+  QString id;
+  QString name;
+  QString availability = QStringLiteral("unknown");
+  int hardwareSampleRate = 0;
+  int hardwareChannels = 0;
+  bool isDefault = false;
+};
+
+struct RemoteStatusInfo {
+  bool videoEnabled = false;
+  QString videoDeviceId;
+  QString videoDeviceName;
+  int width = 0;
+  int height = 0;
+  int fps = 0;
+  bool audioEnabled = false;
+  QString audioInId;
+  QString audioInName;
+  QString audioOutId;
+  QString audioOutName;
+  int bitrateKbps = 0;
+  int encodeFps = 0;
+  QString degradation;
+  int speakerVolume = 0;
+  bool speakerMuted = false;
+  bool micMuted = false;
+  bool speakerEnabled = true;
+  bool aec = true;
+  bool ns = true;
+  bool agc = true;
+};
+
+struct RemoteInfo {
+  bool supportedKnown = false;
+  bool supported = false;
+  // 对端允许开关（hello 回执里的 allowed）。
+  bool permitted = true;
+  bool present = false;
+  QString reason;
+  RemoteStatusInfo status;
+  QVector<RemoteDeviceInfo> videoDevices;
+  QHash<QString, QVector<VideoProfileOption>> capsById;
+  QVector<VideoProfileOption> profiles;
+  QString profilesDeviceId;
+  QVector<RemoteAudioDevice> audioIn;
+  QVector<RemoteAudioDevice> audioOut;
+  bool lastOk = true;
+  QString lastCmd;
+  QString lastCode;
+  QString lastMsg;
+  // 本机 agent 状态（板卡）。
+  bool agentEnabled = false;
+  bool agentAllowed = true;
+};
+
 struct AppStateData {
   // 连接 / 信令
   bool socketConnected = false;
@@ -300,6 +367,8 @@ struct AppStateData {
   QString lastError;
   ActionInfo lastAction;
   QVector<ActionInfo> recentActions;  // 最近 20 条，供黑盒回溯
+
+  RemoteInfo remote;
 };
 
 // 事件归约出的唯一状态。面板只读它，不直接解析事件。
@@ -316,6 +385,8 @@ class AppState : public QObject {
   void setOutgoingCallPeer(int peer_id);
   // 后端 IPC 链路状态（由 MainWindow 维护），同时驱动连接页状态条。
   void setBackendLink(const QString& link, int attempt = 0, int in_ms = 0);
+  // 本机是否启用远端控制 agent（决定诊断页是否显示允许开关）。
+  void setRemoteAgentEnabled(bool enabled);
 
  signals:
   void changed();

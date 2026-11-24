@@ -30,7 +30,11 @@ SOURCES += \
     $$PWD/src/panels/video_panel.cpp \
     $$PWD/src/panels/audio_panel.cpp \
     $$PWD/src/panels/diagnostics_panel.cpp \
-    $$PWD/src/panels/diagnostics_pages.cpp
+    $$PWD/src/panels/diagnostics_pages.cpp \
+    $$PWD/src/panels/remote_devices_panel.cpp \
+    $$PWD/src/remote/remote_protocol.cpp \
+    $$PWD/src/remote/remote_controller.cpp \
+    $$PWD/src/remote/remote_agent.cpp
 
 HEADERS += \
     $$PWD/src/main_window.h \
@@ -50,7 +54,11 @@ HEADERS += \
     $$PWD/src/panels/video_panel.h \
     $$PWD/src/panels/audio_panel.h \
     $$PWD/src/panels/diagnostics_panel.h \
-    $$PWD/src/panels/diagnostics_pages.h
+    $$PWD/src/panels/diagnostics_pages.h \
+    $$PWD/src/panels/remote_devices_panel.h \
+    $$PWD/src/remote/remote_protocol.h \
+    $$PWD/src/remote/remote_controller.h \
+    $$PWD/src/remote/remote_agent.h
 
 # 板卡运行时是 Ubuntu Qt + Mesa Panfrost；buildroot sysroot 的 Mali 库
 # （libmali-g610-x11）会在全局符号表里劫持 EGL，导致 wayland-egl 初始化失败。

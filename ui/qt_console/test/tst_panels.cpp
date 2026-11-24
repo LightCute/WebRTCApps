@@ -13,6 +13,7 @@
 #include "app_state.h"
 #include "panels/audio_panel.h"
 #include "panels/connection_panel.h"
+#include "panels/remote_devices_panel.h"
 #include "panels/video_panel.h"
 #include "session_bar.h"
 
@@ -74,6 +75,13 @@ class TestPanels : public QObject {
   void audioPanelAdmWarning();
   void audioPanelHasNoRefreshButton();
   void connectionPanelDcSendRequiresOpen();
+  void remotePanelGating();
+  void remotePanelPopulatesDevices();
+  void remotePanelDeviceChangeRequestsCaps();
+  void remotePanelApplyProfile();
+  void remotePanelToggleSendsOnOff();
+  void remotePanelRefreshSendsQueries();
+  void remotePanelExtendedControls();
 };
 
 void TestPanels::sessionBarOnlyLinkControls() {
@@ -798,6 +806,228 @@ void TestPanels::connectionPanelDcSendRequiresOpen() {
   state.dcOpen = true;
   panel.applyState(state);
   QVERIFY(send->isEnabled());
+}
+
+
+namespace {
+
+AppStateData RemoteReadyState() {
+  AppStateData state;
+  state.inCall = true;
+  state.dcOpen = true;
+  state.remote.supportedKnown = true;
+  state.remote.supported = true;
+  state.remote.permitted = true;
+  RemoteDeviceInfo first;
+  first.id = QStringLiteral("synthetic");
+  first.name = QStringLiteral("Synthetic");
+  RemoteDeviceInfo second;
+  second.id = QStringLiteral("v4l2:x");
+  second.name = QStringLiteral("USB Camera");
+  state.remote.videoDevices = {first, second};
+  state.remote.status.videoDeviceId = QStringLiteral("synthetic");
+  state.remote.status.videoDeviceName = QStringLiteral("Synthetic");
+  state.remote.status.width = 640;
+  state.remote.status.height = 480;
+  state.remote.status.fps = 30;
+  state.remote.capsById[QStringLiteral("synthetic")] = {
+      {640, 480, 30}, {1280, 720, 60}};
+  state.remote.profiles = state.remote.capsById.value(
+      QStringLiteral("synthetic"));
+  RemoteAudioDevice mic;
+  mic.id = QStringLiteral("mic-1");
+  mic.name = QStringLiteral("USB MIC");
+  mic.availability = QStringLiteral("yes");
+  state.remote.audioIn = {mic};
+  state.remote.status.audioInId = QStringLiteral("mic-1");
+  RemoteAudioDevice speaker;
+  speaker.id = QStringLiteral("spk-1");
+  speaker.name = QStringLiteral("Speaker");
+  speaker.isDefault = true;
+  state.remote.audioOut = {speaker};
+  state.remote.status.audioOutId = QStringLiteral("spk-1");
+  return state;
+}
+
+}  // namespace
+
+void TestPanels::remotePanelGating() {
+  RemoteDevicesPanel panel;
+  AppStateData state;
+  panel.applyState(state);
+  auto* toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteVideoToggle"));
+  QVERIFY(toggle != nullptr);
+  QVERIFY(!toggle->isEnabled());
+
+  state = RemoteReadyState();
+  state.dcOpen = false;
+  panel.applyState(state);
+  QVERIFY(!toggle->isEnabled());
+
+  state.dcOpen = true;
+  panel.applyState(state);
+  QVERIFY(toggle->isEnabled());
+
+  state.remote.permitted = false;
+  panel.applyState(state);
+  QVERIFY(!toggle->isEnabled());
+}
+
+void TestPanels::remotePanelPopulatesDevices() {
+  RemoteDevicesPanel panel;
+  panel.applyState(RemoteReadyState());
+  auto* device =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoDeviceCombo"));
+  auto* profile =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoProfileCombo"));
+  auto* video_toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteVideoToggle"));
+  QVERIFY(device && profile && video_toggle);
+  QCOMPARE(device->count(), 2);
+  QCOMPARE(device->currentData().toString(), QStringLiteral("synthetic"));
+  QCOMPARE(profile->count(), 2);
+  QCOMPARE(video_toggle->text(), QStringLiteral("开启视频"));
+
+  AppStateData state = RemoteReadyState();
+  state.remote.status.videoEnabled = true;
+  panel.applyState(state);
+  QCOMPARE(video_toggle->text(), QStringLiteral("关闭视频"));
+}
+
+void TestPanels::remotePanelDeviceChangeRequestsCaps() {
+  RemoteDevicesPanel panel;
+  panel.applyState(RemoteReadyState());
+  QSignalSpy spy(&panel, &RemoteDevicesPanel::remoteRequested);
+  auto* device =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoDeviceCombo"));
+  device->setCurrentIndex(1);
+  QCOMPARE(spy.count(), 2);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("video.device"));
+  QCOMPARE(spy.at(0).at(1).toMap().value("id").toString(),
+           QStringLiteral("v4l2:x"));
+  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("video.caps"));
+}
+
+void TestPanels::remotePanelApplyProfile() {
+  RemoteDevicesPanel panel;
+  panel.applyState(RemoteReadyState());
+  QSignalSpy spy(&panel, &RemoteDevicesPanel::remoteRequested);
+  auto* profile =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoProfileCombo"));
+  auto* apply =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteVideoApply"));
+  profile->setCurrentIndex(1);
+  apply->click();
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("video.profile"));
+  const QVariantMap params = spy.at(0).at(1).toMap();
+  QCOMPARE(params.value("width").toInt(), 1280);
+  QCOMPARE(params.value("height").toInt(), 720);
+  QCOMPARE(params.value("fps").toInt(), 60);
+}
+
+void TestPanels::remotePanelToggleSendsOnOff() {
+  RemoteDevicesPanel panel;
+  AppStateData state = RemoteReadyState();
+  panel.applyState(state);
+  QSignalSpy spy(&panel, &RemoteDevicesPanel::remoteRequested);
+  auto* video_toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteVideoToggle"));
+  auto* audio_toggle =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteAudioToggle"));
+  video_toggle->click();
+  audio_toggle->click();
+  QCOMPARE(spy.count(), 2);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("video.on"));
+  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("audio.on"));
+
+  state.remote.status.videoEnabled = true;
+  state.remote.status.audioEnabled = true;
+  panel.applyState(state);
+  spy.clear();
+  video_toggle->click();
+  audio_toggle->click();
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("video.off"));
+  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("audio.off"));
+}
+
+void TestPanels::remotePanelRefreshSendsQueries() {
+  RemoteDevicesPanel panel;
+  panel.applyState(RemoteReadyState());
+  QSignalSpy spy(&panel, &RemoteDevicesPanel::remoteRequested);
+  auto* refresh =
+      panel.findChild<QPushButton*>(QStringLiteral("remoteRefreshButton"));
+  refresh->click();
+  QCOMPARE(spy.count(), 2);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("list"));
+  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("status"));
+}
+
+
+void TestPanels::remotePanelExtendedControls() {
+  RemoteDevicesPanel panel;
+  AppStateData state = RemoteReadyState();
+  state.remote.status.bitrateKbps = 800;
+  state.remote.status.encodeFps = 20;
+  state.remote.status.degradation = QStringLiteral("balanced");
+  state.remote.status.speakerVolume = 55;
+  state.remote.status.speakerMuted = true;
+  state.remote.status.micMuted = false;
+  state.remote.status.speakerEnabled = false;
+  state.remote.status.aec = false;
+  state.remote.status.ns = true;
+  state.remote.status.agc = false;
+  panel.applyState(state);
+
+  auto* bitrate = panel.findChild<QSpinBox*>(
+      QStringLiteral("remoteBitrateSpin"));
+  auto* fps = panel.findChild<QSpinBox*>(
+      QStringLiteral("remoteFramerateSpin"));
+  auto* volume = panel.findChild<QSlider*>(
+      QStringLiteral("remoteVolumeSlider"));
+  auto* mic_mute = panel.findChild<QCheckBox*>(
+      QStringLiteral("remoteMicMuteCheck"));
+  auto* power = panel.findChild<QCheckBox*>(
+      QStringLiteral("remoteSpeakerPowerCheck"));
+  auto* aec = panel.findChild<QCheckBox*>(
+      QStringLiteral("remoteAecCheck"));
+  QVERIFY(bitrate && fps && volume && mic_mute && power && aec);
+  QCOMPARE(bitrate->value(), 800);
+  QCOMPARE(fps->value(), 20);
+  QCOMPARE(volume->value(), 55);
+  QVERIFY(!mic_mute->isChecked());
+  QVERIFY(!power->isChecked());
+  QVERIFY(!aec->isChecked());
+
+  QSignalSpy spy(&panel, &RemoteDevicesPanel::remoteRequested);
+  panel.findChild<QPushButton*>(QStringLiteral("remoteBitrateApply"))->click();
+  panel.findChild<QPushButton*>(QStringLiteral("remoteFramerateApply"))->click();
+  panel.findChild<QPushButton*>(
+      QStringLiteral("remoteDegradationApply"))->click();
+  panel.findChild<QPushButton*>(
+      QStringLiteral("remoteKeyframeButton"))->click();
+  panel.findChild<QPushButton*>(QStringLiteral("remoteVolumeApply"))->click();
+  mic_mute->click();
+  power->click();
+  aec->click();
+
+  QCOMPARE(spy.count(), 8);
+  QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("video.bitrate"));
+  QCOMPARE(spy.at(0).at(1).toMap().value("kbps").toInt(), 800);
+  QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("video.framerate"));
+  QCOMPARE(spy.at(2).at(0).toString(), QStringLiteral("video.degradation"));
+  QCOMPARE(spy.at(2).at(1).toMap().value("mode").toString(),
+           QStringLiteral("balanced"));
+  QCOMPARE(spy.at(3).at(0).toString(), QStringLiteral("video.keyframe"));
+  QCOMPARE(spy.at(4).at(0).toString(), QStringLiteral("audio.volume"));
+  QCOMPARE(spy.at(4).at(1).toMap().value("percent").toInt(), 55);
+  QCOMPARE(spy.at(5).at(0).toString(), QStringLiteral("audio.mic_mute"));
+  QCOMPARE(spy.at(5).at(1).toMap().value("on").toBool(), true);
+  QCOMPARE(spy.at(6).at(0).toString(), QStringLiteral("audio.speaker_power"));
+  QCOMPARE(spy.at(7).at(0).toString(), QStringLiteral("audio.processing"));
+  QCOMPARE(spy.at(7).at(1).toMap().value("flag").toString(),
+           QStringLiteral("aec"));
 }
 
 QTEST_MAIN(TestPanels)

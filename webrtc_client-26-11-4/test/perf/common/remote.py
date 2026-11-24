@@ -199,10 +199,13 @@ class RemoteDaemon:
 class RemoteUi:
     """在板卡上以 elf + offscreen 运行 qt_console。"""
 
-    def __init__(self, name, socket_path, ssh=None):
+    def __init__(self, name, socket_path, ssh=None, env_extra=None,
+                 auto_connect=False):
         self.name = name
         self.socket_path = socket_path
         self.ssh = ssh or Ssh()
+        self.env_extra = dict(env_extra or {})
+        self.auto_connect = auto_connect
         self.base = "/tmp/wc_cross_ui_%s" % name
         self.state_path = self.base + "_state.json"
         self.command_path = self.base + "_commands.jsonl"
@@ -217,17 +220,21 @@ class RemoteUi:
             local = f.name
         try:
             self.ssh.put(local, self.script_path)
+            self.ssh.check("chmod 644 %s" % self.script_path)
         finally:
             os.unlink(local)
         self.ssh.check("rm -f %s %s" % (self.state_path, self.command_path))
+        extra = "".join(" %s=%s" % (k, v)
+                        for k, v in self.env_extra.items())
+        auto = " --auto-connect" if self.auto_connect else ""
         cmd = (
             "setsid runuser -u %s -- env XDG_RUNTIME_DIR=%s "
-            "QT_QPA_PLATFORM=offscreen %s --socket %s --script %s "
-            "--state-json %s --command-log %s --exit-after-ms %d "
+            "QT_QPA_PLATFORM=offscreen%s %s --socket %s --script %s "
+            "--state-json %s --command-log %s --exit-after-ms %d%s "
             ">/tmp/%s.stdout 2>&1 < /dev/null & echo $!"
-            % (BOARD_ELF, BOARD_RUNTIME, BOARD_UI, self.socket_path,
+            % (BOARD_ELF, BOARD_RUNTIME, extra, BOARD_UI, self.socket_path,
                self.script_path, self.state_path, self.command_path,
-               exit_after_ms, self.name))
+               exit_after_ms, auto, self.name))
         out = self.ssh.check(cmd).strip()
         self.pid = int(out or 0)
         return self

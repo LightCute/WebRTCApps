@@ -9,6 +9,7 @@
 #include "app_state.h"
 
 class DiagPage;
+class QCheckBox;
 class QLabel;
 class QStackedWidget;
 class StatsController;
@@ -59,6 +60,7 @@ class DiagnosticsPanel : public QWidget {
 
  signals:
   void commandRequested(const QString& cmd, const QVariantMap& params);
+  void remoteAllowedChanged(bool allowed);
 
  private:
   void SetPage(int index);
@@ -66,6 +68,9 @@ class DiagnosticsPanel : public QWidget {
 
   QLabel* last_error_ = nullptr;
   QLabel* snapshot_at_ = nullptr;
+  QWidget* remote_allow_row_ = nullptr;
+  QCheckBox* remote_allow_ = nullptr;
+  bool syncing_allow_ = false;
   QVector<DiagRailCard*> cards_;
   QVector<DiagPage*> pages_;
   QStackedWidget* stack_ = nullptr;

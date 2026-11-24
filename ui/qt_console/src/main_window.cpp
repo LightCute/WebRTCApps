@@ -34,15 +34,39 @@
 #include "panels/audio_panel.h"
 #include "panels/connection_panel.h"
 #include "panels/diagnostics_panel.h"
+#include "panels/remote_devices_panel.h"
 #include "panels/video_panel.h"
 #include "raw_console.h"
+#include "remote/remote_agent.h"
+#include "remote/remote_controller.h"
 #include "session_bar.h"
 #include "stats_controller.h"
 #include "video_stage.h"
 
+namespace {
+
+bool EnvFlag(const char* name, bool fallback) {
+  const QByteArray value = qgetenv(name).trimmed().toLower();
+  if (value.isEmpty()) return fallback;
+  if (value == "1" || value == "true" || value == "on") return true;
+  if (value == "0" || value == "false" || value == "off") return false;
+  return fallback;
+}
+
+}  // namespace
+
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+  remote_page_enabled_ = EnvFlag("WEBRTC_UI_REMOTE_PAGE", true);
+  remote_agent_enabled_ = EnvFlag("WEBRTC_UI_REMOTE_AGENT", false);
   backend_ = new BackendClient(this);
   app_state_ = new AppState(this);
+  if (remote_page_enabled_) {
+    remote_controller_ = new RemoteController(backend_, this);
+  }
+  if (remote_agent_enabled_) {
+    remote_agent_ = new RemoteAgent(backend_, app_state_, this);
+  }
+  app_state_->setRemoteAgentEnabled(remote_agent_enabled_);
   log_model_ = new EventLogModel(this);
   log_model_->setObjectName(QStringLiteral("eventLogModel"));
   stats_controller_ = new StatsController(this);
@@ -89,6 +113,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setMinimumSize(640, 480);
   BuildUi();
   ConnectSignals();
+  if (remote_agent_ != nullptr &&
+      !EnvFlag("WEBRTC_UI_REMOTE_ALLOW", true)) {
+    remote_agent_->SetAllowed(false);
+  }
   auto* log_shortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
   connect(log_shortcut, &QShortcut::activated, this,
           [this] { SetLogPaneVisible(!log_visible_); });
@@ -173,6 +201,14 @@ void MainWindow::BuildTabs() {
   diagnostics_panel_ = new DiagnosticsPanel(stats_controller_, tabs_);
   diagnostics_panel_->setObjectName(QStringLiteral("diagnosticsTab"));
   tabs_->addTab(diagnostics_panel_, QStringLiteral("诊断"));
+
+  // 远端设备页只给 PC；板卡通过 WEBRTC_UI_REMOTE_PAGE=0 隐藏，
+  // 但 agent 逻辑仍常驻。追加在最后，避免改变现有页签索引。
+  if (remote_page_enabled_) {
+    remote_panel_ = new RemoteDevicesPanel(tabs_);
+    remote_panel_->setObjectName(QStringLiteral("remoteDevicesPanel"));
+    add_scrolled(remote_panel_, QStringLiteral("远端设备"));
+  }
 }
 
 void MainWindow::BuildBottomPane(QVBoxLayout* layout) {
@@ -226,6 +262,8 @@ void MainWindow::ConnectSignals() {
     QJsonObject event;
     event["event"] = "ipc.disconnected";
     app_state_->apply(event);
+    if (remote_controller_ != nullptr) remote_controller_->OnDcClosed();
+    if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(false);
     stats_controller_->OnDisconnected();
     roster_requested_ = false;
     hydration_timer_->stop();
@@ -306,6 +344,24 @@ void MainWindow::ConnectSignals() {
           [this](const QString& cmd, const QVariantMap& params) {
             SendCommand(cmd, params);
           });
+  connect(diagnostics_panel_, &DiagnosticsPanel::remoteAllowedChanged, this,
+          [this](bool allowed) {
+            if (remote_agent_) remote_agent_->SetAllowed(allowed);
+          });
+  if (remote_panel_ != nullptr && remote_controller_ != nullptr) {
+    connect(remote_panel_, &RemoteDevicesPanel::remoteRequested, this,
+            [this](const QString& op, const QVariantMap& params) {
+              remote_controller_->Request(op, params);
+            });
+  }
+  if (remote_controller_ != nullptr) {
+    connect(remote_controller_, &RemoteController::eventReceived, this,
+            &MainWindow::HandleRemoteEvent);
+  }
+  if (remote_agent_ != nullptr) {
+    connect(remote_agent_, &RemoteAgent::eventReceived, this,
+            &MainWindow::HandleRemoteEvent);
+  }
   connect(video_stage_, &VideoStage::copyRequested, this,
           [this](const QString& text) {
             QGuiApplication::clipboard()->setText(text);
@@ -329,6 +385,10 @@ void MainWindow::ConnectSignals() {
       SendCommand(QStringLiteral("get_audio_config"));
     } else if (index == 3) {
       diagnostics_panel_->RefreshAll();
+    } else if (index == 4 && remote_controller_ != nullptr) {
+      remote_controller_->EnsureHandshake();
+      remote_controller_->Request(QStringLiteral("list"));
+      remote_controller_->Request(QStringLiteral("status"));
     }
   });
 
@@ -350,6 +410,29 @@ void MainWindow::ConnectSignals() {
 
 void MainWindow::OnEvent(const QJsonObject& event) {
   const QString name = event.value("event").toString();
+  // rc 协议消息优先消费，不进入聊天日志；普通 data_channel_msg 原样处理。
+  if (name == "data_channel_msg") {
+    const QString text = event.value("text").toString();
+    if (remote_controller_ != nullptr &&
+        remote_controller_->HandleDcMessage(text)) {
+      return;
+    }
+    if (remote_agent_ != nullptr && remote_agent_->HandleDcMessage(text)) {
+      return;
+    }
+  }
+  if (name == "command.result") {
+    const int ipc_id = event.value("id").toInt(-1);
+    const bool internal =
+        (remote_controller_ != nullptr &&
+         remote_controller_->IsInternalIpcId(ipc_id)) ||
+        (remote_agent_ != nullptr && remote_agent_->IsInternalIpcId(ipc_id));
+    if (internal) {
+      // agent 仍需消费自己的 command.result；但不写入用户可见的 actions。
+      if (remote_agent_ != nullptr) remote_agent_->OnBackendEvent(event);
+      return;
+    }
+  }
   if (name == "ipc.connected") {
     backend_->setJsonSupported(event.value("json").toBool(false));
     raw_console_->setJsonEnabled(backend_->jsonSupported());
@@ -364,6 +447,18 @@ void MainWindow::OnEvent(const QJsonObject& event) {
   }
   log_model_->append(event);
   app_state_->apply(event);
+  if (name == "data_channel.state") {
+    const bool open =
+        event.value("state").toString() == QStringLiteral("open");
+    if (remote_controller_ != nullptr) remote_controller_->SetDcOpen(open);
+    if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(open);
+  }
+  if (name == "peer_connection_status") {
+    const bool open = app_state_->data().dcOpen;
+    if (remote_controller_ != nullptr) remote_controller_->SetDcOpen(open);
+    if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(open);
+  }
+  if (remote_agent_ != nullptr) remote_agent_->OnBackendEvent(event);
   stats_controller_->OnEvent(event);
   if (name == "command.result") {
     // 统一给每条命令一条可见的成功/失败反馈（黑盒按日志着色断言）。
@@ -608,6 +703,31 @@ void MainWindow::AppendLocalLog(const QString& event, const QString& msg) {
   log_model_->append(object);
 }
 
+void MainWindow::HandleRemoteEvent(const QJsonObject& event) {
+  const QString name = event.value("event").toString();
+  if (name == "remote_control.result") {
+    const bool ok = event.value("ok").toBool(true);
+    const QString cmd = event.value("cmd").toString();
+    QString text = cmd.isEmpty() ? (ok ? QStringLiteral("ok")
+                                      : QStringLiteral("failed"))
+                                 : cmd + (ok ? QStringLiteral(" ok")
+                                             : QStringLiteral(" failed"));
+    const QString code = event.value("code").toString();
+    const QString msg = event.value("msg").toString();
+    if (!code.isEmpty()) text += QStringLiteral(" code=") + code;
+    if (!msg.isEmpty()) text += QStringLiteral(" ") + msg;
+    AppendLocalLog(ok ? QStringLiteral("local.result")
+                      : QStringLiteral("local.error"),
+                   text);
+  } else if (name == "remote_policy") {
+    AppendLocalLog(QStringLiteral("local.info"),
+                   event.value("allowed").toBool(true)
+                       ? QStringLiteral("远端控制：允许")
+                       : QStringLiteral("远端控制：已关闭"));
+  }
+  app_state_->apply(event);
+}
+
 void MainWindow::ApplyState() {
   const AppStateData& state = app_state_->data();
   session_bar_->applyState(state);
@@ -616,6 +736,7 @@ void MainWindow::ApplyState() {
   audio_panel_->applyState(state);
   diagnostics_panel_->setSnapshot(app_state_->snapshot());
   diagnostics_panel_->applyState(state);
+  if (remote_panel_ != nullptr) remote_panel_->applyState(state);
 
   if (state.remoteShmReady || !state.remoteShm.isEmpty()) {
     video_stage_->setRemoteChannel(state.remoteShm, state.remoteShmReady,

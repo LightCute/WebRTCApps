@@ -8,8 +8,10 @@
 #include <QString>
 #include <QVariantMap>
 
+#include "remote/remote_protocol.h"
+
 // 与 daemon 的 unix socket 连接：行分帧、JSON/文本双通道编码。
-class BackendClient : public QObject {
+class BackendClient : public QObject, public RemoteCommandSink {
   Q_OBJECT
 
  public:
@@ -26,6 +28,11 @@ class BackendClient : public QObject {
 
   // 发送一条具名命令。JSON 模式下自动加自增 id。
   bool sendCommand(const QString& cmd, const QVariantMap& params);
+  // 同上，并回填本次 JSON 请求 id（文本通道/失败为 -1）。
+  bool sendCommand(const QString& cmd, const QVariantMap& params, int* out_id);
+  // RemoteCommandSink
+  bool Send(const QString& cmd, const QVariantMap& params,
+            int* out_id) override;
   // 原样发送一行（文本通道 / 完整 JSON 对象）。
   bool sendText(const QString& line);
 

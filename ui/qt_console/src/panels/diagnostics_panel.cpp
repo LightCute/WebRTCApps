@@ -1,5 +1,6 @@
 #include "diagnostics_panel.h"
 
+#include <QCheckBox>
 #include <QClipboard>
 #include <QDateTime>
 #include <QGuiApplication>
@@ -7,6 +8,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollArea>
@@ -125,6 +127,27 @@ DiagnosticsPanel::DiagnosticsPanel(StatsController* controller, QWidget* parent)
   top->addWidget(collect);
   top->addWidget(copy_all);
   root->addLayout(top);
+
+  // 允许远端控制（仅板卡 agent 存在时显示）。
+  remote_allow_row_ = new QWidget(this);
+  remote_allow_row_->setObjectName(QStringLiteral("remoteAllowRow"));
+  auto* allow_layout = new QHBoxLayout(remote_allow_row_);
+  allow_layout->setContentsMargins(0, 0, 0, 0);
+  allow_layout->setSpacing(8);
+  remote_allow_ = new QCheckBox(QStringLiteral("允许远端控制"), remote_allow_row_);
+  remote_allow_->setObjectName(QStringLiteral("remoteAllowCheck"));
+  remote_allow_->setChecked(true);
+  auto* allow_hint = new QLabel(
+      QStringLiteral("关闭后对端无法操作本机摄像头/麦克风"), remote_allow_row_);
+  allow_hint->setStyleSheet("QLabel { color:#8B98A5; }");
+  allow_layout->addWidget(remote_allow_);
+  allow_layout->addWidget(allow_hint, 1);
+  remote_allow_row_->setVisible(false);
+  root->addWidget(remote_allow_row_);
+  connect(remote_allow_, &QCheckBox::toggled, this, [this](bool checked) {
+    if (syncing_allow_) return;
+    emit remoteAllowedChanged(checked);
+  });
 
   auto* body = new QHBoxLayout();
   body->setSpacing(10);
@@ -278,6 +301,12 @@ void DiagnosticsPanel::UpdateRail(const AppStateData& state) {
 
 void DiagnosticsPanel::applyState(const AppStateData& state) {
   last_state_ = state;
+  if (remote_allow_row_ != nullptr) {
+    remote_allow_row_->setVisible(state.remote.agentEnabled);
+    syncing_allow_ = true;
+    remote_allow_->setChecked(state.remote.agentAllowed);
+    syncing_allow_ = false;
+  }
   last_error_->setText(state.lastError.isEmpty()
                            ? QStringLiteral("最近错误：无")
                            : QStringLiteral("最近错误：%1").arg(state.lastError));

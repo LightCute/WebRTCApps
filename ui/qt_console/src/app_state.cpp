@@ -145,6 +145,89 @@ void ParseStatsSnapshot(const QJsonObject& event, AppStateData* data) {
   }
 }
 
+// ===== 远端设备控制 =====
+
+void ParseRemoteVideoDevices(const QJsonValue& value,
+                             QVector<RemoteDeviceInfo>* out) {
+  out->clear();
+  for (const auto& entry : value.toArray()) {
+    const QJsonObject o = entry.toObject();
+    RemoteDeviceInfo info;
+    info.id = o.value("id").toString();
+    info.name = o.value("name").toString();
+    info.synthetic = o.value("synthetic").toBool();
+    info.width = o.value("width").toInt();
+    info.height = o.value("height").toInt();
+    info.fps = o.value("fps").toInt();
+    out->append(info);
+  }
+}
+
+void ParseRemoteAudioDevices(const QJsonValue& value,
+                             QVector<RemoteAudioDevice>* out) {
+  out->clear();
+  for (const auto& entry : value.toArray()) {
+    const QJsonObject o = entry.toObject();
+    RemoteAudioDevice info;
+    info.id = o.value("id").toString();
+    info.name = o.value("name").toString();
+    info.availability = AvailabilityText(o.value("available"));
+    info.hardwareSampleRate = o.value("hardware_sample_rate").toInt();
+    info.hardwareChannels = o.value("hardware_channels").toInt();
+    info.isDefault = o.value("default").toBool(false);
+    out->append(info);
+  }
+}
+
+void ParseRemoteStatus(const QJsonObject& o, RemoteStatusInfo* status) {
+  status->videoEnabled = o.value("video_enabled").toBool();
+  status->videoDeviceId = o.value("video_device_id").toString();
+  status->videoDeviceName = o.value("video_device_name").toString();
+  status->width = o.value("width").toInt();
+  status->height = o.value("height").toInt();
+  status->fps = o.value("fps").toInt();
+  status->audioEnabled = o.value("audio_enabled").toBool();
+  status->audioInId = o.value("audio_device_id").toString();
+  status->audioInName = o.value("audio_device_name").toString();
+  status->audioOutId = o.value("audio_output_device_id").toString();
+  status->audioOutName = o.value("audio_output_device_name").toString();
+  status->bitrateKbps = o.value("bitrate_kbps").toInt();
+  status->encodeFps = o.value("encode_fps").toInt();
+  status->degradation = o.value("degradation").toString();
+  status->speakerVolume = o.value("speaker_volume").toInt();
+  status->speakerMuted = o.value("speaker_muted").toBool(false);
+  status->micMuted = o.value("mic_muted").toBool(false);
+  status->speakerEnabled = o.value("speaker_enabled").toBool(true);
+  status->aec = o.value("aec").toBool(true);
+  status->ns = o.value("ns").toBool(true);
+  status->agc = o.value("agc").toBool(true);
+}
+
+QVector<VideoProfileOption> ParseRemoteCaps(const QJsonValue& value) {
+  QVector<VideoProfileOption> profiles;
+  for (const auto& format_value : value.toArray()) {
+    const QJsonObject format = format_value.toObject();
+    for (const auto& size_value : format.value("sizes").toArray()) {
+      const QJsonObject size = size_value.toObject();
+      if (!size.value("selectable").toBool(false)) continue;
+      for (const auto& fps_value : size.value("fps").toArray()) {
+        profiles.append({size.value("width").toInt(),
+                         size.value("height").toInt(), fps_value.toInt()});
+      }
+    }
+  }
+  return profiles;
+}
+
+void RecomputeRemoteProfiles(RemoteInfo* remote) {
+  QString id = remote->status.videoDeviceId;
+  if (id.isEmpty() && !remote->videoDevices.isEmpty()) {
+    id = remote->videoDevices.first().id;
+  }
+  remote->profilesDeviceId = id;
+  remote->profiles = remote->capsById.value(id);
+}
+
 }  // namespace
 
 AppState::AppState(QObject* parent) : QObject(parent) {}
@@ -166,6 +249,12 @@ void AppState::setBackendLink(const QString& link, int attempt, int in_ms) {
   data_.backendLink = link;
   data_.reconnectAttempt = attempt;
   data_.reconnectInMs = in_ms;
+  emit changed();
+}
+
+void AppState::setRemoteAgentEnabled(bool enabled) {
+  if (data_.remote.agentEnabled == enabled) return;
+  data_.remote.agentEnabled = enabled;
   emit changed();
 }
 
@@ -257,6 +346,12 @@ void AppState::apply(const QJsonObject& event) {
     d.signedIn = false;
     d.dcOpen = false;
     if (d.inCall) d.callUnknown = true;
+    // 远端状态全部作废，但保留本机 agent 开关。
+    const bool agent_enabled = d.remote.agentEnabled;
+    const bool agent_allowed = d.remote.agentAllowed;
+    d.remote = RemoteInfo{};
+    d.remote.agentEnabled = agent_enabled;
+    d.remote.agentAllowed = agent_allowed;
   } else if (name == "data_channel_msg") {
     MessageEntry entry;
     entry.kind = "dc";
@@ -564,6 +659,56 @@ void AppState::apply(const QJsonObject& event) {
         d.ns);
     d.agc = proc.value("gain_controller1").toObject().value("enabled").toBool(
         d.agc);
+  } else if (name == "remote_supported") {
+    d.remote.supportedKnown = true;
+    d.remote.supported = event.value("supported").toBool(false);
+    d.remote.permitted = event.value("allowed").toBool(true);
+    d.remote.reason = event.value("reason").toString();
+    if (!d.remote.supported) {
+      d.remote.present = false;
+      d.remote.videoDevices.clear();
+      d.remote.audioIn.clear();
+      d.remote.audioOut.clear();
+      d.remote.profiles.clear();
+      d.remote.status = RemoteStatusInfo{};
+    }
+  } else if (name == "remote_devices") {
+    d.remote.present = true;
+    ParseRemoteVideoDevices(event.value("video_devices"),
+                            &d.remote.videoDevices);
+    ParseRemoteAudioDevices(event.value("audio_in"), &d.remote.audioIn);
+    ParseRemoteAudioDevices(event.value("audio_out"), &d.remote.audioOut);
+    if (event.value("status").isObject()) {
+      ParseRemoteStatus(event.value("status").toObject(), &d.remote.status);
+    }
+    RecomputeRemoteProfiles(&d.remote);
+  } else if (name == "remote_caps") {
+    const QString id = event.value("id").toString();
+    if (!id.isEmpty()) {
+      d.remote.capsById[id] = ParseRemoteCaps(event.value("formats"));
+    }
+    RecomputeRemoteProfiles(&d.remote);
+  } else if (name == "remote_status") {
+    ParseRemoteStatus(event, &d.remote.status);
+    RecomputeRemoteProfiles(&d.remote);
+  } else if (name == "remote_devices_changed") {
+    // controller 会自动重新 list；这里只标记数据可能过期。
+  } else if (name == "remote_policy") {
+    d.remote.agentAllowed = event.value("allowed").toBool(true);
+  } else if (name == "remote_control.result") {
+    d.remote.lastOk = event.value("ok").toBool(true);
+    d.remote.lastCmd = event.value("cmd").toString();
+    d.remote.lastCode = event.value("code").toString();
+    d.remote.lastMsg = event.value("msg").toString();
+    RecordAction(&d, d.remote.lastCmd, d.remote.lastOk, d.remote.lastCode,
+                 QStringLiteral("remote"));
+    if (!d.remote.lastOk) {
+      d.lastError = d.remote.lastCode.isEmpty()
+                        ? d.remote.lastMsg
+                        : (d.remote.lastMsg.isEmpty()
+                               ? d.remote.lastCode
+                               : d.remote.lastCode + ": " + d.remote.lastMsg);
+    }
   } else if (name == "ipc.error" || name == "engine.error") {
     d.lastError = ErrorText(event);
     const QString errorCommand = event.value("cmd").toString().isEmpty()
@@ -890,6 +1035,89 @@ QJsonObject AppState::snapshot() const {
     messages["lastInbound"] = last;
   }
   root["messages"] = messages;
+
+  QJsonObject remote;
+  remote["supportedKnown"] = data_.remote.supportedKnown;
+  remote["supported"] = data_.remote.supported;
+  remote["permitted"] = data_.remote.permitted;
+  remote["present"] = data_.remote.present;
+  remote["reason"] = data_.remote.reason;
+  QJsonObject remote_status;
+  remote_status["videoEnabled"] = data_.remote.status.videoEnabled;
+  remote_status["videoDeviceId"] = data_.remote.status.videoDeviceId;
+  remote_status["videoDeviceName"] = data_.remote.status.videoDeviceName;
+  remote_status["width"] = data_.remote.status.width;
+  remote_status["height"] = data_.remote.status.height;
+  remote_status["fps"] = data_.remote.status.fps;
+  remote_status["audioEnabled"] = data_.remote.status.audioEnabled;
+  remote_status["audioInId"] = data_.remote.status.audioInId;
+  remote_status["audioInName"] = data_.remote.status.audioInName;
+  remote_status["audioOutId"] = data_.remote.status.audioOutId;
+  remote_status["audioOutName"] = data_.remote.status.audioOutName;
+  remote_status["bitrateKbps"] = data_.remote.status.bitrateKbps;
+  remote_status["encodeFps"] = data_.remote.status.encodeFps;
+  remote_status["degradation"] = data_.remote.status.degradation;
+  remote_status["speakerVolume"] = data_.remote.status.speakerVolume;
+  remote_status["speakerMuted"] = data_.remote.status.speakerMuted;
+  remote_status["micMuted"] = data_.remote.status.micMuted;
+  remote_status["speakerEnabled"] = data_.remote.status.speakerEnabled;
+  remote_status["aec"] = data_.remote.status.aec;
+  remote_status["ns"] = data_.remote.status.ns;
+  remote_status["agc"] = data_.remote.status.agc;
+  remote["status"] = remote_status;
+  QJsonArray remote_video_devices;
+  for (const auto& device : data_.remote.videoDevices) {
+    QJsonObject item;
+    item["id"] = device.id;
+    item["name"] = device.name;
+    item["synthetic"] = device.synthetic;
+    item["width"] = device.width;
+    item["height"] = device.height;
+    item["fps"] = device.fps;
+    remote_video_devices.append(item);
+  }
+  remote["videoDevices"] = remote_video_devices;
+  QJsonArray remote_profiles;
+  for (const auto& profile : data_.remote.profiles) {
+    QJsonObject item;
+    item["width"] = profile.width;
+    item["height"] = profile.height;
+    item["fps"] = profile.fps;
+    remote_profiles.append(item);
+  }
+  remote["profiles"] = remote_profiles;
+  remote["profilesDeviceId"] = data_.remote.profilesDeviceId;
+  auto remote_audio_json = [](const QVector<RemoteAudioDevice>& list) {
+    QJsonArray array;
+    for (const auto& device : list) {
+      QJsonObject item;
+      item["id"] = device.id;
+      item["name"] = device.name;
+      item["available"] = device.availability;
+      item["hardwareSampleRate"] = device.hardwareSampleRate;
+      item["hardwareChannels"] = device.hardwareChannels;
+      item["default"] = device.isDefault;
+      array.append(item);
+    }
+    return array;
+  };
+  remote["audioIn"] = remote_audio_json(data_.remote.audioIn);
+  remote["audioOut"] = remote_audio_json(data_.remote.audioOut);
+  QJsonObject remote_result;
+  remote_result["cmd"] = data_.remote.lastCmd;
+  remote_result["ok"] = data_.remote.lastOk;
+  if (!data_.remote.lastCode.isEmpty()) {
+    remote_result["code"] = data_.remote.lastCode;
+  }
+  if (!data_.remote.lastMsg.isEmpty()) {
+    remote_result["msg"] = data_.remote.lastMsg;
+  }
+  remote["lastResult"] = remote_result;
+  QJsonObject remote_agent;
+  remote_agent["enabled"] = data_.remote.agentEnabled;
+  remote_agent["allowed"] = data_.remote.agentAllowed;
+  remote["agent"] = remote_agent;
+  root["remote"] = remote;
 
   root["lastError"] = data_.lastError;
 

@@ -52,6 +52,10 @@ class TestMainWindow : public QObject {
   void panesDefaultByMode();
   void panesToggleRestore();
   void panesSnapshotAndShortcuts();
+  void remoteTabPresentByDefault();
+  void remoteTabHiddenByEnv();
+  void remoteAllowRowOnlyForAgent();
+  void rcMessageDoesNotReachChatLog();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -67,6 +71,9 @@ class TestMainWindow : public QObject {
 };
 
 void TestMainWindow::init() {
+  qunsetenv("WEBRTC_UI_REMOTE_PAGE");
+  qunsetenv("WEBRTC_UI_REMOTE_AGENT");
+  qunsetenv("WEBRTC_UI_REMOTE_ALLOW");
   QSettings().clear();  // 测试隔离：不继承本机上一轮的窗口/渲染设置。
   path_ = QDir::tempPath() +
           QStringLiteral("/tst_mw_%1.sock").arg(QCoreApplication::applicationPid());
@@ -673,6 +680,64 @@ void TestMainWindow::profileSuccessReQueriesStatus() {
   peer_->flush();
   const QStringList lines = ReadFor(400);
   QVERIFY(ContainsCommand(lines, QStringLiteral("get_video_status")));
+}
+
+
+void TestMainWindow::remoteTabPresentByDefault() {
+  auto* tabs = window_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(tabs != nullptr);
+  QCOMPARE(tabs->count(), 5);
+  QCOMPARE(tabs->tabText(4), QStringLiteral("远端设备"));
+  QVERIFY(window_->findChild<QWidget*>(
+              QStringLiteral("remoteDevicesPanel")) != nullptr);
+}
+
+void TestMainWindow::remoteTabHiddenByEnv() {
+  qputenv("WEBRTC_UI_REMOTE_PAGE", "0");
+  MainWindow hidden;
+  qunsetenv("WEBRTC_UI_REMOTE_PAGE");
+  auto* tabs = hidden.findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(tabs != nullptr);
+  QCOMPARE(tabs->count(), 4);
+  QVERIFY(hidden.findChild<QWidget*>(
+              QStringLiteral("remoteDevicesPanel")) == nullptr);
+}
+
+void TestMainWindow::remoteAllowRowOnlyForAgent() {
+  auto* row =
+      window_->findChild<QWidget*>(QStringLiteral("remoteAllowRow"));
+  QVERIFY(row != nullptr);
+  QVERIFY(row->isHidden());
+
+  qputenv("WEBRTC_UI_REMOTE_AGENT", "1");
+  MainWindow agent;
+  qunsetenv("WEBRTC_UI_REMOTE_AGENT");
+  auto* agent_row =
+      agent.findChild<QWidget*>(QStringLiteral("remoteAllowRow"));
+  QVERIFY(agent_row != nullptr);
+  QVERIFY(!agent_row->isHidden());
+  auto* check =
+      agent.findChild<QCheckBox*>(QStringLiteral("remoteAllowCheck"));
+  QVERIFY(check != nullptr);
+  QVERIFY(check->isChecked());
+}
+
+void TestMainWindow::rcMessageDoesNotReachChatLog() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(200);
+  peer_->write(
+      "{\"event\":\"data_channel_msg\",\"text\":"
+      "\"{\\\"rc\\\":{\\\"v\\\":1,\\\"id\\\":1,\\\"ok\\\":true}}\"}\n");
+  peer_->write(
+      "{\"event\":\"data_channel_msg\",\"text\":\"plain chat\"}\n");
+  peer_->flush();
+  QTest::qWait(200);
+  const auto& messages = window_->appState()->data().recentMessages;
+  QCOMPARE(messages.size(), 1);
+  QCOMPARE(messages.first().text, QStringLiteral("plain chat"));
 }
 
 QTEST_MAIN(TestMainWindow)
