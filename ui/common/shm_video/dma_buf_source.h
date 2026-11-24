@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "media/gst_dma_ack.h"
+#include "rate_meter.h"
 #include "video_view.h"
 
 // Direct DMA-BUF reader for the local helper stream. It is a second consumer
@@ -77,6 +78,7 @@ class DmaBufSource : public QThread {
   bool latest_is_raw_ = false;
   std::atomic<bool> raw_output_{false};
   Stats stats_;
+  RateMeter display_meter_;  // 实际投给渲染器的帧率（与 SHM 路径一致）
   uint64_t received_ = 0;
   uint64_t displayed_ = 0;
   int64_t last_frame_ms_ = 0;

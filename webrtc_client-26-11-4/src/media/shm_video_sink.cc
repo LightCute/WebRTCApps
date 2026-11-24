@@ -74,8 +74,9 @@ void ShmVideoSink::OnFrame(const webrtc::VideoFrame& frame) {
     head.format = static_cast<uint8_t>(ShmPixelFormat::kNV12);
     head.rotation = static_cast<uint8_t>(frame.rotation());
     head.flags = (ntp < 0) ? kShmFlagNtpUnset : 0;
-    channel_->SubmitFrame(head, std::move(data));
-    // P3b：同一帧再发布到 daemon DMA 池，供 UI 直读（方案 A）。
+    // P3b：先把同一帧发布到 daemon DMA 池，再 SubmitFrame 触发首帧回调。
+    // 顺序反了的话，首帧 video_render 事件里 relay socket 还没创建，
+    // UI 会先挂 SHM 且之后收不到 DMA 端点事件。
     const char* relay_env = std::getenv("WEBRTC_REMOTE_DMABUF");
     if (relay_env != nullptr && std::strcmp(relay_env, "1") == 0) {
       RemoteDmaRelay* relay = RemoteDmaRelay::Instance();
@@ -84,6 +85,7 @@ void ShmVideoSink::OnFrame(const webrtc::VideoFrame& frame) {
                        nv12->StrideUV(), width, height);
       }
     }
+    channel_->SubmitFrame(head, std::move(data));
     return;
   }
   webrtc::scoped_refptr<webrtc::I420BufferInterface> i420 =

@@ -2168,6 +2168,9 @@ void webrtc_engine::StopRemoteShmRendering(bool detach, bool emit_event) {
   remote_video_track_ = nullptr;
   const bool was_active = remote_shm_.sink_active;
   remote_shm_.sink_active = false;
+  // 停止后不能再把旧段报告为可用（UI 水合/切页会重新挂载旧段）。
+  // name_hint 保留：下次 video_on 复用同名段。
+  remote_shm_.ready = false;
   if (emit_event && was_active && engine_observer_) {
     engine_observer_->OnVideoRenderStopped("remote");
   }
@@ -2188,6 +2191,7 @@ void webrtc_engine::StopLocalShmRendering(bool emit_event) {
   const bool was_active = local_preview_active_;
   local_shm_.sink_active = false;
   local_preview_active_ = false;
+  local_shm_.ready = false;
   if (emit_event && was_active && engine_observer_) {
     engine_observer_->OnVideoRenderStopped("local");
   }
@@ -2224,7 +2228,8 @@ VideoRenderInfo webrtc_engine::BuildVideoRenderInfo(
   info.height = state.channel ? state.channel->last_height() : state.height;
   info.slot_size = state.channel ? state.channel->slot_data_bytes() : 0;
   info.slots = state.channel ? state.channel->slot_count() : 0;
-  info.ready = state.ready;
+  // 只有仍在输出的通道才算 ready（Stop 会把 sink_active/ready 置 false）。
+  info.ready = state.ready && state.sink_active;
   if (channel == "remote") {
     webrtc_media::RemoteDmaRelay* relay =
         webrtc_media::RemoteDmaRelay::Instance();
@@ -2271,16 +2276,20 @@ bool webrtc_engine::GetVideoRenderImpl(const std::string& channel) {
   if (state == nullptr) {
     return false;
   }
-  if (!state->channel) {
-    // DMA 模式的 local 通道没有 SHM 段，但渲染信息仍然有效。
-    if (channel == "local" && !local_dma_socket_.empty() &&
-        local_preview_active_) {
-      if (engine_observer_) {
-        engine_observer_->OnVideoRender(BuildVideoRenderInfo(*state, channel));
-      }
-      return true;
+  // 已停止的通道不能返回旧段：remote 需要 sink 在线；local SHM 也是。
+  const bool local_dma = (channel == "local" && !local_dma_socket_.empty());
+  if (local_dma) {
+    if (!local_preview_active_) {
+      return false;
     }
+  } else if (!state->channel || !state->sink_active) {
     return false;
+  }
+  if (local_dma) {
+    if (engine_observer_) {
+      engine_observer_->OnVideoRender(BuildVideoRenderInfo(*state, channel));
+    }
+    return true;
   }
   if (engine_observer_) {
     engine_observer_->OnVideoRender(BuildVideoRenderInfo(*state, channel));

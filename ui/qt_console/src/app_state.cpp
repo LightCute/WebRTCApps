@@ -10,6 +10,20 @@ qint64 NowMs() {
   return QDateTime::currentMSecsSinceEpoch();
 }
 
+void RecordAction(AppStateData* d, const QString& command, bool ok,
+                  const QString& code, const QString& channel = QString()) {
+  if (d == nullptr) return;
+  ActionInfo action;
+  action.command = command;
+  action.ok = ok;
+  action.code = code;
+  action.channel = channel;
+  action.atMs = NowMs();
+  d->lastAction = action;
+  d->recentActions.append(action);
+  while (d->recentActions.size() > 20) d->recentActions.removeFirst();
+}
+
 QString ErrorText(const QJsonObject& event) {
   const QString code = event.value("code").toString();
   const QString msg = event.value("msg").toString();
@@ -378,7 +392,8 @@ void AppState::apply(const QJsonObject& event) {
     d.videoParamsAtMs = NowMs();
     const QString channel = event.value("channel").toString();
     RenderInfo info;
-    info.present = true;
+    // 防御：停止事件之后若又收到 ready=false 的补发，不要重新挂旧段。
+    info.present = event.value("ready").toBool(true);
     info.name = event.value("name").toString();
     info.format = event.value("format").toString();
     info.width = event.value("width").toInt();
@@ -551,6 +566,11 @@ void AppState::apply(const QJsonObject& event) {
         d.agc);
   } else if (name == "ipc.error" || name == "engine.error") {
     d.lastError = ErrorText(event);
+    const QString errorCommand = event.value("cmd").toString().isEmpty()
+                                     ? name
+                                     : event.value("cmd").toString();
+    RecordAction(&d, errorCommand, false, event.value("code").toString(),
+                 event.value("channel").toString());
     if (name == "engine.error") {
       d.inCall = false;
       d.callUnknown = false;
@@ -559,6 +579,10 @@ void AppState::apply(const QJsonObject& event) {
       call_pending_ = false;
     }
   } else if (name == "command.result") {
+    RecordAction(&d, event.value("cmd").toString(),
+                 event.value("ok").toBool(true),
+                 event.value("code").toString(),
+                 event.value("channel").toString());
     // 水合时查询未创建的渲染段是预期失败，不打扰用户。
     const bool expected_render_miss =
         event.value("cmd").toString() == "get_video_render" &&
@@ -868,5 +892,23 @@ QJsonObject AppState::snapshot() const {
   root["messages"] = messages;
 
   root["lastError"] = data_.lastError;
+
+  auto action_json = [](const ActionInfo& action) {
+    QJsonObject o;
+    o["command"] = action.command;
+    o["ok"] = action.ok;
+    if (!action.code.isEmpty()) o["code"] = action.code;
+    if (!action.channel.isEmpty()) o["channel"] = action.channel;
+    o["atMs"] = static_cast<double>(action.atMs);
+    return o;
+  };
+  QJsonObject actions;
+  actions["last"] = action_json(data_.lastAction);
+  QJsonArray history;
+  for (const ActionInfo& action : data_.recentActions) {
+    history.append(action_json(action));
+  }
+  actions["history"] = history;
+  root["actions"] = actions;
   return root;
 }

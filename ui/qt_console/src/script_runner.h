@@ -2,6 +2,7 @@
 #define QT_CONSOLE_SCRIPT_RUNNER_H_
 
 #include <QElapsedTimer>
+#include <QJsonObject>
 #include <QObject>
 #include <QStringList>
 
@@ -26,6 +27,10 @@ class ScriptRunner : public QObject {
   void setExpectTimeoutMs(int ms) { expect_timeout_ms_ = ms; }
   void setDumpStateCallback(std::function<bool(const QString&)> callback) {
     dump_state_ = std::move(callback);
+  }
+  // expect 使用与 --state-json 相同的合并快照（含渲染统计等 MainWindow 字段）。
+  void setStateProvider(std::function<QJsonObject()> provider) {
+    state_provider_ = std::move(provider);
   }
 
  signals:
@@ -53,6 +58,9 @@ class ScriptRunner : public QObject {
   QString expect_value_;
   QElapsedTimer expect_timer_;
   std::function<bool(const QString&)> dump_state_;
+  std::function<QJsonObject()> state_provider_;
+  bool expect_soft_ = false;
+  int soft_failures_ = 0;
 };
 
 #endif  // QT_CONSOLE_SCRIPT_RUNNER_H_

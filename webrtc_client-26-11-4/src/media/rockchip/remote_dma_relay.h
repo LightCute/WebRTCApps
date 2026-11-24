@@ -42,8 +42,9 @@ class RemoteDmaRelay {
   int listen_fd_ = -1;
   std::atomic<bool> stop_{false};
   std::thread thread_;
-  uint32_t next_slot_ = 0;
-  uint32_t seq_ = 0;
+  // 序号/槽约定必须与 helper 的 DMA ABI 一致：seq 为偶数（2,4,6...），
+  // UI 用 frame_index = seq/2 - 1、slot = frame_index % slots 取帧。
+  uint32_t frame_index_ = 0;
 };
 
 }  // namespace webrtc_media

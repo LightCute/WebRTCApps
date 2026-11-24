@@ -340,7 +340,9 @@ bool DmaBufSource::TakeLatest(QImage* image, Stats* stats) {
     has_new_ = false;
     displayed_++;
     stats_.displayed_frames = displayed_;
+    display_meter_.Add(NowMs(), displayed_);
   }
+  stats_.display_fps = display_meter_.Rate(NowMs());
   // 即使没有新帧也要给出最新状态（UI 用来显示“重连中/无信号”）。
   stats_.stale = !stats_.connected ||
                  (last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000);
@@ -359,7 +361,9 @@ bool DmaBufSource::TakeLatestFrame(VideoFrameData* frame, Stats* stats) {
     has_new_ = false;
     displayed_++;
     stats_.displayed_frames = displayed_;
+    display_meter_.Add(NowMs(), displayed_);
   }
+  stats_.display_fps = display_meter_.Rate(NowMs());
   stats_.stale = !stats_.connected ||
                  (last_frame_ms_ > 0 && NowMs() - last_frame_ms_ > 1000);
   stats_.stale_ms = last_frame_ms_ > 0

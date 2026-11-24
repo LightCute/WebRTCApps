@@ -105,6 +105,7 @@ int main(int argc, char* argv[]) {
     }
     runner->setDumpStateCallback(
         [&window](const QString& path) { return window.writeStateJson(path); });
+    runner->setStateProvider([&window] { return window.stateJson(); });
     QObject::connect(runner, &ScriptRunner::finished, &app,
                      [&app](int code) { app.exit(code); });
     QTimer::singleShot(0, runner, &ScriptRunner::start);

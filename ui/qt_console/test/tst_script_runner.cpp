@@ -52,6 +52,9 @@ class TestScriptRunner : public QObject {
   void checkVerbSetsChecked();
   void dumpstateCallsCallback();
   void expectSupportsArrayIndex();
+  void softexpectContinues();
+  void expectEmptyValue();
+  void expectUsesStateProvider();
 
  private:
   QString WriteScript(const QByteArray& body);
@@ -189,6 +192,54 @@ void TestScriptRunner::expectTimesOut() {
   runner.start();
   QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
   QCOMPARE(spy.at(0).at(0).toInt(), 3);
+}
+
+void TestScriptRunner::softexpectContinues() {
+  ScriptRunner runner(client_, state_, root_);
+  runner.setExpectTimeoutMs(100);
+  QString error;
+  QVERIFY(runner.load(
+      WriteScript("softexpect state.video.enabled == true\n"
+                  "softexpect state.video.enabled == true\n"
+                  "exit 0\n"),
+      &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 3000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 5);  // 软失败计数 → 非 0 退出
+}
+
+void TestScriptRunner::expectEmptyValue() {
+  ScriptRunner runner(client_, state_, root_);
+  runner.setExpectTimeoutMs(300);
+  QString error;
+  // 空 lastError 用 `expect state.lastError ==`（无第三段）断言。
+  QVERIFY(runner.load(
+      WriteScript("expect state.lastError ==\nexit 0\n"), &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
+}
+
+void TestScriptRunner::expectUsesStateProvider() {
+  ScriptRunner runner(client_, state_, root_);
+  runner.setExpectTimeoutMs(300);
+  // 渲染字段由 MainWindow 合并，AppState 里没有；脚本必须走 provider。
+  runner.setStateProvider([]() {
+    return QJsonDocument::fromJson(
+               QByteArray(R"({"video":{"render":{"mainChannel":"local"}}})"))
+        .object();
+  });
+  QString error;
+  QVERIFY(runner.load(
+      WriteScript("expect state.video.render.mainChannel == local\n"
+                  "exit 0\n"),
+      &error));
+  QSignalSpy spy(&runner, &ScriptRunner::finished);
+  runner.start();
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+  QCOMPARE(spy.at(0).at(0).toInt(), 0);
 }
 
 void TestScriptRunner::screenshotWritesFile() {

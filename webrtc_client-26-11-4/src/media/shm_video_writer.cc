@@ -136,6 +136,9 @@ void ShmVideoChannel::Unpublish() {
   std::lock_guard<std::mutex> lock(mailbox_mutex_);
   publish_enabled_ = false;
   pending_.reset();
+  // 停止后复位首帧标记：重新 StartWriting 的第一帧要再次触发回调，
+  // 否则 ready 永远回不到 true，UI 收不到新的 video_render。
+  first_frame_sent_ = false;
   control_->latest_seq.store(0, std::memory_order_release);
 }
 

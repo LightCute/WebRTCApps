@@ -38,6 +38,7 @@ class TestMainWindow : public QObject {
   void diagnosticsTabRefreshesAll();
   void renderTogglesFlowIntoSnapshot();
   void profileSuccessReQueriesStatus();
+  void commandResultLoggedAndDeduped();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -197,6 +198,53 @@ void TestMainWindow::messageSendIsEchoedInLog() {
   const QString display =
       log->data(log->index(log->rowCount() - 1), Qt::DisplayRole).toString();
   QVERIFY(display.contains(QStringLiteral("hello")));
+}
+
+void TestMainWindow::commandResultLoggedAndDeduped() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  auto* log = window_->findChild<EventLogModel*>(
+      QStringLiteral("eventLogModel"));
+  QVERIFY(log != nullptr);
+  ReadFor(200);
+
+  // 同秒内相同回执只记一条，避免刷屏。
+  peer_->write("{\"event\":\"command.result\",\"cmd\":\"set_bitrate\","
+               "\"ok\":true}\n");
+  peer_->write("{\"event\":\"command.result\",\"cmd\":\"set_bitrate\","
+               "\"ok\":true}\n");
+  peer_->flush();
+  QTest::qWait(150);
+  QCoreApplication::processEvents();
+
+  int success = 0;
+  for (int i = 0; i < log->rowCount(); ++i) {
+    const QModelIndex idx = log->index(i);
+    if (log->data(idx, EventLogModel::EventRole).toString() ==
+            QStringLiteral("local.result") &&
+        log->data(idx, Qt::DisplayRole).toString().contains(
+            QStringLiteral("set_bitrate"))) {
+      ++success;
+    }
+  }
+  QCOMPARE(success, 1);
+
+  peer_->write("{\"event\":\"command.result\",\"cmd\":\"call\","
+               "\"ok\":false,\"code\":\"peer_offline\"}\n");
+  peer_->flush();
+  QTest::qWait(150);
+  QCoreApplication::processEvents();
+  bool failed = false;
+  for (int i = 0; i < log->rowCount(); ++i) {
+    const QModelIndex idx = log->index(i);
+    if (log->data(idx, EventLogModel::EventRole).toString() ==
+            QStringLiteral("local.error") &&
+        log->data(idx, Qt::DisplayRole).toString().contains(
+            QStringLiteral("peer_offline"))) {
+      failed = true;
+    }
+  }
+  QVERIFY(failed);
 }
 
 void TestMainWindow::capabilitiesRequestedOncePerDevice() {

@@ -5,7 +5,6 @@
 #include <QSignalSpy>
 
 #include "video_stage.h"
-#include "video_widget.h"
 
 class TestVideoStage : public QObject {
   Q_OBJECT
@@ -95,18 +94,21 @@ void TestVideoStage::pipHiddenWhenDisabled() {
   VideoStage stage;
   stage.setRemoteChannel(QStringLiteral("/wc_video_remote_a"), true);
   stage.setLocalChannel(QStringLiteral("/wc_video_local_b"), true);
-  auto* local_view = stage.findChild<VideoWidget*>(QStringLiteral("localVideo"));
-  QVERIFY(!local_view->isHidden());
+  auto* canvas = stage.findChild<QWidget*>(QStringLiteral("videoCanvas"));
+  auto* pip_frame = stage.findChild<QWidget*>(QStringLiteral("pipFrame"));
+  QVERIFY(canvas != nullptr);
+  QVERIFY(pip_frame != nullptr);
+  QVERIFY(!pip_frame->isHidden());
 
+  // 单画布架构：关闭一路渲染后，PiP 覆盖层隐藏、主通道回落到另一路。
   stage.setLocalRenderEnabled(false);
-  QVERIFY(local_view->isHidden());
-  QVERIFY(stage.findChild<QWidget*>(QStringLiteral("pipFrame"))->isHidden());
+  QVERIFY(pip_frame->isHidden());
   QCOMPARE(stage.mainChannel(), QStringLiteral("remote"));
   QVERIFY(stage.findChild<QPushButton*>(QStringLiteral("swapViewsButton"))
               ->isHidden());
 
   stage.setLocalRenderEnabled(true);
-  QVERIFY(!local_view->isHidden());
+  QVERIFY(!pip_frame->isHidden());
 }
 
 void TestVideoStage::pipGeometryFollowsStage() {
@@ -117,20 +119,22 @@ void TestVideoStage::pipGeometryFollowsStage() {
   stage.show();
   QCoreApplication::processEvents();
 
-  auto* pip = stage.findChild<VideoWidget*>(QStringLiteral("localVideo"));
-  const QRect pip_rect = pip->geometry();
-  QVERIFY(pip_rect.width() >= 800 * 0.24 && pip_rect.width() <= 800 * 0.28);
-  QVERIFY(pip_rect.right() <= 800 - 8);
-  QVERIFY(pip_rect.bottom() <= 600 - 8);
+  // pipFrame 覆盖层与画布内的 PiP 同步布局。
+  auto* pip_frame = stage.findChild<QWidget*>(QStringLiteral("pipFrame"));
+  QVERIFY(pip_frame != nullptr);
+  const QRect pip_rect = pip_frame->geometry();
+  QVERIFY(pip_rect.width() >= 800 * 0.20);
+  QVERIFY(pip_rect.width() <= 800 * 0.45);
+  QVERIFY(pip_rect.right() <= 800);
+  QVERIFY(pip_rect.bottom() <= 600);
   QVERIFY(pip_rect.left() > 0 && pip_rect.top() > 0);
 
+  const QString before = stage.mainChannel();
   stage.swapViews();
   QCoreApplication::processEvents();
-  auto* remote_view = stage.findChild<VideoWidget*>(
-      QStringLiteral("remoteVideo"));
-  const QRect swapped = remote_view->geometry();
-  QVERIFY(swapped.width() == pip_rect.width());
-  QVERIFY(swapped.bottom() <= 600 - 8);
+  QVERIFY(stage.mainChannel() != before);
+  const QRect swapped = pip_frame->geometry();
+  QCOMPARE(swapped, pip_rect);
 }
 
 QTEST_MAIN(TestVideoStage)

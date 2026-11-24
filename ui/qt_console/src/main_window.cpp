@@ -48,6 +48,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(state_write_timer_, &QTimer::timeout, this, [this] {
     writeStateJson(state_json_path_);
   });
+  // 渲染统计（fps/frames）在 VideoStage 内部更新，不经过 AppState；
+  // 黑盒测试依赖 state.json 读到最新值，因此周期刷新快照（防抖写）。
+  auto* render_state_timer = new QTimer(this);
+  render_state_timer->setInterval(500);
+  connect(render_state_timer, &QTimer::timeout, this, [this] {
+    if (!state_json_path_.isEmpty() && backend_->isConnected()) {
+      ScheduleStateWrite();
+    }
+  });
+  render_state_timer->start();
   reconnect_timer_ = new QTimer(this);
   reconnect_timer_->setSingleShot(true);
   connect(reconnect_timer_, &QTimer::timeout, this, [this] {
@@ -323,6 +333,28 @@ void MainWindow::OnEvent(const QJsonObject& event) {
   log_model_->append(event);
   app_state_->apply(event);
   stats_controller_->OnEvent(event);
+  if (name == "command.result") {
+    // 统一给每条命令一条可见的成功/失败反馈（黑盒按日志着色断言）。
+    const QString cmd = event.value("cmd").toString();
+    const bool ok = event.value("ok").toBool(true);
+    const QString code = event.value("code").toString();
+    const QString msg = event.value("msg").toString();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString key = cmd + (ok ? "|ok|" : "|fail|") + code;
+    if (key != last_result_key_ || now - last_result_ms_ > 1000) {
+      last_result_key_ = key;
+      last_result_ms_ = now;
+      QString text = cmd.isEmpty() ? (ok ? QStringLiteral("ok")
+                                         : QStringLiteral("failed"))
+                                   : cmd + (ok ? QStringLiteral(" ok")
+                                               : QStringLiteral(" failed"));
+      if (!code.isEmpty()) text += QStringLiteral(" code=") + code;
+      if (!msg.isEmpty()) text += QStringLiteral(" ") + msg;
+      AppendLocalLog(ok ? QStringLiteral("local.result")
+                        : QStringLiteral("local.error"),
+                     text);
+    }
+  }
   if (!pending_hydration_.isEmpty()) {
     // 失败的水合查询只回 command.result（例如渲染段还没建），
     // 也要算该查询已完成，否则要空等 2s 超时。

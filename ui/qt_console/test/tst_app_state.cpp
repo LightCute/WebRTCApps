@@ -54,6 +54,8 @@ class TestAppState : public QObject {
   void audioStatusAndConfigRecordDetails();
   void paramsTimestampsSdpAndCandidates();
   void videoDevicesRecordDefaultProfile();
+  void lastActionFromCommandResult();
+  void lastActionFromError();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -603,6 +605,34 @@ void TestAppState::videoDevicesRecordDefaultProfile() {
   QCOMPARE(device.value("defaultWidth").toInt(), 640);
   QCOMPARE(device.value("defaultHeight").toInt(), 480);
   QCOMPARE(device.value("defaultFps").toInt(), 30);
+}
+
+void TestAppState::lastActionFromCommandResult() {
+  AppState state;
+  state.apply(Ev(R"({"event":"command.result","cmd":"set_bitrate",
+                    "ok":true})"));
+  const QJsonObject last = Sub(state, "actions").value("last").toObject();
+  QCOMPARE(last.value("command").toString(), QStringLiteral("set_bitrate"));
+  QVERIFY(last.value("ok").toBool());
+  QVERIFY(last.value("atMs").toDouble() > 0);
+
+  state.apply(Ev(R"({"event":"command.result","cmd":"get_video_render",
+                    "ok":false,"code":"not_in_call"})"));
+  const QJsonObject last2 = Sub(state, "actions").value("last").toObject();
+  QCOMPARE(last2.value("command").toString(),
+           QStringLiteral("get_video_render"));
+  QVERIFY(!last2.value("ok").toBool());
+  QCOMPARE(last2.value("code").toString(), QStringLiteral("not_in_call"));
+}
+
+void TestAppState::lastActionFromError() {
+  AppState state;
+  state.apply(Ev(R"({"event":"ipc.error","code":"peer_offline",
+                    "msg":"peer is offline"})"));
+  const QJsonObject last = Sub(state, "actions").value("last").toObject();
+  QVERIFY(!last.value("ok").toBool());
+  QCOMPARE(last.value("code").toString(), QStringLiteral("peer_offline"));
+  QVERIFY(last.value("atMs").toDouble() > 0);
 }
 
 QTEST_MAIN(TestAppState)

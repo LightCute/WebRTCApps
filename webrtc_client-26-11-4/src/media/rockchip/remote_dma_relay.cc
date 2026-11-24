@@ -118,7 +118,7 @@ bool RemoteDmaRelay::Publish(const uint8_t* y, int stride_y, const uint8_t* uv,
   if (!EnsureStarted(width, height)) {
     return false;
   }
-  const uint32_t slot = next_slot_++ % kRelaySlots;
+  const uint32_t slot = frame_index_ % kRelaySlots;
   if (!DmaCanWrite(ack_, static_cast<int>(slot))) {
     return false;  // 所有槽都还没被 consumer ack，丢帧
   }
@@ -133,7 +133,9 @@ bool RemoteDmaRelay::Publish(const uint8_t* y, int stride_y, const uint8_t* uv,
     std::memcpy(d, uv + static_cast<size_t>(row) * stride_uv, width);
     d += width;
   }
-  DmaFinishWrite(ack_, static_cast<int>(slot), ++seq_);
+  ++frame_index_;
+  DmaFinishWrite(ack_, static_cast<int>(slot),
+                 static_cast<uint32_t>(frame_index_ * 2));
   return true;
 }
 

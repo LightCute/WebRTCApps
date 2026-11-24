@@ -62,6 +62,7 @@ class UiProcess:
         self.command_path = os.path.join(self.dir, "commands.jsonl")
         self.script_path = os.path.join(self.dir, "script.txt")
         self.stderr_path = os.path.join(self.dir, "stderr.log")
+        self.stdout_path = os.path.join(self.dir, "stdout.log")
         self.proc = None
 
     def start(self, script_lines):
@@ -94,8 +95,9 @@ class UiProcess:
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
         env.update(self.env)
+        # stdout 留给脚本的 softexpect/诊断输出（测试解析 SOFTFAIL）。
         self.proc = subprocess.Popen(
-            args, env=env, stdout=subprocess.DEVNULL,
+            args, env=env, stdout=open(self.stdout_path, "w"),
             stderr=open(self.stderr_path, "w"))
         return self
 

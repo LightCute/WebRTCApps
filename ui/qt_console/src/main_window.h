@@ -48,6 +48,8 @@ class MainWindow : public QMainWindow {
   void setStateJsonPath(const QString& path);
   void setCommandLogPath(const QString& path);
   bool writeStateJson(const QString& path);
+  // 与 --state-json 相同的合并快照（含 VideoStage 渲染统计），供测试脚本断言。
+  QJsonObject stateJson() const { return BuildStateJson(); }
 
  private:
   void BuildUi();
@@ -106,6 +108,9 @@ class MainWindow : public QMainWindow {
   QString caps_requested_for_;
   QString state_json_path_;
   QTimer* state_write_timer_ = nullptr;
+  // command.result 统一日志去重（同秒同命令同结果只记一条）。
+  QString last_result_key_;
+  qint64 last_result_ms_ = 0;
 };
 
 #endif  // QT_CONSOLE_MAIN_WINDOW_H_

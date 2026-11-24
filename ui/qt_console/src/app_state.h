@@ -172,6 +172,15 @@ struct AudioStatsData {
   QString playoutDevice;
 };
 
+// 最近一次命令/错误的结果，供 UI 黑盒统一断言“某个控件是否成功”。
+struct ActionInfo {
+  QString command;
+  bool ok = true;
+  QString code;
+  QString channel;
+  qint64 atMs = 0;
+};
+
 struct AppStateData {
   // 连接 / 信令
   bool socketConnected = false;
@@ -289,6 +298,8 @@ struct AppStateData {
   MessageEntry lastInbound;
 
   QString lastError;
+  ActionInfo lastAction;
+  QVector<ActionInfo> recentActions;  // 最近 20 条，供黑盒回溯
 };
 
 // 事件归约出的唯一状态。面板只读它，不直接解析事件。

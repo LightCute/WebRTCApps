@@ -1,5 +1,7 @@
 #include "script_runner.h"
 
+#include <cstdio>
+
 #include <QAbstractButton>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -61,6 +63,8 @@ void ScriptRunner::start() {
 void ScriptRunner::Finish(int code) {
   if (!running_) return;
   running_ = false;
+  // 软失败（softexpect）不中断脚本，但整体仍以非 0 退出，便于批量控件用例。
+  if (code == 0 && soft_failures_ > 0) code = 5;
   emit finished(code);
 }
 
@@ -242,16 +246,20 @@ void ScriptRunner::RunNext() {
       tabs->setCurrentIndex(rest.toInt());
       continue;
     }
-    if (keyword == "expect") {
+    if (keyword == "expect" || keyword == "softexpect") {
       const QStringList parts = rest.split(QRegularExpression("\\s+"),
                                            Qt::SkipEmptyParts);
-      if (parts.size() < 3) {
+      // 允许省略第三段：`expect path ==` 表示与空字符串比较。
+      if (parts.size() < 2) {
         Finish(2);
         return;
       }
+      expect_soft_ = (keyword == "softexpect");
       expect_path_ = parts.at(0);
       expect_op_ = parts.at(1);
-      expect_value_ = parts.mid(2).join(QLatin1Char(' '));
+      expect_value_ = parts.size() > 2
+                          ? parts.mid(2).join(QLatin1Char(' '))
+                          : QString();
       expect_timer_.start();
       PollExpect();
       return;
@@ -273,6 +281,15 @@ void ScriptRunner::PollExpect() {
     return;
   }
   if (expect_timer_.elapsed() >= expect_timeout_ms_) {
+    if (expect_soft_) {
+      std::fprintf(stdout, "SOFTFAIL line=%d path=%s op=%s value=%s\n",
+                   index_ - 1, qPrintable(expect_path_),
+                   qPrintable(expect_op_), qPrintable(expect_value_));
+      std::fflush(stdout);
+      ++soft_failures_;
+      RunNext();
+      return;
+    }
     Finish(3);
     return;
   }
@@ -285,7 +302,9 @@ bool ScriptRunner::MatchesExpect(const QString& path, const QString& op,
   if (normalized.startsWith(QStringLiteral("state."))) {
     normalized = normalized.mid(6);
   }
-  QJsonValue current = state_->snapshot();
+  QJsonValue current =
+      state_provider_ ? QJsonValue(state_provider_())
+                      : QJsonValue(state_->snapshot());
   for (const QString& part :
        normalized.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
     if (current.isObject()) {

@@ -519,6 +519,48 @@ python3 test/perf/perf_soak.py --transport relay \
 
 ---
 
+### 5.6 业务控件黑盒（连接/视频/音频/诊断）
+
+四个套件 + 覆盖率检查（PC 本地）：
+
+```bash
+cd /home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4
+python3 test/ui/controls/coverage_test.py
+python3 test/ui/controls/controls_connection_test.py
+python3 test/ui/controls/controls_video_test.py
+python3 test/ui/controls/controls_audio_test.py
+python3 test/ui/controls/controls_diagnostics_test.py
+```
+
+PC ↔ 板卡（relay / auto）：
+
+```bash
+export WC_BOARD_BIN=/home/elf/wc_app/webrtc_engine_main
+WC_UI_CROSS=1 WC_TRANSPORT=relay python3 test/ui/controls/controls_video_test.py
+WC_UI_CROSS=1 WC_TRANSPORT=auto  python3 test/ui/controls/controls_video_test.py
+# 其余三个套件同理
+```
+
+板卡本地（UI 在板上跑，本地双 daemon）：
+
+```bash
+cd /home/elf/wc_test
+export WC_OUT_DIR=/home/elf/wc_app WC_ENGINE=/home/elf/wc_app/webrtc_engine_main \
+  WC_SHM_PROBE=/home/elf/wc_app/shm_probe \
+  WC_SIGNAL_BIN=/home/elf/wc_app/signaling_server \
+  WC_UI_CONSOLE=/home/elf/wc_app/qt_console \
+  WC_ENV_FILE=/home/elf/wc_app/.env QT_QPA_PLATFORM=offscreen
+export WC_SPEAKER_REENABLE_FAIL=1   # 板卡重新开扬声器会失败，断言“失败有反馈”
+python3 test/ui/controls/controls_connection_test.py
+python3 test/ui/controls/controls_video_test.py
+python3 test/ui/controls/controls_audio_test.py
+python3 test/ui/controls/controls_diagnostics_test.py
+```
+
+说明：脚本用 `softexpect` 批量断言，失败会打印 `SOFTFAIL line=N ...` 并继续，
+最终退出码 5；套件会把它汇总为 FAIL。控件清单见
+`test/ui/common/control_manifest.py`（业务控件 37 个）。
+
 ## 6. 停止与清理
 
 ```bash
