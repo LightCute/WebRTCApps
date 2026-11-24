@@ -9,7 +9,11 @@
 #include <QLocalSocket>
 #include <QCheckBox>
 #include <QPushButton>
+#include <QScreen>
+#include <QShortcut>
+#include <QScrollArea>
 #include <QSettings>
+#include <QSplitter>
 #include <QTabWidget>
 
 #include "app_state.h"
@@ -43,6 +47,11 @@ class TestMainWindow : public QObject {
   void quitOnExitOn();
   void quitOnExitTimeout();
   void quitOnExitDisconnected();
+  void compactLayoutForSmallScreen();
+  void compactOffKeepsDefaultMinimum();
+  void panesDefaultByMode();
+  void panesToggleRestore();
+  void panesSnapshotAndShortcuts();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -304,6 +313,123 @@ void TestMainWindow::quitOnExitDisconnected() {
   timer.start();
   window_->close();
   QVERIFY(timer.elapsed() < 1000);
+}
+
+void TestMainWindow::compactLayoutForSmallScreen() {
+  window_->show();
+  window_->resize(1024, 600);
+  window_->setCompactMode(true);
+  // 默认两个面板收起；这里展开后检查分栏比例。
+  window_->SetTabsPaneVisible(true);
+  window_->SetLogPaneVisible(true);
+  QCoreApplication::processEvents();
+  QVERIFY(window_->compactMode());
+  QVERIFY(window_->minimumWidth() <= 1024);
+  QVERIFY(window_->minimumHeight() <= 600);
+
+  auto* main = window_->findChild<QSplitter*>(QStringLiteral("mainSplitter"));
+  auto* vert =
+      window_->findChild<QSplitter*>(QStringLiteral("verticalSplitter"));
+  QVERIFY(main != nullptr);
+  QVERIFY(vert != nullptr);
+  const QList<int> ms = main->sizes();
+  QCOMPARE(ms.size(), 2);
+  const int total = ms[0] + ms[1];
+  QVERIFY(total > 0);
+  QVERIFY(total <= 1025);
+  QVERIFY(ms[1] * 100 / total >= 38);  // Tab 区占比不低于 ~42%
+  const QList<int> vs = vert->sizes();
+  QVERIFY(vs[0] >= 240);
+  QVERIFY(vs[0] + vs[1] <= 601);
+  // 连接/视频/音频三个页可滚动。
+  QVERIFY(window_->findChildren<QScrollArea*>().size() >= 3);
+
+  const QJsonObject ui = window_->stateJson().value(QStringLiteral("ui"))
+                             .toObject();
+  QVERIFY(ui.value(QStringLiteral("compact")).toBool());
+  QVERIFY(ui.value(QStringLiteral("windowWidth")).toInt() <= 1024);
+  QVERIFY(ui.value(QStringLiteral("windowHeight")).toInt() <= 600);
+}
+
+void TestMainWindow::compactOffKeepsDefaultMinimum() {
+  window_->setCompactMode(false);
+  QVERIFY(!window_->compactMode());
+  QVERIFY(window_->minimumWidth() >= 1280);
+  QVERIFY(window_->minimumHeight() >= 720);
+}
+
+void TestMainWindow::panesDefaultByMode() {
+  window_->show();
+  QCoreApplication::processEvents();
+  window_->setCompactMode(true);
+  QCoreApplication::processEvents();
+  QVERIFY(!window_->logPaneVisible());
+  QVERIFY(!window_->tabsPaneVisible());
+  QVERIFY(window_->findChild<QWidget*>(QStringLiteral("bottomPane"))
+              ->isHidden());
+  auto* tabs = window_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(tabs != nullptr);
+  QVERIFY(tabs->isHidden());
+
+  window_->setCompactMode(false);
+  QCoreApplication::processEvents();
+  QVERIFY(window_->logPaneVisible());
+  QVERIFY(window_->tabsPaneVisible());
+  QVERIFY(!window_->findChild<QWidget*>(QStringLiteral("bottomPane"))
+               ->isHidden());
+  QVERIFY(!tabs->isHidden());
+}
+
+void TestMainWindow::panesToggleRestore() {
+  window_->show();
+  window_->resize(1024, 600);
+  window_->setCompactMode(true);
+  QCoreApplication::processEvents();
+  auto* bottom = window_->findChild<QWidget*>(QStringLiteral("bottomPane"));
+  auto* tabs = window_->findChild<QTabWidget*>(QStringLiteral("tabWidget"));
+  QVERIFY(bottom != nullptr);
+  QVERIFY(tabs != nullptr);
+
+  window_->SetLogPaneVisible(true);
+  window_->SetTabsPaneVisible(true);
+  QCoreApplication::processEvents();
+  auto* vert = window_->findChild<QSplitter*>(QStringLiteral("verticalSplitter"));
+  auto* main = window_->findChild<QSplitter*>(QStringLiteral("mainSplitter"));
+  const QList<int> v_before = vert->sizes();
+  const QList<int> h_before = main->sizes();
+
+  window_->SetLogPaneVisible(false);
+  window_->SetTabsPaneVisible(false);
+  QCoreApplication::processEvents();
+  QVERIFY(bottom->isHidden());
+  QVERIFY(tabs->isHidden());
+
+  window_->SetLogPaneVisible(true);
+  window_->SetTabsPaneVisible(true);
+  QCoreApplication::processEvents();
+  QVERIFY(!bottom->isHidden());
+  QVERIFY(!tabs->isHidden());
+  QCOMPARE(vert->sizes().size(), v_before.size());
+  QCOMPARE(main->sizes().size(), h_before.size());
+  QVERIFY(vert->sizes().at(1) > 0);
+  QVERIFY(main->sizes().at(1) > 0);
+}
+
+void TestMainWindow::panesSnapshotAndShortcuts() {
+  window_->setCompactMode(true);
+  QCoreApplication::processEvents();
+  const QJsonObject ui = window_->stateJson().value(QStringLiteral("ui"))
+                             .toObject();
+  QCOMPARE(ui.value(QStringLiteral("logVisible")).toBool(), false);
+  QCOMPARE(ui.value(QStringLiteral("tabsVisible")).toBool(), false);
+  bool f9 = false;
+  bool f10 = false;
+  for (QShortcut* shortcut : window_->findChildren<QShortcut*>()) {
+    if (shortcut->key() == QKeySequence(Qt::Key_F9)) f9 = true;
+    if (shortcut->key() == QKeySequence(Qt::Key_F10)) f10 = true;
+  }
+  QVERIFY(f9);
+  QVERIFY(f10);
 }
 
 void TestMainWindow::capabilitiesRequestedOncePerDevice() {

@@ -47,6 +47,14 @@ class MainWindow : public QMainWindow {
   void setReconnectDelayMs(int ms) { reconnect_delay_ms_ = ms; }
   // 关闭窗口时先给 daemon 发 quit 并等它退出（图标启动器使用）。
   void setQuitDaemonOnExit(bool on) { quit_daemon_on_exit_ = on; }
+  // 小屏（板卡 1024x600）紧凑布局；默认按屏幕自动判断。
+  void setCompactMode(bool on);
+  bool compactMode() const { return compact_mode_; }
+  // 日志栏 / 配置页 的收起展开（checked = 可见）。
+  void SetLogPaneVisible(bool visible);
+  void SetTabsPaneVisible(bool visible);
+  bool logPaneVisible() const { return log_visible_; }
+  bool tabsPaneVisible() const { return tabs_visible_; }
   void setStateJsonPath(const QString& path);
   void setCommandLogPath(const QString& path);
   bool writeStateJson(const QString& path);
@@ -95,11 +103,18 @@ class MainWindow : public QMainWindow {
   QPushButton* clear_button_ = nullptr;
   VideoStage* video_stage_ = nullptr;
   class QSplitter* main_splitter_ = nullptr;
+  class QSplitter* vertical_splitter_ = nullptr;
   QTabWidget* tabs_ = nullptr;
+  QWidget* bottom_pane_ = nullptr;
   bool auto_register_requested_ = false;
   bool auto_register_pending_ = false;
   bool want_connected_ = false;
   bool quit_daemon_on_exit_ = false;
+  bool compact_mode_ = false;
+  bool log_visible_ = true;
+  bool tabs_visible_ = true;
+  QList<int> saved_v_sizes_;
+  QList<int> saved_h_sizes_;
   bool roster_requested_ = false;
   QTimer* reconnect_timer_ = nullptr;
   QTimer* retry_countdown_timer_ = nullptr;

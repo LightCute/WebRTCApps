@@ -12,7 +12,7 @@
 
 RawConsole::RawConsole(QWidget* parent) : QWidget(parent) {
   auto* layout = new QHBoxLayout(this);
-  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setContentsMargins(0, 0, 6, 0);
   layout->setSpacing(6);
 
   mode_button_ = new QPushButton(QStringLiteral("JSON"), this);

@@ -21,10 +21,15 @@ class SessionBar : public QWidget {
 
   QString socketPath() const;
   void setSocketPath(const QString& path);
+  // 日志栏 / 配置页 的收起展开状态（checked = 可见）。
+  void setLogPaneVisible(bool visible);
+  void setTabsPaneVisible(bool visible);
 
  signals:
   void connectRequested(const QString& socketPath);
   void disconnectRequested();
+  void logPaneToggled(bool visible);
+  void tabsPaneToggled(bool visible);
 
  private:
   void OnConnectClicked();
@@ -33,6 +38,8 @@ class SessionBar : public QWidget {
   QLabel* dot_ = nullptr;
   QLineEdit* socket_edit_ = nullptr;
   QPushButton* connect_button_ = nullptr;
+  QPushButton* log_toggle_ = nullptr;
+  QPushButton* tabs_toggle_ = nullptr;
   QLabel* signaling_chip_ = nullptr;
   QLabel* dc_chip_ = nullptr;
   QLabel* video_chip_ = nullptr;

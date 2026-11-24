@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QScreen>
 #include <QTabWidget>
 #include <QTimer>
 
@@ -86,12 +87,33 @@ int main(int argc, char* argv[]) {
   if (quit_on_exit) window.setQuitDaemonOnExit(true);
   const std::string script = ParseStr(argc, argv, "script", "");
 
-  window.show();
+  // 小屏（板卡 1024x600）适配：默认按屏幕可用区域判断；
+  // --compact / WEBRTC_UI_COMPACT=1 可强制，--no-compact 可关闭。
+  bool compact = false;
+  if (QScreen* screen = QGuiApplication::primaryScreen()) {
+    const QRect avail = screen->availableGeometry();
+    compact = avail.width() < 1280 || avail.height() < 800;
+  }
+  if (HasFlag(argc, argv, "compact")) compact = true;
+  if (HasFlag(argc, argv, "no-compact")) compact = false;
+  if (const char* env = std::getenv("WEBRTC_UI_COMPACT")) {
+    const std::string value(env);
+    if (value == "1" || value == "true" || value == "on") compact = true;
+    if (value == "0" || value == "false" || value == "off") compact = false;
+  }
+  window.setCompactMode(compact);
+  if (compact) {
+    window.showMaximized();
+  } else {
+    window.show();
+  }
   const std::string tab = ParseStr(argc, argv, "tab", "");
   if (!tab.empty()) {
     if (auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("tabWidget"))) {
       tabs->setCurrentIndex(std::atoi(tab.c_str()));
     }
+    // 显式指定 Tab 的自动化场景需要配置页可见。
+    window.SetTabsPaneVisible(true);
   }
   const std::string diag_page = ParseStr(argc, argv, "diag-page", "");
   if (!diag_page.empty()) {
@@ -99,6 +121,7 @@ int main(int argc, char* argv[]) {
             QStringLiteral("diagnosticsTab"))) {
       diagnostics->selectPage(std::atoi(diag_page.c_str()));
     }
+    window.SetTabsPaneVisible(true);
   }
   if (auto_connect) window.StartAutoConnect();
   if (auto_register) window.StartAutoRegister();

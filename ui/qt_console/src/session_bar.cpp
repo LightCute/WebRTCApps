@@ -39,6 +39,25 @@ SessionBar::SessionBar(QWidget* parent) : QWidget(parent) {
   layout->addWidget(connect_button_);
 
   layout->addStretch(1);
+
+  log_toggle_ = new QPushButton(QStringLiteral("日志"), this);
+  log_toggle_->setObjectName(QStringLiteral("toggleLogPane"));
+  log_toggle_->setCheckable(true);
+  log_toggle_->setChecked(true);
+  log_toggle_->setToolTip(QStringLiteral("收起/展开日志栏（F9）"));
+  layout->addWidget(log_toggle_);
+  tabs_toggle_ = new QPushButton(QStringLiteral("配置"), this);
+  tabs_toggle_->setObjectName(QStringLiteral("toggleTabsPane"));
+  tabs_toggle_->setCheckable(true);
+  tabs_toggle_->setChecked(true);
+  tabs_toggle_->setToolTip(QStringLiteral("收起/展开配置页（F10）"));
+  layout->addWidget(tabs_toggle_);
+
+  connect(log_toggle_, &QPushButton::toggled, this,
+          &SessionBar::logPaneToggled);
+  connect(tabs_toggle_, &QPushButton::toggled, this,
+          &SessionBar::tabsPaneToggled);
+
   signaling_chip_ = MakeChip();
   dc_chip_ = MakeChip();
   video_chip_ = MakeChip();
@@ -54,6 +73,18 @@ SessionBar::SessionBar(QWidget* parent) : QWidget(parent) {
           &SessionBar::OnConnectClicked);
 
   applyState(AppStateData{});
+}
+
+void SessionBar::setLogPaneVisible(bool visible) {
+  if (log_toggle_ == nullptr) return;
+  const QSignalBlocker blocker(log_toggle_);
+  log_toggle_->setChecked(visible);
+}
+
+void SessionBar::setTabsPaneVisible(bool visible) {
+  if (tabs_toggle_ == nullptr) return;
+  const QSignalBlocker blocker(tabs_toggle_);
+  tabs_toggle_->setChecked(visible);
 }
 
 QString SessionBar::socketPath() const {

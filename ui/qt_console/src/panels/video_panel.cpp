@@ -42,6 +42,7 @@ VideoPanel::VideoPanel(QWidget* parent) : QWidget(parent) {
 
   status_ = new QLabel(this);
   status_->setObjectName(QStringLiteral("videoStatus"));
+  status_->setWordWrap(true);
   status_->setStyleSheet(
       "QLabel { color:#E6EDF3; font-size:15px; padding:6px 8px;"
       " background:#161B22; border:1px solid #2B3542; border-radius:4px; }");

@@ -1,5 +1,7 @@
 #include "main_window.h"
 
+#include <algorithm>
+
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -16,6 +18,9 @@
 #include <QPushButton>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QScreen>
+#include <QScrollArea>
+#include <QShortcut>
 #include <QSettings>
 #include <QSplitter>
 #include <QTabWidget>
@@ -81,9 +86,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
           &MainWindow::FinishHydration);
 
   setWindowTitle(QStringLiteral("WebRTC 控制台"));
-  setMinimumSize(1280, 720);
+  setMinimumSize(640, 480);
   BuildUi();
   ConnectSignals();
+  auto* log_shortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
+  connect(log_shortcut, &QShortcut::activated, this,
+          [this] { SetLogPaneVisible(!log_visible_); });
+  auto* tabs_shortcut = new QShortcut(QKeySequence(Qt::Key_F10), this);
+  connect(tabs_shortcut, &QShortcut::activated, this,
+          [this] { SetTabsPaneVisible(!tabs_visible_); });
   RestoreSettings();
   ApplyState();
 }
@@ -99,6 +110,7 @@ void MainWindow::BuildUi() {
   root_layout->addWidget(session_bar_);
 
   main_splitter_ = new QSplitter(Qt::Horizontal, root);
+  main_splitter_->setObjectName(QStringLiteral("mainSplitter"));
   main_splitter_->setChildrenCollapsible(false);
   BuildVideoStage();
   BuildTabs();
@@ -108,20 +120,23 @@ void MainWindow::BuildUi() {
   main_splitter_->setStretchFactor(1, 2);
   main_splitter_->setSizes({960, 600});
 
-  auto* bottom = new QWidget(root);
+  bottom_pane_ = new QWidget(root);
+  bottom_pane_->setObjectName(QStringLiteral("bottomPane"));
+  auto* bottom = bottom_pane_;
   auto* bottom_layout = new QVBoxLayout(bottom);
   bottom_layout->setContentsMargins(0, 0, 0, 0);
   bottom_layout->setSpacing(0);
   BuildBottomPane(bottom_layout);
 
-  auto* vertical = new QSplitter(Qt::Vertical, root);
-  vertical->setChildrenCollapsible(false);
-  vertical->addWidget(main_splitter_);
-  vertical->addWidget(bottom);
-  vertical->setStretchFactor(0, 4);
-  vertical->setStretchFactor(1, 1);
-  vertical->setSizes({680, 180});
-  root_layout->addWidget(vertical, 1);
+  vertical_splitter_ = new QSplitter(Qt::Vertical, root);
+  vertical_splitter_->setObjectName(QStringLiteral("verticalSplitter"));
+  vertical_splitter_->setChildrenCollapsible(false);
+  vertical_splitter_->addWidget(main_splitter_);
+  vertical_splitter_->addWidget(bottom);
+  vertical_splitter_->setStretchFactor(0, 4);
+  vertical_splitter_->setStretchFactor(1, 1);
+  vertical_splitter_->setSizes({680, 180});
+  root_layout->addWidget(vertical_splitter_, 1);
 
   setCentralWidget(root);
 }
@@ -135,15 +150,25 @@ void MainWindow::BuildTabs() {
   tabs_ = new QTabWidget(this);
   tabs_->setObjectName(QStringLiteral("tabWidget"));
 
+  // 小屏（1024x600）下页面内容可能超出高度：给三个配置页套滚动区，
+  // 诊断页自身已带滚动，保持原样。
+  auto add_scrolled = [this](QWidget* page, const QString& title) {
+    auto* scroll = new QScrollArea(tabs_);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidget(page);
+    tabs_->addTab(scroll, title);
+  };
+
   connection_panel_ = new ConnectionPanel(tabs_);
   connection_panel_->setObjectName(QStringLiteral("connectionPanel"));
-  tabs_->addTab(connection_panel_, QStringLiteral("连接"));
+  add_scrolled(connection_panel_, QStringLiteral("连接"));
 
   video_panel_ = new VideoPanel(tabs_);
-  tabs_->addTab(video_panel_, QStringLiteral("视频"));
+  add_scrolled(video_panel_, QStringLiteral("视频"));
 
   audio_panel_ = new AudioPanel(tabs_);
-  tabs_->addTab(audio_panel_, QStringLiteral("音频"));
+  add_scrolled(audio_panel_, QStringLiteral("音频"));
 
   diagnostics_panel_ = new DiagnosticsPanel(stats_controller_, tabs_);
   diagnostics_panel_->setObjectName(QStringLiteral("diagnosticsTab"));
@@ -228,6 +253,10 @@ void MainWindow::ConnectSignals() {
   connect(stats_controller_, &StatsController::changed, this,
           &MainWindow::ApplyState);
 
+  connect(session_bar_, &SessionBar::logPaneToggled, this,
+          &MainWindow::SetLogPaneVisible);
+  connect(session_bar_, &SessionBar::tabsPaneToggled, this,
+          &MainWindow::SetTabsPaneVisible);
   connect(session_bar_, &SessionBar::connectRequested, this,
           [this](const QString& path) {
             if (path.isEmpty()) {
@@ -670,6 +699,16 @@ QJsonObject MainWindow::BuildStateJson() const {
   ui["tab"] = tabs_ != nullptr ? tabs_->currentIndex() : 0;
   ui["diagPage"] =
       diagnostics_panel_ != nullptr ? diagnostics_panel_->currentPage() : 0;
+  ui["compact"] = compact_mode_;
+  ui["logVisible"] = log_visible_;
+  ui["tabsVisible"] = tabs_visible_;
+  ui["windowWidth"] = width();
+  ui["windowHeight"] = height();
+  if (screen() != nullptr) {
+    const QRect avail = screen()->availableGeometry();
+    ui["screenWidth"] = avail.width();
+    ui["screenHeight"] = avail.height();
+  }
   root["ui"] = ui;
   return root;
 }
@@ -692,6 +731,89 @@ void MainWindow::setServer(const QString& server) {
 
 void MainWindow::setClientName(const QString& name) {
   connection_panel_->setClientName(name);
+}
+
+void MainWindow::SetLogPaneVisible(bool visible) {
+  log_visible_ = visible;
+  if (bottom_pane_ != nullptr && vertical_splitter_ != nullptr) {
+    if (visible) {
+      bottom_pane_->show();
+      if (!saved_v_sizes_.isEmpty()) {
+        vertical_splitter_->setSizes(saved_v_sizes_);
+      }
+    } else {
+      saved_v_sizes_ = vertical_splitter_->sizes();
+      bottom_pane_->hide();
+    }
+  }
+  if (session_bar_ != nullptr) session_bar_->setLogPaneVisible(visible);
+}
+
+void MainWindow::SetTabsPaneVisible(bool visible) {
+  tabs_visible_ = visible;
+  if (tabs_ != nullptr && main_splitter_ != nullptr) {
+    if (visible) {
+      tabs_->show();
+      if (!saved_h_sizes_.isEmpty()) {
+        main_splitter_->setSizes(saved_h_sizes_);
+      }
+    } else {
+      saved_h_sizes_ = main_splitter_->sizes();
+      tabs_->hide();
+    }
+  }
+  if (session_bar_ != nullptr) session_bar_->setTabsPaneVisible(visible);
+}
+
+void MainWindow::setCompactMode(bool on) {
+  compact_mode_ = on;
+  const QRect avail = screen() != nullptr
+                          ? screen()->availableGeometry()
+                          : QRect(0, 0, 1024, 600);
+  const int target_w = std::min(avail.width(), std::max(1, width()));
+  const int target_h = std::min(avail.height(), std::max(1, height()));
+  if (on) {
+    setMinimumSize(640, 480);
+    resize(target_w, target_h);
+    if (session_bar_ != nullptr) session_bar_->setFixedHeight(34);
+    if (main_splitter_ != nullptr) {
+      main_splitter_->setSizes({target_w * 52 / 100, target_w * 48 / 100});
+    }
+    if (vertical_splitter_ != nullptr) {
+      const int bottom = std::clamp(target_h / 4, 100, 150);
+      vertical_splitter_->setChildrenCollapsible(true);
+      vertical_splitter_->setSizes(
+          {std::max(240, target_h - bottom), bottom});
+    }
+    if (log_view_ != nullptr) {
+      log_view_->setStyleSheet(
+          "QListView { background:#0B0E12; color:#C9D1D9;"
+          " font-family:monospace; font-size:11px; }");
+    }
+    // 紧凑边距/标签内边距（只影响 Tab 外观）。
+    setStyleSheet(QStringLiteral(
+        "QTabWidget::pane { border:0; }"
+        "QTabBar::tab { padding:3px 8px; }"));
+    // 板卡小屏默认：日志与配置都收起，视频满屏；每次启动恢复该默认。
+    SetLogPaneVisible(false);
+    SetTabsPaneVisible(false);
+  } else {
+    setMinimumSize(1280, 720);
+    if (session_bar_ != nullptr) session_bar_->setFixedHeight(40);
+    if (main_splitter_ != nullptr) main_splitter_->setSizes({960, 600});
+    if (vertical_splitter_ != nullptr) {
+      vertical_splitter_->setChildrenCollapsible(false);
+      vertical_splitter_->setSizes({680, 180});
+    }
+    if (log_view_ != nullptr) {
+      log_view_->setStyleSheet(
+          "QListView { background:#0B0E12; color:#C9D1D9;"
+          " font-family:monospace; font-size:13px; }");
+    }
+    setStyleSheet(QString());
+    SetLogPaneVisible(true);
+    SetTabsPaneVisible(true);
+  }
 }
 
 void MainWindow::RestoreSettings() {
