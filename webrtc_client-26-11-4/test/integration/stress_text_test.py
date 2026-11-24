@@ -671,8 +671,10 @@ def interface_coverage(offerer, answerer, spare=None):
             s1 is not None and s2 is not None and
             s2.get("bytes_sent", 0) > s1.get("bytes_sent", 0),
             f"{s1 and s1.get('bytes_sent')} -> {s2 and s2.get('bytes_sent')}")
-    c.check("video_stats fps>0", bool(s1) and s1.get("fps", 0) > 0,
-            f"fps={s1 and s1.get('fps')}")
+    # 首个 1s 采样窗口可能早于首帧编码完成（fps=0），看 s1/s2 的较大值。
+    fps_seen = max((s1 or {}).get("fps", 0), (s2 or {}).get("fps", 0))
+    c.check("video_stats fps>0", fps_seen > 0,
+            f"fps={fps_seen}")
 
     # ---- 强制关键帧 ----
     base_key = s2.get("key_frames_encoded", 0) if s2 else 0

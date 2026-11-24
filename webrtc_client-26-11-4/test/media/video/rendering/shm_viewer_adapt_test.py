@@ -31,6 +31,9 @@ harness.LOG_DIR = "/tmp/wc_shm_viewer_adapt_logs"
 
 VIEWER = paths.VIEWER
 VIEWER_SRC = paths.VIEWER_SRC
+# rate_meter.h 已随 UI common 重构迁到 apps/ui/common/shm_video/。
+COMMON_SHM_SRC = os.path.normpath(
+    os.path.join(paths.VIEWER_SRC, "..", "..", "common", "shm_video"))
 RATE_METER_SRC = os.path.normpath(
     os.path.join(paths.VIEWER_SRC, "..", "test", "rate_meter_test.cc"))
 RATE_METER_BIN = "/tmp/wc_rate_meter_test"
@@ -42,8 +45,8 @@ ERRLOG = "/tmp/wc_shm_viewer_adapt_stderr.log"
 
 def run_rate_meter_unit():
     r = subprocess.run(
-        ["g++", "-std=c++17", "-O2", "-I", VIEWER_SRC, RATE_METER_SRC,
-         "-o", RATE_METER_BIN],
+        ["g++", "-std=c++17", "-O2", "-I", VIEWER_SRC, "-I", COMMON_SHM_SRC,
+         RATE_METER_SRC, "-o", RATE_METER_BIN],
         capture_output=True, text=True)
     if r.returncode != 0:
         fail(f"RateMeter 编译失败: {r.stderr[-500:]}")

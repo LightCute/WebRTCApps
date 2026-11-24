@@ -180,8 +180,14 @@ def main():
                                              1280, 720, 30)
         if not ok:
             raise RuntimeError("board 720p profile: " + err)
-        time.sleep(2)
-        ra = p.render_info(pc, "remote")
+        # 降档要等 helper 重启 + 编码器重配，轮询最多 10s。
+        deadline = time.time() + 10
+        ra = {}
+        while time.time() < deadline:
+            ra = p.render_info(pc, "remote")
+            if (ra.get("width"), ra.get("height")) == (1280, 720):
+                break
+            time.sleep(0.5)
         if (ra.get("width"), ra.get("height")) != (1280, 720):
             raise RuntimeError("board->PC back to 720p failed: %s" % ra)
         print("720p switch back OK")

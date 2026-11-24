@@ -178,10 +178,13 @@ def read_logs(log_dir):
 
 
 def wait_remote_resolution(log_dir, expected, timeout=20.0):
+    """等远端出现指定分辨率（当前日志：RemoteVideoCounter / SHM first frame）。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
         for line in read_logs(log_dir).splitlines():
-            if "Remote video frame" in line and expected in line.split("Remote video frame")[-1]:
+            if "RemoteVideoCounter fps=" in line and expected in line:
+                return True
+            if "SHM video first frame" in line and expected in line:
                 return True
         time.sleep(0.3)
     return False

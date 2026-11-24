@@ -138,17 +138,20 @@ def wait_log(log_dir, needle, timeout=10.0):
     return False
 
 
-def max_frame_count(log_dir):
-    """解析日志里 "Remote video frame #N"，返回最大 N。"""
-    best = 0
+def remote_fps_samples(log_dir):
+    """返回远端 SHM sink 的每秒 fps 采样（当前日志格式）。
+
+    旧格式 `Remote video frame #N` 已不再输出，改为每秒一条
+    `ShmVideoSink[remote] fps=<rate>`；采样条数即“持续流动的秒数”。
+    """
+    samples = []
     for line in read_logs(log_dir).splitlines():
-        if "Remote video frame #" in line:
+        if "ShmVideoSink[remote] fps=" in line:
             try:
-                n = int(line.split("Remote video frame #")[1].split()[0])
-                best = max(best, n)
+                samples.append(float(line.rsplit("fps=", 1)[1].split()[0]))
             except (IndexError, ValueError):
                 pass
-    return best
+    return samples
 
 
 def main():
@@ -215,13 +218,17 @@ def main():
             fail("T3 offerer 未收到 answerer 视频轨")
         print("T3 双方均收到远端视频轨（错开重协商）")
 
-        # T4: 帧持续流动（等待 5 秒，两边帧计数都应 > 60）
+        # T4: 帧持续流动（等待 5 秒，两边都应出现 ≥3 条采样且 ≥10fps）
         time.sleep(5)
-        o_frames = max_frame_count(LOGDIR_O)
-        a_frames = max_frame_count(LOGDIR_A)
-        print(f"T4 远端帧计数: offerer={o_frames}, answerer={a_frames}")
-        if o_frames < 60 or a_frames < 60:
-            fail(f"T4 帧数不足（5 秒内应 >60）: {o_frames}/{a_frames}")
+        o_samples = remote_fps_samples(LOGDIR_O)
+        a_samples = remote_fps_samples(LOGDIR_A)
+        o_rate = max(o_samples[-3:]) if o_samples else 0.0
+        a_rate = max(a_samples[-3:]) if a_samples else 0.0
+        print(f"T4 远端 fps 采样: offerer={len(o_samples)} 条/{o_rate:.1f}fps, "
+              f"answerer={len(a_samples)} 条/{a_rate:.1f}fps")
+        if len(o_samples) < 3 or o_rate < 10 or len(a_samples) < 3 or a_rate < 10:
+            fail(f"T4 远端帧流不足: offerer={len(o_samples)}/{o_rate:.1f} "
+                 f"answerer={len(a_samples)}/{a_rate:.1f}")
 
         # T5: 确认两边用的是不同摄像头
         o_log, a_log = read_logs(LOGDIR_O), read_logs(LOGDIR_A)
@@ -232,14 +239,14 @@ def main():
         print("T5 两个 daemon 确认使用不同摄像头")
 
         # T6a: 通话中切到空闲设备（合成）→ 成功，画面继续
-        before_o = max_frame_count(LOGDIR_O)
+        before_o = len(remote_fps_samples(LOGDIR_O))
         offerer.send("set_video_device synthetic_hd")
         ev = offerer.wait("video_device", timeout=20)
         if not ev or ev.get("result") != "success":
             fail(f"T6a 切到 synthetic_hd 失败: {ev}")
         time.sleep(4)
-        after_o = max_frame_count(LOGDIR_O)
-        print(f"T6a offerer 帧计数 {before_o} -> {after_o}（切到 synthetic_hd）")
+        after_o = len(remote_fps_samples(LOGDIR_O))
+        print(f"T6a offerer 远端 fps 采样 {before_o} -> {after_o}（切到 synthetic_hd）")
         if after_o <= before_o:
             fail("T6a 切到 synthetic_hd 后画面停止")
 
@@ -265,9 +272,9 @@ def main():
         if not (offerer.alive() and answerer.alive()):
             fail("T6 切换过程后进程崩溃")
         # 失败后画面仍应继续（沿用原设备）
-        before_o = max_frame_count(LOGDIR_O)
+        before_o = len(remote_fps_samples(LOGDIR_O))
         time.sleep(3)
-        if max_frame_count(LOGDIR_O) <= before_o:
+        if len(remote_fps_samples(LOGDIR_O)) <= before_o:
             fail("T6c 切换失败后画面停止")
         print("T6 切换场景全部 OK（无崩溃、画面持续）")
 

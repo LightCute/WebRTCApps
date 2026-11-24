@@ -544,6 +544,13 @@ gboolean TimeoutCb(gpointer user_data) {
 }
 
 void Cleanup(State* s) {
+  // 先停管线并等状态切换完成，确保 appsink 回调不再提交 RGA，再释放 DMA 池。
+  // 否则切档退出时最后几帧可能向已释放的 dst 缓冲提交 RGA，触发
+  // rga_mm "dst channel map job buffer failed" 及内核 Oops。
+  if (s->pipeline) {
+    gst_element_set_state(s->pipeline, GST_STATE_NULL);
+    gst_element_get_state(s->pipeline, nullptr, nullptr, 5 * GST_SECOND);
+  }
   s->dma_running = false;
   if (s->dma_server_fd >= 0) {
     close(s->dma_server_fd);
@@ -578,7 +585,6 @@ void Cleanup(State* s) {
     s->dma_pool = nullptr;
   }
   if (s->pipeline) {
-    gst_element_set_state(s->pipeline, GST_STATE_NULL);
     gst_object_unref(s->pipeline);
     s->pipeline = nullptr;
   }

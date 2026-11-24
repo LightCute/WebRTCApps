@@ -129,11 +129,18 @@ def read_logs(log_dir):
 
 
 def wait_remote_resolution(log_dir, expected, timeout=30.0):
-    """等待远端帧计数日志出现指定分辨率（只看 Remote video frame 行）。"""
+    """等待远端帧计数/首帧日志出现指定分辨率。
+
+    当前引擎的远端帧日志为每秒一条 `RemoteVideoCounter fps=... <W>x<H>`，
+    首帧为 `SHM video first frame remote <W>x<H>`；旧的
+    `Remote video frame #N` 已不再输出。
+    """
     deadline = time.time() + timeout
     while time.time() < deadline:
         for line in read_logs(log_dir).splitlines():
-            if "Remote video frame" in line and expected in line.split("Remote video frame")[-1]:
+            if "RemoteVideoCounter fps=" in line and expected in line:
+                return True
+            if "SHM video first frame" in line and expected in line:
                 return True
         time.sleep(0.3)
     return False

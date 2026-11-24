@@ -2,7 +2,7 @@
 """UI 黑盒：SHM 视频渲染（本地/远端、独立开关、stale）。
 
 覆盖：默认开启渲染；本地/远端帧数增长；关闭开关后停止；重新开启恢复；
-video_off 后本地画面 stale。
+video_off 后本地画面清空（不再读旧 SHM 段）。
 """
 import os
 import sys
@@ -143,8 +143,10 @@ def main():
 
         st = ui.read_json(paths["s6"])
         local = st.get("video", {}).get("render", {}).get("local", {})
-        checker.check("video_off 后本地画面 stale",
-                      local.get("stale") is True, str(local))
+        # 约定：video_off 后清空本地 SHM 段，画面消失而不是继续显示旧帧。
+        checker.check("video_off 后本地画面清空",
+                      local.get("present") is False and not local.get("name"),
+                      str(local))
     finally:
         for proc in uis:
             proc.cleanup()

@@ -99,6 +99,8 @@ def main():
     offerer = Daemon("offerer", "/tmp/wc_video_o.sock")
     answerer = Daemon("answerer", "/tmp/wc_video_a.sock")
     try:
+        # 清理旧日志：LOG_DIR 跨运行复用，残留旧版日志会让断言假通过。
+        subprocess.run(["rm", "-rf", LOG_DIR])
         os.makedirs(LOG_DIR, exist_ok=True)
         offerer.start()
         answerer.start()
@@ -140,16 +142,16 @@ def main():
             fail("not connected")
         print("T2 双方均收到远端视频轨 remote_video.started + connected")
 
-        # T3: 等 2 秒，检查日志有 "Remote video frame"
+        # T3: 等 2 秒，检查远端帧统计（旧 "Remote video frame #N" 已不再输出）
         time.sleep(3)
         logs = ""
         for f in os.listdir(LOG_DIR):
             if f.endswith(".log"):
                 with open(os.path.join(LOG_DIR, f)) as fh:
                     logs += fh.read()
-        if "Remote video frame #1" not in logs:
-            fail("日志未见远端视频帧计数")
-        print("T3 远端视频帧计数日志 OK")
+        if "ShmVideoSink[remote] fps=" not in logs:
+            fail("日志未见远端视频帧统计")
+        print("T3 远端视频帧统计日志 OK")
 
         # T4: 空闲 video_off（停止采集+预览）
         offerer.send("leave")

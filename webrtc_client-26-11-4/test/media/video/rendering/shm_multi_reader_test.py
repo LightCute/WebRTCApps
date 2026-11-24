@@ -196,7 +196,7 @@ def main():
         if res["skipped"] != 0:
             fail(f"首读者 skipped 应为 0: {res}")
         expect_len = 640 * 480 * 3 // 2
-        if res["format"] != 0 or res["frame_len"] != expect_len:
+        if res["format"] not in (0, 2) or res["frame_len"] != expect_len:
             fail(f"帧格式/长度异常: {res}")
         print(f"T1 single reader ABI v2 OK frames={res['frames']} "
               f"frame_len={res['frame_len']}")

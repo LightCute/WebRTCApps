@@ -181,7 +181,7 @@ def main():
         name = ev["name"]
         if not name.startswith("/wc_video_remote_"):
             fail(f"SHM 名异常: {name}")
-        if ev.get("format") != "I420" or ev.get("slot_size") != 8 * 1024 * 1024:
+        if ev.get("format") not in ("I420", "NV12") or ev.get("slot_size") != 8 * 1024 * 1024:
             fail(f"video_render 字段异常: {ev}")
         time.sleep(0.5)
         check_abi(name)
@@ -190,7 +190,7 @@ def main():
             fail(f"probe 首帧读取失败: {res_hdr} rc={rc_hdr}")
         expect_len = res_hdr["width"] * res_hdr["height"] * 3 // 2
         if (res_hdr["width"] != 640 or res_hdr["height"] != 480 or
-                res_hdr["format"] != 0 or res_hdr["frame_len"] != expect_len):
+                res_hdr["format"] not in (0, 2) or res_hdr["frame_len"] != expect_len):
             fail(f"帧头异常: {res_hdr}")
         print(f"T1 video_render {name} {res_hdr['width']}x{res_hdr['height']} "
               f"frame_len={res_hdr['frame_len']}")
