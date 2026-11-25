@@ -732,10 +732,41 @@ rm -f /dev/shm/wc_*
 
 ## 7. H.264 / H.265
 
-- **H.264**：MPP 硬编/硬解，板卡↔PC 已验证；
-- **H.265**：MPP 硬编/硬解，板卡↔板卡已验证；PC 没有 H265 解码器；
-- 默认 H264 优先；板内 H265：`WEBRTC_PREFER_CODEC=h265 ./run_daemon.sh`；
-- 视频格式为 **NV12**（发送 RGA 输出、接收解码直传、UI 着色器直接采样）。
+- **H.264**：MPP 硬编/硬解（板卡）+ OpenH264 软编/软解（PC），已验证；
+- **H.265**：板卡 MPP 硬编/硬解；PC 用 **libx265 软编 + FFmpeg hevc 软解**，
+  板卡↔PC 双向已验证；
+- 默认 H265 优先，协商不到/后端不可用回退 H264；
+  - PC：`WEBRTC_VIDEO_CODEC=h265`（默认 auto 已含 H265）；
+  - 板卡：默认 H265；`WEBRTC_PREFER_CODEC=h264` 可强制 H264；
+- SDP 统一 `H265/90000` + `level-id=186;tx-mode=SRST`；
+- PC 构建需要 `libavcodec-dev libavutil-dev`（头文件）；运行期通过
+  `dlopen(libavcodec.so.62)` 加载宿主 FFmpeg，避免与 WebRTC 静态 FFmpeg 冲突；
+- 视频格式为 **NV12**（发送 RGA 输出、接收解码直传、UI 着色器直接采样）；
+- **本端视频关也能收远端视频**：caller 会自动加入 recvonly 视频 transceiver；
+  若仍看不到远端画面，先确认通话 SDP 含 `m=video`，再查 `video_render(remote)` 的 ready。
+
+PC H265 构建（一次性）：
+
+```bash
+sudo apt install libavcodec-dev libavutil-dev libswscale-dev
+apps/webrtc_client-26-11-4/scripts/setup_ffmpeg_h265_headers.sh
+# out/webrtc_client_x64/args.gn 需有 rtc_use_h265 = true
+ninja -C out/webrtc_client_x64 webrtc_engine_main
+```
+
+H265 测试：
+
+```bash
+# PC↔PC（H265 1280x720 + H264 回退）
+python3 test/media/video/h265_test.py
+
+# PC↔板卡双向，1280x720 与 2592x1944
+python3 test/perf/h265_cross_test.py
+WC_TRANSPORT=auto python3 test/perf/h265_cross_test.py
+```
+
+实测（i5-12490F）：640/720/1080 约 30/28/30fps，2592×1944 PC 编码约
+19–23fps、PC 软解约 15fps；帧率按实际发送，不静默降档。
 
 ---
 

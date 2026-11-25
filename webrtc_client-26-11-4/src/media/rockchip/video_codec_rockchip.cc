@@ -30,8 +30,9 @@ CreateRockchipEncoderFactory() {
         webrtc::MppH264EncoderTemplateAdapter>>();
   }
   const char* prefer = std::getenv("WEBRTC_PREFER_CODEC");
-  const bool prefer_h265 = prefer != nullptr && std::strcmp(prefer, "h265") == 0;
-  if (prefer_h265) {
+  const bool prefer_h264 = prefer != nullptr &&
+                           std::strcmp(prefer, "h264") == 0;
+  if (!prefer_h264) {
     RTC_LOG(LS_INFO) << "MPP available, prefer H265 encoder";
     return std::make_unique<webrtc::VideoEncoderFactoryTemplate<
         webrtc::MppH265EncoderTemplateAdapter,
@@ -54,8 +55,9 @@ CreateRockchipDecoderFactory() {
     return nullptr;
   }
   const char* prefer = std::getenv("WEBRTC_PREFER_CODEC");
-  const bool prefer_h265 = prefer != nullptr && std::strcmp(prefer, "h265") == 0;
-  if (prefer_h265) {
+  const bool prefer_h264 = prefer != nullptr &&
+                           std::strcmp(prefer, "h264") == 0;
+  if (!prefer_h264) {
     RTC_LOG(LS_INFO) << "MPP available, prefer H265 decoder";
     return std::make_unique<webrtc::VideoDecoderFactoryTemplate<
         webrtc::MppH265DecoderTemplateAdapter,

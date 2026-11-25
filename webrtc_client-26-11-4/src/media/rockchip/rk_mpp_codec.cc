@@ -6,6 +6,7 @@
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 
 #include "media/rockchip/rk_mpp_codec.h"
+#include "media/h265/h265_format.h"
 #include "media/rockchip/i420_dma.h"
 #include "media/rockchip/nv12_dma.h"
 
@@ -105,17 +106,10 @@ std::unique_ptr<VideoDecoder> MppH264DecoderTemplateAdapter::CreateDecoder(
 
 namespace {
 std::vector<SdpVideoFormat> MppH265Formats() {
-  // SDP 里的 H265 带 level-id；工厂按 name+parameters 精确匹配，
-  // 常见 level（3.1/4.0/4.1/5.0/5.1/5.2/6.0/6.1/6.2）都列出。
-  const char* levels[] = {"93", "120", "123", "150", "153",
-                          "156", "180", "183", "186"};
-  std::vector<SdpVideoFormat> formats;
-  for (const char* level : levels) {
-    formats.emplace_back(SdpVideoFormat::H265().name,
-                         SdpVideoFormat::H265().parameters);
-    formats.back().parameters["level-id"] = level;
-  }
-  return formats;
+  // 与 PC 共用同一组 H265 SDP 格式（186 在前）：工厂按
+  // name+parameters 精确匹配，reoffer 时 answer level 取 min(local, offer)，
+  // 两端列表必须完全一致，否则接收端会退回 NullVideoDecoder。
+  return webrtc_media::H265SdpFormats();
 }
 }  // namespace
 

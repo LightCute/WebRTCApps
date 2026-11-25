@@ -2686,6 +2686,17 @@ void webrtc_engine::StartCallImpl(int peer_id) {
   }
   if (video_enabled_) {
     AddVideoTrackToPc();  // 建 offer 前加视频轨，offer 才含视频 m-line
+  } else {
+    // 本端视频关但希望接收对端视频：预先放一个 recvonly 视频 transceiver，
+    // 否则 offer 里没有 video m-line，对端（如板卡）的视频永远发不过来。
+    RtpTransceiverInit init;
+    init.direction = RtpTransceiverDirection::kRecvOnly;
+    auto transceiver =
+        peer_connection_->AddTransceiver(MediaType::VIDEO, init);
+    if (!transceiver.ok()) {
+      RTC_LOG(LS_WARNING) << "Add recvonly video transceiver failed: "
+                          << transceiver.error().message();
+    }
   }
   if (audio_enabled_) {
     AddAudioTrackToPc();  // 同上：offer 才含音频 m-line

@@ -15,6 +15,9 @@
 #include "api/video_codecs/video_encoder_factory_template_libvpx_vp8_adapter.h"
 #include "api/video_codecs/video_encoder_factory_template_open_h264_adapter.h"
 #include "media/rockchip/video_codec_rockchip.h"
+#if !defined(__aarch64__)
+#include "media/h265/ffmpeg_h265_adapters.h"
+#endif
 #include "rtc_base/logging.h"
 #include "rtc_base/time_utils.h"
 
@@ -67,12 +70,38 @@ void ConfigureVideoCodecs(webrtc::PeerConnectionFactoryDependencies& deps) {
           new webrtc::VideoEncoderFactoryTemplate<
               webrtc::LibvpxVp8EncoderTemplateAdapter>());
     }
+#if !defined(__aarch64__)
+    // 默认 auto / h265：H265 优先，H264/VP8 兜底；FFmpeg 不可用时自动省略 H265。
+    if (mode != "h264_sw" && !mode.empty() &&
+        webrtc_media::FfmpegH265Encoder::IsAvailable()) {
+      return std::unique_ptr<webrtc::VideoEncoderFactory>(
+          new webrtc::VideoEncoderFactoryTemplate<
+              webrtc_media::FfmpegH265EncoderTemplateAdapter,
+              webrtc::OpenH264EncoderTemplateAdapter,
+              webrtc::LibvpxVp8EncoderTemplateAdapter>());
+    }
+#endif
     return std::unique_ptr<webrtc::VideoEncoderFactory>(
         new webrtc::VideoEncoderFactoryTemplate<
             webrtc::OpenH264EncoderTemplateAdapter,
             webrtc::LibvpxVp8EncoderTemplateAdapter>());
   };
   auto make_sw_decoder = [&]() {
+    if (mode == "vp8") {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
+#if !defined(__aarch64__)
+    if (mode != "h264_sw" && !mode.empty() &&
+        webrtc_media::FfmpegH265Decoder::IsAvailable()) {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc_media::FfmpegH265DecoderTemplateAdapter,
+              webrtc::OpenH264DecoderTemplateAdapter,
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
+#endif
     return std::unique_ptr<webrtc::VideoDecoderFactory>(
         new webrtc::VideoDecoderFactoryTemplate<
             webrtc::OpenH264DecoderTemplateAdapter,

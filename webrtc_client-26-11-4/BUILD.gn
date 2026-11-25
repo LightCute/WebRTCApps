@@ -46,6 +46,17 @@ config("media_include_config") {
   include_dirs = [ "src" ]
 }
 
+# PC（x64）H265：FFmpeg libavcodec/libavutil/libswscale（系统包）。
+# 板卡继续走 MPP，不引入 FFmpeg。
+config("ffmpeg_h265_config") {
+  # 不能用 -I：x86_64-linux-gnu 根目录会把宿主 glibc 头文件插到 sysroot/libc++
+  # 前面，导致 math.h 冲突。用 -idirafter 只作为 FFmpeg 头的最后兜底。
+  # 只用宿主 FFmpeg 头文件；库通过 dlopen(RTLD_DEEPBIND) 加载，
+  # 避免与 WebRTC 自带静态 FFmpeg 的 avcodec 符号冲突，也不引入宿主 glibc 依赖。
+  include_dirs = [ "../../third_party/ffmpeg_h265/include" ]
+  cflags = [ "-idirafter/usr/include/x86_64-linux-gnu" ]
+}
+
 # POSIX shm_open/shm_unlink 在 sysroot glibc 2.31 需要 -lrt。
 config("shm_rt_link") {
   libs = [ "rt" ]
@@ -76,6 +87,19 @@ rtc_static_library("media_video") {
     "src/media/video_source.cc",
     "src/media/video_source.h",
   ]
+  if (target_cpu != "arm64") {
+    sources += [
+      "src/media/h265/ffmpeg_api.cc",
+      "src/media/h265/ffmpeg_api.h",
+      "src/media/h265/ffmpeg_h265_adapters.h",
+      "src/media/h265/ffmpeg_h265_decoder.cc",
+      "src/media/h265/ffmpeg_h265_decoder.h",
+      "src/media/h265/ffmpeg_h265_encoder.cc",
+      "src/media/h265/ffmpeg_h265_encoder.h",
+      "src/media/h265/h265_format.h",
+    ]
+    all_dependent_configs += [ ":ffmpeg_h265_config" ]
+  }
   if (target_cpu == "arm64") {
     sources += [
       "src/media/rockchip/dma_buf_pool.cc",
