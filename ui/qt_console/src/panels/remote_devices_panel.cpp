@@ -182,6 +182,51 @@ RemoteDevicesPanel::RemoteDevicesPanel(QWidget* parent) : QWidget(parent) {
   proc_row->addStretch(1);
   audio_ctl_layout->addLayout(proc_row);
   body_layout->addWidget(audio_ctl);
+
+  auto* robot_box = new QGroupBox(QStringLiteral("机器人控制"), this);
+  auto* robot_layout = new QVBoxLayout(robot_box);
+  robot_enable_ = new QCheckBox(
+      QStringLiteral("启用键盘控制 (WASD)"), robot_box);
+  robot_enable_->setObjectName(QStringLiteral("robotEnableCheck"));
+  robot_layout->addWidget(robot_enable_);
+  auto* robot_row = new QHBoxLayout();
+  robot_speed_ = new QSlider(Qt::Horizontal, robot_box);
+  robot_speed_->setObjectName(QStringLiteral("robotSpeedSlider"));
+  robot_speed_->setRange(10, 100);
+  robot_speed_->setValue(30);
+  robot_speed_label_ = new QLabel(QStringLiteral("30%"), robot_box);
+  robot_speed_label_->setObjectName(QStringLiteral("robotSpeedLabel"));
+  robot_stop_ = new QPushButton(QStringLiteral("停止"), robot_box);
+  robot_stop_->setObjectName(QStringLiteral("robotStopButton"));
+  robot_row->addWidget(new QLabel(QStringLiteral("速度"), robot_box));
+  robot_row->addWidget(robot_speed_, 1);
+  robot_row->addWidget(robot_speed_label_);
+  robot_row->addWidget(robot_stop_);
+  robot_layout->addLayout(robot_row);
+  auto* keys_row = new QHBoxLayout();
+  const char* key_names[] = {"robotKeyW", "robotKeyA", "robotKeyS",
+                             "robotKeyD"};
+  const char* key_text[] = {"W", "A", "S", "D"};
+  for (int i = 0; i < 4; ++i) {
+    robot_key_[i] = new QLabel(QString::fromLatin1(key_text[i]), robot_box);
+    robot_key_[i]->setObjectName(QString::fromLatin1(key_names[i]));
+    robot_key_[i]->setAlignment(Qt::AlignCenter);
+    robot_key_[i]->setFixedWidth(28);
+    keys_row->addWidget(robot_key_[i]);
+  }
+  keys_row->addStretch(1);
+  robot_layout->addLayout(keys_row);
+  robot_state_ = new QLabel(robot_box);
+  robot_state_->setObjectName(QStringLiteral("robotStateLabel"));
+  robot_state_->setWordWrap(true);
+  robot_state_->setStyleSheet("QLabel { color:#8B98A5; }");
+  robot_layout->addWidget(robot_state_);
+  robot_ack_ = new QLabel(robot_box);
+  robot_ack_->setObjectName(QStringLiteral("robotAckLabel"));
+  robot_ack_->setWordWrap(true);
+  robot_ack_->setStyleSheet("QLabel { color:#8B98A5; }");
+  robot_layout->addWidget(robot_ack_);
+  layout->addWidget(robot_box);
   body_layout->addStretch(1);
 
   connect(refresh_, &QPushButton::clicked, this, [this] {
@@ -283,6 +328,19 @@ RemoteDevicesPanel::RemoteDevicesPanel(QWidget* parent) : QWidget(parent) {
           [emit_processing](bool on) { emit_processing("ns", on); });
   connect(agc_, &QCheckBox::toggled, this,
           [emit_processing](bool on) { emit_processing("agc", on); });
+  connect(robot_enable_, &QCheckBox::toggled, this, [this](bool on) {
+    if (syncing_) return;
+    emit robotEnableChanged(on);
+  });
+  connect(robot_speed_, &QSlider::valueChanged, this, [this](int value) {
+    robot_speed_label_->setText(QStringLiteral("%1%").arg(value));
+    if (syncing_) return;
+    emit robotSpeedChanged(value);
+  });
+  connect(robot_stop_, &QPushButton::clicked, this, [this] {
+    if (syncing_) return;
+    emit robotStopRequested();
+  });
 }
 
 void RemoteDevicesPanel::Emit(const QString& op, const QVariantMap& params) {
@@ -376,6 +434,51 @@ void RemoteDevicesPanel::applyState(const AppStateData& state) {
     audio_text += QStringLiteral(" · 扬声器关闭");
   }
   audio_status_->setText(QStringLiteral("当前：%1").arg(audio_text));
+
+  const bool robot_live = state.inCall && state.dcOpen;
+  robot_enable_->setEnabled(robot_live);
+  robot_enable_->setChecked(state.robot.enabled);
+  robot_speed_->setValue(state.robot.speedPercent);
+  robot_speed_label_->setText(
+      QStringLiteral("%1%").arg(state.robot.speedPercent));
+  robot_stop_->setEnabled(robot_live);
+  const QStringList keys = state.robot.keys;
+  for (int i = 0; i < 4; ++i) {
+    const QString key =
+        QString::fromLatin1(i == 0 ? "w" : i == 1 ? "a" : i == 2 ? "s" : "d");
+    const bool on = keys.contains(key);
+    robot_key_[i]->setStyleSheet(
+        on ? "QLabel { color:#0B0E12; background:#3FB950;"
+             " border-radius:4px; font-weight:bold; }"
+           : "QLabel { color:#8B98A5; background:#161B22;"
+             " border:1px solid #2B3542; border-radius:4px; }");
+  }
+  QString robot_text;
+  if (!state.inCall) {
+    robot_text = QStringLiteral("机器人：未通话");
+  } else if (!state.dcOpen) {
+    robot_text = QStringLiteral("机器人：数据通道未打开");
+  } else if (!state.robot.enabled) {
+    robot_text = QStringLiteral("机器人：键盘控制未启用");
+  } else {
+    robot_text = QStringLiteral("机器人：键盘控制已启用（松开即停）");
+  }
+  if (!state.robot.serialPath.isEmpty()) {
+    robot_text += state.robot.serialOpen
+                      ? QStringLiteral(" · 串口 %1").arg(state.robot.serialPath)
+                      : QStringLiteral(" · 串口未打开");
+  }
+  robot_state_->setText(robot_text);
+  QString ack_text = QStringLiteral("已发送 %1 · ack %2")
+                         .arg(state.robot.sent)
+                         .arg(state.robot.ack);
+  if (!state.robot.serialError.isEmpty()) {
+    ack_text += QStringLiteral(" · 串口错误：%1")
+                    .arg(state.robot.serialError);
+  } else if (!state.robot.lastError.isEmpty()) {
+    ack_text += QStringLiteral(" · %1").arg(state.robot.lastError);
+  }
+  robot_ack_->setText(ack_text);
 
   syncing_ = false;
 }

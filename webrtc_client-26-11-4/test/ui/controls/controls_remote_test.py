@@ -138,6 +138,22 @@ def main():
             ca.wait(1800),
             ca.sexpect("actions.last.command", "==", "remote_audio_processing"),
             ca.sexpect("lastError", "==", ""),
+            ca.check("robotEnableCheck", True),
+            ca.wait(300),
+            ca.sexpect("robot.enabled", "==", "true"),
+            ca.slider("robotSpeedSlider", 40),
+            ca.wait(200),
+            ca.sexpect("robot.speedPercent", "==", "40"),
+            "keydown w",
+            ca.wait(400),
+            ca.sexpect("robot.sent", ">", "0"),
+            "keyup w",
+            ca.wait(200),
+            ca.click("robotStopButton"),
+            ca.wait(200),
+            ca.check("robotEnableCheck", False),
+            ca.wait(300),
+            ca.sexpect("robot.enabled", "==", "false"),
         ]
         if in_devices:
             script += [

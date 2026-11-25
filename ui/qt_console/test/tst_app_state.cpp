@@ -62,6 +62,7 @@ class TestAppState : public QObject {
   void remoteStatusUpdatesDevice();
   void remoteResultFailureRecordsError();
   void remoteUnsupportedClearsDevices();
+  void robotEventsParsed();
 };
 
 void TestAppState::ipcConnectedEnablesJson() {
@@ -743,6 +744,29 @@ void TestAppState::remoteUnsupportedClearsDevices() {
   QCOMPARE(remote.value("supported").toBool(), false);
   QCOMPARE(remote.value("present").toBool(), false);
   QCOMPARE(remote.value("videoDevices").toArray().size(), 0);
+}
+
+
+void TestAppState::robotEventsParsed() {
+  AppState state;
+  state.apply(Ev(R"({"event":"robot_state","enabled":true,
+    "speedPercent":60,"keys":["w","a"],"lastSeq":4,"sent":4,
+    "ack":3,"acked":true,"serialOpen":false,"serialPath":"/dev/ttyS9",
+    "serialError":"","lastError":""})")); 
+  QJsonObject robot = Sub(state, "robot");
+  QCOMPARE(robot.value("enabled").toBool(), true);
+  QCOMPARE(robot.value("speedPercent").toInt(), 60);
+  QCOMPARE(robot.value("keys").toArray().size(), 2);
+  state.apply(Ev(R"({"event":"robot_ack","ack":4,"ok":true,
+                    "serial":true})"));
+  robot = Sub(state, "robot");
+  QCOMPARE(robot.value("ack").toInt(), 4);
+  QCOMPARE(robot.value("serialOpen").toBool(), true);
+  state.apply(Ev(R"({"event":"robot_serial","open":false,
+                    "path":"/dev/ttyS9","error":"write failed"})"));
+  robot = Sub(state, "robot");
+  QCOMPARE(robot.value("serialOpen").toBool(), false);
+  QCOMPARE(robot.value("serialError").toString(), QStringLiteral("write failed"));
 }
 
 QTEST_MAIN(TestAppState)

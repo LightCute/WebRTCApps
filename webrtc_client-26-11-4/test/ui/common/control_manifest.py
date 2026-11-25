@@ -209,6 +209,18 @@ CONTROLS = [
      "success": {"path": "lastError", "op": "==", "value": ""},
      "failure": "disabled"},
 
+    {"name": "robotEnableCheck", "panel": "remote",
+     "command": "data_channel_msg",
+     "success": {"path": "robot.enabled", "op": "==", "value": "true"},
+     "failure": "disabled"},
+    {"name": "robotSpeedSlider", "panel": "remote", "command": None,
+     "success": {"path": "robot.speedPercent", "op": ">", "value": "0"},
+     "failure": "disabled"},
+    {"name": "robotStopButton", "panel": "remote",
+     "command": "data_channel_msg",
+     "success": {"path": "robot.lastSeq", "op": ">", "value": "0"},
+     "failure": "disabled"},
+
     # 诊断页（参数刷新业务子集）
     {"name": "diagRefreshAll", "panel": "diagnostics", "command": None,
      "success": {"path": "video.paramsAtMs", "op": ">", "value": "0"},
@@ -257,6 +269,8 @@ EXCLUDED_OBJECTS = {
     # 远端页输入控件（与 Apply 按钮组合使用）
     "remoteBitrateSpin", "remoteFramerateSpin", "remoteDegradationCombo",
     "remoteVolumeSlider", "remoteVolumeLabel",
+    "robotSpeedLabel", "robotStateLabel", "robotAckLabel",
+    "robotKeyW", "robotKeyA", "robotKeyS", "robotKeyD",
     # 由 Apply 按钮组合使用的输入控件
     "profileCombo", "bitrateSpin", "framerateSpin", "degradationCombo",
     "iceModeCombo", "rosterList",

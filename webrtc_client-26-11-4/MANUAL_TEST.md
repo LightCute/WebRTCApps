@@ -630,7 +630,70 @@ python3 test/ui/controls/controls_diagnostics_test.py
 
 说明：脚本用 `softexpect` 批量断言，失败会打印 `SOFTFAIL line=N ...` 并继续，
 最终退出码 5；套件会把它汇总为 FAIL。控件清单见
-`test/ui/common/control_manifest.py`（业务控件 37 个）。
+`test/ui/common/control_manifest.py`（业务控件 59 个）。
+
+### 5.7 远端设备控制（PC → 板卡摄像头/音频）
+
+前置：
+- 板卡运行新版 UI（`wc_app.sh` 已带 `WEBRTC_UI_REMOTE_AGENT=1`、`WEBRTC_UI_REMOTE_PAGE=0`）；
+- PC UI 与板卡 daemon 已注册并建立通话。
+
+步骤：
+1. PC UI 打开「远端设备」页，确认设备/档位/状态出现；
+2. 选择板卡摄像头（如 Synthetic），选档位后点「应用档位」；
+3. 开/关视频、开/关音频、切换输入/输出设备；
+4. 板卡诊断页关闭「允许远端控制」，PC 页再操作应显示 denied；
+5. 板卡本地开关视频/音频、插拔摄像头后 PC 页自动刷新。
+
+自动化：
+
+```bash
+python3 test/ui/remote/remote_controller_test.py   # PC UI + 假 agent
+python3 test/ui/remote/remote_agent_test.py        # 板卡 UI agent + 假 controller
+python3 test/ui/remote/remote_ui_e2e_test.py       # 双 UI 冒烟
+python3 test/ui/controls/controls_remote_test.py   # 控件矩阵
+WC_TRANSPORT=relay python3 test/ui/remote/remote_cross_test.py
+WC_TRANSPORT=auto  python3 test/ui/remote/remote_cross_test.py
+```
+
+### 5.8 机器人键盘串口输出（PC WASD → 板卡 /dev/ttyS9）
+
+架构：PC UI 监听 WASD → `data_channel_msg({"robot":...})` →
+DC → 板卡 UI RobotAgent → termios → `/dev/ttyS9`。daemon 不改。
+
+板卡环境（启动器已设置）：
+
+| 变量 | 值 |
+|---|---|
+| `WEBRTC_UI_ROBOT_AGENT` | `1` |
+| `WEBRTC_ROBOT_TTY` | `/dev/ttyS9`（默认） |
+| `WEBRTC_ROBOT_BAUD` | `115200`（默认） |
+| `WEBRTC_ROBOT_CONFIG` | `/home/elf/wc_app/robot.json`（可选） |
+
+默认帧（可在 robot.json 覆盖）：
+
+```
+M {x} {z}\n     # x/z = -1000..1000
+S\n             # 停止
+```
+
+手工步骤：
+1. PC UI「远端设备」页勾选「启用键盘控制 (WASD)」；
+2. 按住 W，串口应持续输出 `M 300 0`（默认速度 30%，10Hz）；
+3. 松开 W，立即输出 `S`；
+4. W+A 输出 `M 300 300`；
+5. 空格或「停止」按钮：输出 `S` 并取消启用；
+6. 关闭启用/窗口失焦/挂断：输出 `S`；
+7. 板卡 300ms 收不到指令会自动输出 `S`。
+
+自动化（pty 假串口，不需要真底盘）：
+
+```bash
+python3 test/ui/robot/robot_serial_e2e_test.py
+```
+
+真串口人工确认：用逻辑分析仪或底盘调试口观察 `/dev/ttyS9`；
+自动化不驱动轮子。
 
 ## 6. 停止与清理
 

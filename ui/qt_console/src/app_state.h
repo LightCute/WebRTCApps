@@ -182,6 +182,21 @@ struct ActionInfo {
   qint64 atMs = 0;
 };
 
+// ===== 机器人串口控制（PC 键盘 → 板卡串口）=====
+struct RobotInfo {
+  bool enabled = false;
+  int speedPercent = 30;
+  QStringList keys;
+  int lastSeq = 0;
+  int sent = 0;
+  int ack = 0;
+  bool acked = false;
+  bool serialOpen = false;
+  QString serialPath;
+  QString serialError;
+  QString lastError;
+};
+
 // ===== 远端设备控制（PC controller / 板卡 agent）=====
 struct RemoteDeviceInfo {
   QString id;
@@ -369,6 +384,7 @@ struct AppStateData {
   QVector<ActionInfo> recentActions;  // 最近 20 条，供黑盒回溯
 
   RemoteInfo remote;
+  RobotInfo robot;
 };
 
 // 事件归约出的唯一状态。面板只读它，不直接解析事件。

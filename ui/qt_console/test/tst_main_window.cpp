@@ -1,5 +1,7 @@
 #include <QtTest>
 
+#include <QApplication>
+
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -8,6 +10,8 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QCheckBox>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QShortcut>
@@ -56,6 +60,7 @@ class TestMainWindow : public QObject {
   void remoteTabHiddenByEnv();
   void remoteAllowRowOnlyForAgent();
   void rcMessageDoesNotReachChatLog();
+  void robotKeyboardRouting();
 
  private:
   bool Accept(int timeout_ms = 3000);
@@ -738,6 +743,93 @@ void TestMainWindow::rcMessageDoesNotReachChatLog() {
   const auto& messages = window_->appState()->data().recentMessages;
   QCOMPARE(messages.size(), 1);
   QCOMPARE(messages.first().text, QStringLiteral("plain chat"));
+}
+
+
+void TestMainWindow::robotKeyboardRouting() {
+  window_->StartAutoConnect();
+  QVERIFY(Accept());
+  peer_->write("{\"event\":\"ipc.connected\",\"json\":true}\n");
+  peer_->flush();
+  ReadFor(200);
+  peer_->write("{\"event\":\"signal_client.incoming_call\",\"from\":2}\n");
+  peer_->write("{\"event\":\"data_channel.state\",\"state\":\"open\"}\n");
+  peer_->flush();
+  QTest::qWait(200);
+
+  auto robot_move = [](const QStringList& lines) {
+    for (const QString& line : lines) {
+      const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+      if (obj.value("cmd").toString() != "data_channel_msg") continue;
+      const QString text =
+          obj.value("params").toObject().value("text").toString();
+      const QJsonObject robot =
+          QJsonDocument::fromJson(text.toUtf8()).object()
+              .value("robot").toObject();
+      if (robot.value("type").toString() == "move") return true;
+    }
+    return false;
+  };
+  auto robot_stop = [](const QStringList& lines) {
+    for (const QString& line : lines) {
+      const QJsonObject obj = QJsonDocument::fromJson(line.toUtf8()).object();
+      if (obj.value("cmd").toString() != "data_channel_msg") continue;
+      const QString text =
+          obj.value("params").toObject().value("text").toString();
+      const QJsonObject robot =
+          QJsonDocument::fromJson(text.toUtf8()).object()
+              .value("robot").toObject();
+      if (robot.value("type").toString() == "stop") return true;
+    }
+    return false;
+  };
+
+  auto* enable =
+      window_->findChild<QCheckBox*>(QStringLiteral("robotEnableCheck"));
+  QVERIFY(enable != nullptr);
+  QVERIFY(enable->isEnabled());
+  enable->setChecked(true);
+  QTest::qWait(50);
+  window_->setFocus();
+  QTest::qWait(50);
+  QTest::keyPress(window_, Qt::Key_W);
+  QVERIFY(robot_move(ReadFor(300)));
+  QTest::keyRelease(window_, Qt::Key_W);
+  QVERIFY(robot_stop(ReadFor(300)));
+
+  // 输入框聚焦时不采集 WASD。
+  auto* raw = window_->findChild<QLineEdit*>(
+      QStringLiteral("rawConsoleEdit"));
+  QVERIFY(raw != nullptr);
+  window_->activateWindow();
+  QApplication::setActiveWindow(window_);
+  raw->setFocus(Qt::OtherFocusReason);
+  QTest::qWait(100);
+  QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(raw));
+  QTest::keyPress(window_, Qt::Key_W);
+  QVERIFY(!robot_move(ReadFor(250)));
+  QTest::keyRelease(window_, Qt::Key_W);
+
+  // 窗口失焦：移动后立即停止。
+  raw->clearFocus();
+  window_->setFocus(Qt::OtherFocusReason);
+  QTest::qWait(80);
+  QTest::keyPress(window_, Qt::Key_W);
+  QVERIFY(robot_move(ReadFor(300)));
+  QEvent deactivate(QEvent::WindowDeactivate);
+  QApplication::sendEvent(window_, &deactivate);
+  QVERIFY(robot_stop(ReadFor(300)));
+  QTest::keyRelease(window_, Qt::Key_W);
+  QEvent activate(QEvent::WindowActivate);
+  QApplication::sendEvent(window_, &activate);
+
+  // 空格急停：取消启用。
+  QTest::keyPress(window_, Qt::Key_W);
+  QTest::qWait(30);
+  QTest::keyPress(window_, Qt::Key_Space);
+  QTest::keyRelease(window_, Qt::Key_Space);
+  QTest::qWait(80);
+  QVERIFY(!enable->isChecked());
 }
 
 QTEST_MAIN(TestMainWindow)

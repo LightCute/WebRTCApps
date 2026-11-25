@@ -74,6 +74,8 @@ def main():
                 "WEBRTC_UI_REMOTE_AGENT": "1",
                 "WEBRTC_UI_REMOTE_PAGE": "0",
                 "WEBRTC_UI_REMOTE_ALLOW": "1",
+                "WEBRTC_UI_ROBOT_AGENT": "1",
+                "WEBRTC_ROBOT_TTY": "/dev/ttyS9",
             }, auto_connect=True)
         agent.start(["wait 120000"], exit_after_ms=180000)
         checker.check("板卡 agent 连上 daemon",
@@ -123,7 +125,18 @@ def main():
             ca.click("remoteAudioToggle"),
             ca.wait(5000),
             ca.sexpect("remote.status.audioEnabled", "==", "false"),
-            ca.wait(15000),
+            ca.check("robotEnableCheck", True),
+            ca.wait(400),
+            ca.sexpect("robot.enabled", "==", "true"),
+            "keydown w",
+            ca.wait(700),
+            "keyup w",
+            ca.wait(300),
+            ca.sexpect("robot.sent", ">", "0"),
+            ca.check("robotEnableCheck", False),
+            ca.wait(400),
+            ca.sexpect("robot.enabled", "==", "false"),
+            ca.wait(12000),
             "exit 0",
         ]
         pc = UiProcess("cross_pc", a.sock, server="", auto_connect=True,
@@ -186,6 +199,15 @@ def main():
         checker.check("板卡档位 640",
                       traverse(bstate, "video.capture.width") == 640,
                       str(traverse(bstate, "video.capture")))
+        checker.check("PC 机器人有发送",
+                      (traverse(state, "robot.sent") or 0) > 0,
+                      str(traverse(state, "robot")))
+        checker.check("PC 看到串口已打开",
+                      traverse(state, "robot.serialOpen") is True,
+                      str(traverse(state, "robot")))
+        checker.check("板卡串口已打开",
+                      traverse(bstate, "robot.serialOpen") is True,
+                      str(traverse(bstate, "robot")))
 
         checker.finish()
     finally:

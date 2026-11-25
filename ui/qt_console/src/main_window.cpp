@@ -3,7 +3,13 @@
 #include <algorithm>
 
 #include <QClipboard>
+#include <QAbstractSpinBox>
+#include <QApplication>
 #include <QCloseEvent>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -13,10 +19,12 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QListView>
 #include <QPushButton>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
@@ -39,6 +47,8 @@
 #include "raw_console.h"
 #include "remote/remote_agent.h"
 #include "remote/remote_controller.h"
+#include "robot/robot_agent.h"
+#include "robot/robot_controller.h"
 #include "session_bar.h"
 #include "stats_controller.h"
 #include "video_stage.h"
@@ -58,6 +68,7 @@ bool EnvFlag(const char* name, bool fallback) {
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   remote_page_enabled_ = EnvFlag("WEBRTC_UI_REMOTE_PAGE", true);
   remote_agent_enabled_ = EnvFlag("WEBRTC_UI_REMOTE_AGENT", false);
+  robot_agent_enabled_ = EnvFlag("WEBRTC_UI_ROBOT_AGENT", false);
   backend_ = new BackendClient(this);
   app_state_ = new AppState(this);
   if (remote_page_enabled_) {
@@ -65,6 +76,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   }
   if (remote_agent_enabled_) {
     remote_agent_ = new RemoteAgent(backend_, app_state_, this);
+  }
+  if (remote_page_enabled_) {
+    robot_controller_ = new RobotController(backend_, this);
+  }
+  if (robot_agent_enabled_) {
+    robot_agent_ = new RobotAgent(backend_, this);
   }
   app_state_->setRemoteAgentEnabled(remote_agent_enabled_);
   log_model_ = new EventLogModel(this);
@@ -113,6 +130,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setMinimumSize(640, 480);
   BuildUi();
   ConnectSignals();
+  qApp->installEventFilter(this);
   if (remote_agent_ != nullptr &&
       !EnvFlag("WEBRTC_UI_REMOTE_ALLOW", true)) {
     remote_agent_->SetAllowed(false);
@@ -264,6 +282,8 @@ void MainWindow::ConnectSignals() {
     app_state_->apply(event);
     if (remote_controller_ != nullptr) remote_controller_->OnDcClosed();
     if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(false);
+    if (robot_controller_ != nullptr) robot_controller_->SetDcOpen(false);
+    if (robot_agent_ != nullptr) robot_agent_->SetDcOpen(false);
     stats_controller_->OnDisconnected();
     roster_requested_ = false;
     hydration_timer_->stop();
@@ -362,6 +382,24 @@ void MainWindow::ConnectSignals() {
     connect(remote_agent_, &RemoteAgent::eventReceived, this,
             &MainWindow::HandleRemoteEvent);
   }
+  if (robot_controller_ != nullptr) {
+    connect(robot_controller_, &RobotController::eventReceived, this,
+            &MainWindow::HandleRobotEvent);
+  }
+  if (robot_agent_ != nullptr) {
+    connect(robot_agent_, &RobotAgent::eventReceived, this,
+            &MainWindow::HandleRobotEvent);
+  }
+  if (remote_panel_ != nullptr && robot_controller_ != nullptr) {
+    connect(remote_panel_, &RemoteDevicesPanel::robotEnableChanged, this,
+            [this](bool on) { robot_controller_->Enable(on); });
+    connect(remote_panel_, &RemoteDevicesPanel::robotSpeedChanged, this,
+            [this](int percent) {
+              robot_controller_->SetSpeedPercent(percent);
+            });
+    connect(remote_panel_, &RemoteDevicesPanel::robotStopRequested, this,
+            [this] { robot_controller_->EmergencyStop(); });
+  }
   connect(video_stage_, &VideoStage::copyRequested, this,
           [this](const QString& text) {
             QGuiApplication::clipboard()->setText(text);
@@ -420,13 +458,23 @@ void MainWindow::OnEvent(const QJsonObject& event) {
     if (remote_agent_ != nullptr && remote_agent_->HandleDcMessage(text)) {
       return;
     }
+    if (robot_controller_ != nullptr &&
+        robot_controller_->HandleDcMessage(text)) {
+      return;
+    }
+    if (robot_agent_ != nullptr && robot_agent_->HandleDcMessage(text)) {
+      return;
+    }
   }
   if (name == "command.result") {
     const int ipc_id = event.value("id").toInt(-1);
     const bool internal =
         (remote_controller_ != nullptr &&
          remote_controller_->IsInternalIpcId(ipc_id)) ||
-        (remote_agent_ != nullptr && remote_agent_->IsInternalIpcId(ipc_id));
+        (remote_agent_ != nullptr && remote_agent_->IsInternalIpcId(ipc_id)) ||
+        (robot_controller_ != nullptr &&
+         robot_controller_->IsInternalIpcId(ipc_id)) ||
+        (robot_agent_ != nullptr && robot_agent_->IsInternalIpcId(ipc_id));
     if (internal) {
       // agent 仍需消费自己的 command.result；但不写入用户可见的 actions。
       if (remote_agent_ != nullptr) remote_agent_->OnBackendEvent(event);
@@ -452,11 +500,15 @@ void MainWindow::OnEvent(const QJsonObject& event) {
         event.value("state").toString() == QStringLiteral("open");
     if (remote_controller_ != nullptr) remote_controller_->SetDcOpen(open);
     if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(open);
+    if (robot_controller_ != nullptr) robot_controller_->SetDcOpen(open);
+    if (robot_agent_ != nullptr) robot_agent_->SetDcOpen(open);
   }
   if (name == "peer_connection_status") {
     const bool open = app_state_->data().dcOpen;
     if (remote_controller_ != nullptr) remote_controller_->SetDcOpen(open);
     if (remote_agent_ != nullptr) remote_agent_->SetDcOpen(open);
+    if (robot_controller_ != nullptr) robot_controller_->SetDcOpen(open);
+    if (robot_agent_ != nullptr) robot_agent_->SetDcOpen(open);
   }
   if (remote_agent_ != nullptr) remote_agent_->OnBackendEvent(event);
   stats_controller_->OnEvent(event);
@@ -701,6 +753,25 @@ void MainWindow::AppendLocalLog(const QString& event, const QString& msg) {
   object["event"] = event;
   object["msg"] = msg;
   log_model_->append(object);
+}
+
+MainWindow::~MainWindow() {
+  if (robot_agent_ != nullptr) robot_agent_->Shutdown();
+}
+
+void MainWindow::HandleRobotEvent(const QJsonObject& event) {
+  const QString name = event.value("event").toString();
+  const QString error = event.value("lastError").toString(
+      event.value("error").toString());
+  if (!error.isEmpty()) {
+    AppendLocalLog(QStringLiteral("local.error"),
+                   QStringLiteral("机器人：%1").arg(error));
+  } else if (name == "robot_ack" &&
+             !event.value("ok").toBool(true)) {
+    AppendLocalLog(QStringLiteral("local.error"),
+                   QStringLiteral("机器人：指令执行失败"));
+  }
+  app_state_->apply(event);
 }
 
 void MainWindow::HandleRemoteEvent(const QJsonObject& event) {
@@ -965,7 +1036,67 @@ void MainWindow::SaveSettings() {
   settings.setValue("session/name", connection_panel_->clientName());
 }
 
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+  if (robot_controller_ == nullptr) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  const QEvent::Type type = event->type();
+  if (type == QEvent::ApplicationDeactivate ||
+      (type == QEvent::WindowDeactivate && watched == this)) {
+    robot_controller_->FocusLost();
+    return QMainWindow::eventFilter(watched, event);
+  }
+  if (type == QEvent::ApplicationActivate ||
+      (type == QEvent::WindowActivate && watched == this)) {
+    robot_controller_->SetWindowActive(true);
+    return QMainWindow::eventFilter(watched, event);
+  }
+  if (type != QEvent::KeyPress && type != QEvent::KeyRelease) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  if (!robot_controller_->enabled()) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  auto* key_event = static_cast<QKeyEvent*>(event);
+  const int key = key_event->key();
+  if (key != Qt::Key_W && key != Qt::Key_A && key != Qt::Key_S &&
+      key != Qt::Key_D && key != Qt::Key_Space) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  if (key_event->isAutoRepeat()) return true;
+  if (key == Qt::Key_Space) {
+    if (type == QEvent::KeyPress) robot_controller_->EmergencyStop();
+    return true;
+  }
+  if (key_event->modifiers() &
+      (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  QWidget* focus = QApplication::focusWidget();
+  if (qobject_cast<QLineEdit*>(focus) != nullptr ||
+      qobject_cast<QTextEdit*>(focus) != nullptr ||
+      qobject_cast<QPlainTextEdit*>(focus) != nullptr ||
+      qobject_cast<QAbstractSpinBox*>(focus) != nullptr ||
+      (qobject_cast<QComboBox*>(focus) != nullptr &&
+       qobject_cast<QComboBox*>(focus)->isEditable())) {
+    return QMainWindow::eventFilter(watched, event);
+  }
+  const QString name =
+      key == Qt::Key_W ? QStringLiteral("w")
+      : key == Qt::Key_A ? QStringLiteral("a")
+      : key == Qt::Key_S ? QStringLiteral("s")
+                         : QStringLiteral("d");
+  if (type == QEvent::KeyPress) {
+    robot_controller_->KeyDown(name);
+  } else {
+    robot_controller_->KeyUp(name);
+  }
+  return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
+  if (robot_controller_ != nullptr) robot_controller_->EmergencyStop();
+  if (robot_agent_ != nullptr) robot_agent_->Shutdown();
   SaveSettings();
   if (!state_json_path_.isEmpty()) writeStateJson(state_json_path_);
   if (quit_daemon_on_exit_ && backend_->isConnected()) {

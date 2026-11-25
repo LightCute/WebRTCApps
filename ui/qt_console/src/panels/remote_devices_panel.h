@@ -24,6 +24,9 @@ class RemoteDevicesPanel : public QWidget {
 
  signals:
   void remoteRequested(const QString& op, const QVariantMap& params);
+  void robotEnableChanged(bool enabled);
+  void robotSpeedChanged(int percent);
+  void robotStopRequested();
 
  private:
   void Emit(const QString& op, const QVariantMap& params = {});
@@ -60,6 +63,13 @@ class RemoteDevicesPanel : public QWidget {
   QCheckBox* aec_ = nullptr;
   QCheckBox* ns_ = nullptr;
   QCheckBox* agc_ = nullptr;
+  QCheckBox* robot_enable_ = nullptr;
+  QSlider* robot_speed_ = nullptr;
+  QLabel* robot_speed_label_ = nullptr;
+  QPushButton* robot_stop_ = nullptr;
+  QLabel* robot_state_ = nullptr;
+  QLabel* robot_ack_ = nullptr;
+  QLabel* robot_key_[4] = {nullptr, nullptr, nullptr, nullptr};
 
   bool syncing_ = false;
   bool ready_ = false;

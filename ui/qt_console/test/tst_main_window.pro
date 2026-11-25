@@ -28,6 +28,10 @@ SOURCES += \
     $$PWD/../src/remote/remote_protocol.cpp \
     $$PWD/../src/remote/remote_controller.cpp \
     $$PWD/../src/remote/remote_agent.cpp \
+    $$PWD/../src/robot/robot_protocol.cpp \
+    $$PWD/../src/robot/robot_serial.cpp \
+    $$PWD/../src/robot/robot_controller.cpp \
+    $$PWD/../src/robot/robot_agent.cpp \
     $$PWD/../src/sparkline.cpp \
     $$PWD/../src/stats_controller.cpp
 
@@ -50,5 +54,9 @@ HEADERS += \
     $$PWD/../src/remote/remote_protocol.h \
     $$PWD/../src/remote/remote_controller.h \
     $$PWD/../src/remote/remote_agent.h \
+    $$PWD/../src/robot/robot_protocol.h \
+    $$PWD/../src/robot/robot_serial.h \
+    $$PWD/../src/robot/robot_controller.h \
+    $$PWD/../src/robot/robot_agent.h \
     $$PWD/../src/sparkline.h \
     $$PWD/../src/stats_controller.h

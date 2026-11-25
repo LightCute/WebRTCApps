@@ -3,16 +3,19 @@
 #include <cstdio>
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSlider>
 #include <QSpinBox>
@@ -145,6 +148,39 @@ void ScriptRunner::RunNext() {
         Finish(2);
         return;
       }
+      continue;
+    }
+    if (keyword == "keydown" || keyword == "keyup") {
+      const QString name = rest.trimmed().toLower();
+      int key = 0;
+      if (name == "w") key = Qt::Key_W;
+      else if (name == "a") key = Qt::Key_A;
+      else if (name == "s") key = Qt::Key_S;
+      else if (name == "d") key = Qt::Key_D;
+      else if (name == "space") key = Qt::Key_Space;
+      else {
+        Finish(2);
+        return;
+      }
+      QKeyEvent ev(keyword == "keydown" ? QEvent::KeyPress
+                                        : QEvent::KeyRelease,
+                   key, Qt::NoModifier, name);
+      QApplication::sendEvent(root_->window(), &ev);
+      continue;
+    }
+    if (keyword == "focusout") {
+      QEvent ev(QEvent::WindowDeactivate);
+      QApplication::sendEvent(root_->window(), &ev);
+      continue;
+    }
+    if (keyword == "robotstop") {
+      auto* button = root_->window()->findChild<QPushButton*>(
+          QStringLiteral("robotStopButton"));
+      if (button == nullptr) {
+        Finish(2);
+        return;
+      }
+      button->click();
       continue;
     }
     if (keyword == "select") {

@@ -82,6 +82,7 @@ class TestPanels : public QObject {
   void remotePanelToggleSendsOnOff();
   void remotePanelRefreshSendsQueries();
   void remotePanelExtendedControls();
+  void robotPanelControls();
 };
 
 void TestPanels::sessionBarOnlyLinkControls() {
@@ -1028,6 +1029,47 @@ void TestPanels::remotePanelExtendedControls() {
   QCOMPARE(spy.at(7).at(0).toString(), QStringLiteral("audio.processing"));
   QCOMPARE(spy.at(7).at(1).toMap().value("flag").toString(),
            QStringLiteral("aec"));
+}
+
+
+void TestPanels::robotPanelControls() {
+  RemoteDevicesPanel panel;
+  AppStateData state = RemoteReadyState();
+  state.robot.enabled = true;
+  state.robot.speedPercent = 30;
+  state.robot.keys = QStringList{QStringLiteral("w")};
+  panel.applyState(state);
+
+  auto* enable =
+      panel.findChild<QCheckBox*>(QStringLiteral("robotEnableCheck"));
+  auto* speed =
+      panel.findChild<QSlider*>(QStringLiteral("robotSpeedSlider"));
+  auto* stop =
+      panel.findChild<QPushButton*>(QStringLiteral("robotStopButton"));
+  QVERIFY(enable && speed && stop);
+  QVERIFY(enable->isEnabled());
+  QVERIFY(enable->isChecked());
+  QCOMPARE(speed->value(), 30);
+
+  QSignalSpy enable_spy(&panel, &RemoteDevicesPanel::robotEnableChanged);
+  QSignalSpy speed_spy(&panel, &RemoteDevicesPanel::robotSpeedChanged);
+  QSignalSpy stop_spy(&panel, &RemoteDevicesPanel::robotStopRequested);
+  enable->click();
+  QCOMPARE(enable_spy.count(), 1);
+  QCOMPARE(enable_spy.at(0).at(0).toBool(), false);
+  enable->click();
+  QCOMPARE(enable_spy.count(), 2);
+  speed->setValue(60);
+  QCOMPARE(speed_spy.count(), 1);
+  QCOMPARE(speed_spy.at(0).at(0).toInt(), 60);
+  stop->click();
+  QCOMPARE(stop_spy.count(), 1);
+
+  AppStateData idle = state;
+  idle.inCall = false;
+  idle.dcOpen = false;
+  panel.applyState(idle);
+  QVERIFY(!enable->isEnabled());
 }
 
 QTEST_MAIN(TestPanels)

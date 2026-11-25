@@ -659,6 +659,34 @@ void AppState::apply(const QJsonObject& event) {
         d.ns);
     d.agc = proc.value("gain_controller1").toObject().value("enabled").toBool(
         d.agc);
+  } else if (name == "robot_state") {
+    d.robot.enabled = event.value("enabled").toBool();
+    d.robot.speedPercent = event.value("speedPercent").toInt(30);
+    d.robot.keys.clear();
+    for (const auto& key : event.value("keys").toArray()) {
+      d.robot.keys.append(key.toString());
+    }
+    d.robot.lastSeq = event.value("lastSeq").toInt();
+    d.robot.sent = event.value("sent").toInt();
+    d.robot.ack = event.value("ack").toInt();
+    d.robot.acked = event.value("acked").toBool();
+    d.robot.serialOpen = event.value("serialOpen").toBool();
+    d.robot.serialPath = event.value("serialPath").toString();
+    d.robot.serialError = event.value("serialError").toString();
+    d.robot.lastError = event.value("lastError").toString();
+  } else if (name == "robot_ack") {
+    d.robot.ack = event.value("ack").toInt();
+    d.robot.acked = true;
+    d.robot.serialOpen = event.value("serial").toBool();
+    if (!event.value("ok").toBool(true)) {
+      d.robot.lastError = QStringLiteral("机器人指令执行失败");
+    } else if (d.robot.serialOpen) {
+      d.robot.serialError.clear();
+    }
+  } else if (name == "robot_serial") {
+    d.robot.serialOpen = event.value("open").toBool();
+    d.robot.serialPath = event.value("path").toString();
+    d.robot.serialError = event.value("error").toString();
   } else if (name == "remote_supported") {
     d.remote.supportedKnown = true;
     d.remote.supported = event.value("supported").toBool(false);
@@ -1118,6 +1146,22 @@ QJsonObject AppState::snapshot() const {
   remote_agent["allowed"] = data_.remote.agentAllowed;
   remote["agent"] = remote_agent;
   root["remote"] = remote;
+
+  QJsonObject robot;
+  robot["enabled"] = data_.robot.enabled;
+  robot["speedPercent"] = data_.robot.speedPercent;
+  QJsonArray robot_keys;
+  for (const QString& key : data_.robot.keys) robot_keys.append(key);
+  robot["keys"] = robot_keys;
+  robot["lastSeq"] = data_.robot.lastSeq;
+  robot["sent"] = data_.robot.sent;
+  robot["ack"] = data_.robot.ack;
+  robot["acked"] = data_.robot.acked;
+  robot["serialOpen"] = data_.robot.serialOpen;
+  robot["serialPath"] = data_.robot.serialPath;
+  robot["serialError"] = data_.robot.serialError;
+  robot["lastError"] = data_.robot.lastError;
+  root["robot"] = robot;
 
   root["lastError"] = data_.lastError;
 

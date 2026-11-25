@@ -34,7 +34,11 @@ SOURCES += \
     $$PWD/src/panels/remote_devices_panel.cpp \
     $$PWD/src/remote/remote_protocol.cpp \
     $$PWD/src/remote/remote_controller.cpp \
-    $$PWD/src/remote/remote_agent.cpp
+    $$PWD/src/remote/remote_agent.cpp \
+    $$PWD/src/robot/robot_protocol.cpp \
+    $$PWD/src/robot/robot_serial.cpp \
+    $$PWD/src/robot/robot_controller.cpp \
+    $$PWD/src/robot/robot_agent.cpp
 
 HEADERS += \
     $$PWD/src/main_window.h \
@@ -58,7 +62,11 @@ HEADERS += \
     $$PWD/src/panels/remote_devices_panel.h \
     $$PWD/src/remote/remote_protocol.h \
     $$PWD/src/remote/remote_controller.h \
-    $$PWD/src/remote/remote_agent.h
+    $$PWD/src/remote/remote_agent.h \
+    $$PWD/src/robot/robot_protocol.h \
+    $$PWD/src/robot/robot_serial.h \
+    $$PWD/src/robot/robot_controller.h \
+    $$PWD/src/robot/robot_agent.h
 
 # 板卡运行时是 Ubuntu Qt + Mesa Panfrost；buildroot sysroot 的 Mali 库
 # （libmali-g610-x11）会在全局符号表里劫持 EGL，导致 wayland-egl 初始化失败。
