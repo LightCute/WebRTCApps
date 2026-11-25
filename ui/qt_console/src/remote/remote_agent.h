@@ -69,6 +69,7 @@ class RemoteAgent : public QObject {
   void Reply(int rc_id, bool ok, const QString& code, const QString& msg,
              const QJsonObject& extra = {});
   void SendEvent(const QString& ev, const QJsonObject& extra = {});
+  void LogMessage(const QString& msg);
   QJsonObject BuildStatus() const;
   QJsonObject BuildDevices() const;
   QJsonArray BuildVideoDevices() const;

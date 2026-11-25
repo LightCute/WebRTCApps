@@ -41,6 +41,8 @@ class TestRobotController : public QObject {
   void HeartbeatRepeats();
   void AckAndSerialEvents();
   void DcCloseSendsStop();
+  void LogsTransitions();
+  void AckTimeoutDisables();
 };
 
 void TestRobotController::EnableRequiresDc() {
@@ -163,6 +165,50 @@ void TestRobotController::DcCloseSendsStop() {
   controller.SetDcOpen(false);
   QCOMPARE(sink.LastRobot().value("type").toString(), QStringLiteral("stop"));
   QVERIFY(!controller.enabled());
+}
+
+
+void TestRobotController::LogsTransitions() {
+  FakeSink sink;
+  RobotController controller(&sink);
+  QVector<QString> logs;
+  connect(&controller, &RobotController::eventReceived, this,
+          [&](const QJsonObject& e) {
+            if (e.value("event").toString() == "dc.robot") {
+              logs.append(e.value("msg").toString());
+            }
+          });
+  controller.SetDcOpen(true);
+  controller.Enable(true);
+  controller.KeyDown("w");
+  controller.KeyUp("w");
+  controller.EmergencyStop();
+  bool enable_log = false;
+  bool down_log = false;
+  bool up_log = false;
+  bool stop_log = false;
+  for (const QString& line : logs) {
+    if (line.contains(QStringLiteral("已启用"))) enable_log = true;
+    if (line.contains(QStringLiteral("按下 W"))) down_log = true;
+    if (line.contains(QStringLiteral("松开 W"))) up_log = true;
+    if (line.contains(QStringLiteral("急停"))) stop_log = true;
+  }
+  QVERIFY(enable_log);
+  QVERIFY(down_log);
+  QVERIFY(up_log);
+  QVERIFY(stop_log);
+}
+
+void TestRobotController::AckTimeoutDisables() {
+  FakeSink sink;
+  RobotController controller(&sink);
+  controller.SetDcOpen(true);
+  controller.Enable(true);
+  controller.KeyDown("w");
+  QTest::qWait(950);
+  QVERIFY(!controller.enabled());
+  QCOMPARE(sink.LastRobot().value("type").toString(),
+           QStringLiteral("stop"));
 }
 
 QTEST_GUILESS_MAIN(TestRobotController)

@@ -196,7 +196,8 @@ RemoteDevicesPanel::RemoteDevicesPanel(QWidget* parent) : QWidget(parent) {
   robot_speed_->setValue(30);
   robot_speed_label_ = new QLabel(QStringLiteral("30%"), robot_box);
   robot_speed_label_->setObjectName(QStringLiteral("robotSpeedLabel"));
-  robot_stop_ = new QPushButton(QStringLiteral("停止"), robot_box);
+  robot_stop_ = new QPushButton(QStringLiteral("急停"), robot_box);
+  robot_stop_->setToolTip(QStringLiteral("立即发送停止并取消键盘控制（空格同效）"));
   robot_stop_->setObjectName(QStringLiteral("robotStopButton"));
   robot_row->addWidget(new QLabel(QStringLiteral("速度"), robot_box));
   robot_row->addWidget(robot_speed_, 1);
@@ -375,6 +376,18 @@ void RemoteDevicesPanel::applyState(const AppStateData& state) {
 
   ApplyVideoDevices(state.remote.videoDevices);
   ApplyProfiles(state.remote.profiles);
+  if (!state.remote.status.videoDeviceId.isEmpty()) {
+    const int device_index =
+        video_device_->findData(state.remote.status.videoDeviceId);
+    if (device_index >= 0) video_device_->setCurrentIndex(device_index);
+  }
+  const QString profile_key =
+      QStringLiteral("%1x%2x%3")
+          .arg(state.remote.status.width)
+          .arg(state.remote.status.height)
+          .arg(state.remote.status.fps);
+  const int profile_index = profile_combo_->findData(profile_key);
+  if (profile_index >= 0) profile_combo_->setCurrentIndex(profile_index);
   ApplyAudioDevices(audio_in_, state.remote.audioIn,
                     state.remote.status.audioInId, false);
   ApplyAudioDevices(audio_out_, state.remote.audioOut,

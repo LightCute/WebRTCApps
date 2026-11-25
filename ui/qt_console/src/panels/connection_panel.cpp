@@ -11,8 +11,8 @@
 
 ConnectionPanel::ConnectionPanel(QWidget* parent) : QWidget(parent) {
   auto* layout = new QVBoxLayout(this);
-  layout->setContentsMargins(8, 8, 8, 8);
-  layout->setSpacing(8);
+  layout->setContentsMargins(6, 6, 6, 6);
+  layout->setSpacing(6);
 
   // 链路状态条：仅断开重试/同步时可见。
   auto* banner_row = new QHBoxLayout();
@@ -41,12 +41,12 @@ ConnectionPanel::ConnectionPanel(QWidget* parent) : QWidget(parent) {
   server_edit_ = new QLineEdit(signal_box);
   server_edit_->setObjectName(QStringLiteral("serverEdit"));
   server_edit_->setPlaceholderText(QStringLiteral("ip:port"));
-  server_edit_->setMinimumWidth(110);
+  server_edit_->setMinimumWidth(80);
   server_edit_->setMaximumWidth(180);
   name_edit_ = new QLineEdit(signal_box);
   name_edit_->setObjectName(QStringLiteral("nameEdit"));
   name_edit_->setPlaceholderText(QStringLiteral("名字"));
-  name_edit_->setMinimumWidth(80);
+  name_edit_->setMinimumWidth(60);
   name_edit_->setMaximumWidth(140);
   register_ = new QPushButton(QStringLiteral("注册"), signal_box);
   register_->setObjectName(QStringLiteral("registerButton"));
@@ -69,6 +69,7 @@ ConnectionPanel::ConnectionPanel(QWidget* parent) : QWidget(parent) {
   auto* roster_box = new QGroupBox(QStringLiteral("在线名单"), this);
   auto* roster_layout = new QVBoxLayout(roster_box);
   roster_ = new QListWidget(roster_box);
+  roster_->setMinimumHeight(140);
   roster_->setObjectName(QStringLiteral("rosterList"));
   roster_layout->addWidget(roster_);
   auto* call_row = new QHBoxLayout();

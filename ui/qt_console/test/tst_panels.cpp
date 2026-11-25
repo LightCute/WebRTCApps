@@ -83,6 +83,7 @@ class TestPanels : public QObject {
   void remotePanelRefreshSendsQueries();
   void remotePanelExtendedControls();
   void robotPanelControls();
+  void remotePanelSelectsCurrentDeviceAndProfile();
 };
 
 void TestPanels::sessionBarOnlyLinkControls() {
@@ -1047,6 +1048,7 @@ void TestPanels::robotPanelControls() {
   auto* stop =
       panel.findChild<QPushButton*>(QStringLiteral("robotStopButton"));
   QVERIFY(enable && speed && stop);
+  QCOMPARE(stop->text(), QStringLiteral("急停"));
   QVERIFY(enable->isEnabled());
   QVERIFY(enable->isChecked());
   QCOMPARE(speed->value(), 30);
@@ -1070,6 +1072,28 @@ void TestPanels::robotPanelControls() {
   idle.dcOpen = false;
   panel.applyState(idle);
   QVERIFY(!enable->isEnabled());
+}
+
+
+void TestPanels::remotePanelSelectsCurrentDeviceAndProfile() {
+  RemoteDevicesPanel panel;
+  AppStateData state = RemoteReadyState();
+  state.remote.status.videoDeviceId = QStringLiteral("v4l2:x");
+  state.remote.status.videoDeviceName = QStringLiteral("USB Camera");
+  state.remote.status.width = 1280;
+  state.remote.status.height = 720;
+  state.remote.status.fps = 60;
+  state.remote.capsById[QStringLiteral("v4l2:x")] = {{1280, 720, 60}};
+  state.remote.profiles = state.remote.capsById.value(QStringLiteral("v4l2:x"));
+  panel.applyState(state);
+
+  auto* device =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoDeviceCombo"));
+  auto* profile =
+      panel.findChild<QComboBox*>(QStringLiteral("remoteVideoProfileCombo"));
+  QVERIFY(device && profile);
+  QCOMPARE(device->currentData().toString(), QStringLiteral("v4l2:x"));
+  QCOMPARE(profile->currentData().toString(), QStringLiteral("1280x720x60"));
 }
 
 QTEST_MAIN(TestPanels)

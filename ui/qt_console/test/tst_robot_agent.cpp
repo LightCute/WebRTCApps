@@ -72,6 +72,7 @@ class TestRobotAgent : public QObject {
   void StopWritesStop();
   void InvalidConfigAcksFailure();
   void DcCloseStopsAndCloses();
+  void LogsMoveStopAndSerial();
 };
 
 void TestRobotAgent::MoveWritesFrameAndAcks() {
@@ -166,6 +167,38 @@ void TestRobotAgent::DcCloseStopsAndCloses() {
   QVERIFY(agent.HandleDcMessage(robot_protocol::ToText(
       robot_protocol::MakeMove(8, 100, 0))));
   QVERIFY(!sink.LastRobot().value("ok").toBool());
+}
+
+
+void TestRobotAgent::LogsMoveStopAndSerial() {
+  PtyPair pty;
+  QVERIFY(pty.Open());
+  FakeSink sink;
+  RobotAgent agent(&sink);
+  QVector<QString> logs;
+  connect(&agent, &RobotAgent::eventReceived, this,
+          [&](const QJsonObject& e) {
+            if (e.value("event").toString() == "dc.robot") {
+              logs.append(e.value("msg").toString());
+            }
+          });
+  agent.Configure(PtyConfig(pty.slave, 500));
+  agent.SetDcOpen(true);
+  QVERIFY(agent.HandleDcMessage(robot_protocol::ToText(
+      robot_protocol::MakeMove(1, 100, 0))));
+  QVERIFY(agent.HandleDcMessage(robot_protocol::ToText(
+      robot_protocol::MakeStop(2))));
+  bool serial_log = false;
+  bool move_log = false;
+  bool stop_log = false;
+  for (const QString& line : logs) {
+    if (line.contains(QStringLiteral("串口已打开"))) serial_log = true;
+    if (line.contains(QStringLiteral("收到 move"))) move_log = true;
+    if (line.contains(QStringLiteral("收到 stop"))) stop_log = true;
+  }
+  QVERIFY(serial_log);
+  QVERIFY(move_log);
+  QVERIFY(stop_log);
 }
 
 QTEST_GUILESS_MAIN(TestRobotAgent)

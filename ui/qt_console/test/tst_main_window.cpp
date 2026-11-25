@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QCheckBox>
@@ -790,12 +791,45 @@ void TestMainWindow::robotKeyboardRouting() {
   QVERIFY(enable->isEnabled());
   enable->setChecked(true);
   QTest::qWait(50);
-  window_->setFocus();
-  QTest::qWait(50);
+  window_->activateWindow();
+  QApplication::setActiveWindow(window_);
+  if (QWidget* focus = QApplication::focusWidget()) focus->clearFocus();
+  window_->setFocus(Qt::OtherFocusReason);
+  QTest::qWait(120);
+  QApplication::sendEvent(window_, new QEvent(QEvent::WindowActivate));
+  QVERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()) == nullptr);
+  int ack_seq = 1;
+  auto send_ack = [this, &ack_seq] {
+    const QString text = QStringLiteral(
+        "{\"robot\":{\"v\":1,\"ack\":%1,\"ok\":true,"
+        "\"serial\":true}}").arg(ack_seq++);
+    QJsonObject event;
+    event["event"] = "data_channel_msg";
+    event["text"] = text;
+    peer_->write(QJsonDocument(event).toJson(QJsonDocument::Compact) + "\n");
+    peer_->flush();
+    QTest::qWait(30);
+  };
   QTest::keyPress(window_, Qt::Key_W);
   QVERIFY(robot_move(ReadFor(300)));
+  send_ack();
   QTest::keyRelease(window_, Qt::Key_W);
   QVERIFY(robot_stop(ReadFor(300)));
+  send_ack();
+
+  auto* log_model =
+      window_->findChild<EventLogModel*>(QStringLiteral("eventLogModel"));
+  QVERIFY(log_model != nullptr);
+  bool saw_key_log = false;
+  for (int i = 0; i < log_model->rowCount(); ++i) {
+    const QString text =
+        log_model->data(log_model->index(i), Qt::DisplayRole).toString();
+    if (text.contains(QStringLiteral("dc.robot")) &&
+        text.contains(QStringLiteral("按下 W"))) {
+      saw_key_log = true;
+    }
+  }
+  QVERIFY(saw_key_log);
 
   // 输入框聚焦时不采集 WASD。
   auto* raw = window_->findChild<QLineEdit*>(
@@ -812,13 +846,16 @@ void TestMainWindow::robotKeyboardRouting() {
 
   // 窗口失焦：移动后立即停止。
   raw->clearFocus();
+  if (QWidget* focus = QApplication::focusWidget()) focus->clearFocus();
   window_->setFocus(Qt::OtherFocusReason);
   QTest::qWait(80);
   QTest::keyPress(window_, Qt::Key_W);
   QVERIFY(robot_move(ReadFor(300)));
+  send_ack();
   QEvent deactivate(QEvent::WindowDeactivate);
   QApplication::sendEvent(window_, &deactivate);
   QVERIFY(robot_stop(ReadFor(300)));
+  send_ack();
   QTest::keyRelease(window_, Qt::Key_W);
   QEvent activate(QEvent::WindowActivate);
   QApplication::sendEvent(window_, &activate);
@@ -831,6 +868,7 @@ void TestMainWindow::robotKeyboardRouting() {
   QTest::qWait(80);
   QVERIFY(!enable->isChecked());
 }
+
 
 QTEST_MAIN(TestMainWindow)
 #include "tst_main_window.moc"

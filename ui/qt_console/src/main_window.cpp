@@ -241,7 +241,9 @@ void MainWindow::BuildBottomPane(QVBoxLayout* layout) {
   log_filter_ = new QComboBox(filter_row);
   log_filter_->setObjectName(QStringLiteral("logFilter"));
   log_filter_->addItem(QStringLiteral("全部"), "all");
+  log_filter_->addItem(QStringLiteral("连接"), "connection");
   log_filter_->addItem(QStringLiteral("信令"), "signal");
+  log_filter_->addItem(QStringLiteral("DC"), "dc");
   log_filter_->addItem(QStringLiteral("媒体"), "media");
   log_filter_->addItem(QStringLiteral("错误"), "error");
   filter_layout->addWidget(log_filter_);
@@ -761,6 +763,10 @@ MainWindow::~MainWindow() {
 
 void MainWindow::HandleRobotEvent(const QJsonObject& event) {
   const QString name = event.value("event").toString();
+  if (name == "dc.robot" || name == "dc.control") {
+    AppendLocalLog(name, event.value("msg").toString());
+    return;
+  }
   const QString error = event.value("lastError").toString(
       event.value("error").toString());
   if (!error.isEmpty()) {
@@ -776,6 +782,10 @@ void MainWindow::HandleRobotEvent(const QJsonObject& event) {
 
 void MainWindow::HandleRemoteEvent(const QJsonObject& event) {
   const QString name = event.value("event").toString();
+  if (name == "dc.control" || name == "dc.robot") {
+    AppendLocalLog(name, event.value("msg").toString());
+    return;
+  }
   if (name == "remote_control.result") {
     const bool ok = event.value("ok").toBool(true);
     const QString cmd = event.value("cmd").toString();
@@ -946,7 +956,18 @@ void MainWindow::SetTabsPaneVisible(bool visible) {
   if (tabs_ != nullptr && main_splitter_ != nullptr) {
     if (visible) {
       tabs_->show();
-      if (!saved_h_sizes_.isEmpty()) {
+      if (compact_mode_) {
+        // 小屏优先保证配置页可用宽度，否则连接页会出现横向滚动并裁掉左边缘。
+        const int total = main_splitter_->width() > 0
+                              ? main_splitter_->width()
+                              : width();
+        const int tabs_w =
+            std::min(std::max(480, total - 480), std::max(320, total - 320));
+        const int video_w = std::max(320, total - tabs_w);
+        main_splitter_->setStretchFactor(0, 1);
+        main_splitter_->setStretchFactor(1, 1);
+        main_splitter_->setSizes({video_w, tabs_w});
+      } else if (!saved_h_sizes_.isEmpty()) {
         main_splitter_->setSizes(saved_h_sizes_);
       }
     } else {
@@ -969,6 +990,8 @@ void MainWindow::setCompactMode(bool on) {
     resize(target_w, target_h);
     if (session_bar_ != nullptr) session_bar_->setFixedHeight(34);
     if (main_splitter_ != nullptr) {
+      main_splitter_->setStretchFactor(0, 1);
+      main_splitter_->setStretchFactor(1, 1);
       main_splitter_->setSizes({target_w * 52 / 100, target_w * 48 / 100});
     }
     if (vertical_splitter_ != nullptr) {
@@ -992,7 +1015,11 @@ void MainWindow::setCompactMode(bool on) {
   } else {
     setMinimumSize(1280, 720);
     if (session_bar_ != nullptr) session_bar_->setFixedHeight(40);
-    if (main_splitter_ != nullptr) main_splitter_->setSizes({960, 600});
+    if (main_splitter_ != nullptr) {
+      main_splitter_->setStretchFactor(0, 3);
+      main_splitter_->setStretchFactor(1, 2);
+      main_splitter_->setSizes({960, 600});
+    }
     if (vertical_splitter_ != nullptr) {
       vertical_splitter_->setChildrenCollapsible(false);
       vertical_splitter_->setSizes({680, 180});

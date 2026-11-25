@@ -43,6 +43,7 @@ void RemoteAgent::SetDcOpen(bool open) { dc_open_ = open; }
 void RemoteAgent::HandleRequest(const QJsonObject& rc) {
   const int rc_id = rc.value(QStringLiteral("id")).toInt(-1);
   const QString op = rc.value(QStringLiteral("op")).toString();
+  LogMessage(QStringLiteral("收到 %1").arg(remote_protocol::OpToCommand(op)));
   if (op == QStringLiteral("hello")) {
     QJsonObject extra;
     extra[QStringLiteral("proto")] = remote_protocol::kVersion;
@@ -52,22 +53,29 @@ void RemoteAgent::HandleRequest(const QJsonObject& rc) {
     caps.append(QStringLiteral("audio"));
     extra[QStringLiteral("caps")] = caps;
     Reply(rc_id, true, QString(), QString(), extra);
+    LogMessage(QStringLiteral("回执 remote_hello ok"));
     return;
   }
   if (!allowed_) {
     Reply(rc_id, false, QStringLiteral("denied"),
           QStringLiteral("remote control disabled"));
+    LogMessage(QStringLiteral("回执 %1 denied").arg(
+        remote_protocol::OpToCommand(op)));
     return;
   }
   if (!ReadyForRequests()) {
     Reply(rc_id, false, QStringLiteral("not_in_call"),
           QStringLiteral("no active data channel"));
+    LogMessage(QStringLiteral("回执 %1 not_in_call").arg(
+        remote_protocol::OpToCommand(op)));
     return;
   }
 
   if (!remote_protocol::IsKnownOp(op)) {
     Reply(rc_id, false, QStringLiteral("unsupported_op"),
           QStringLiteral("unknown op: %1").arg(op));
+    LogMessage(QStringLiteral("回执 %1 unsupported").arg(
+        remote_protocol::OpToCommand(op)));
     return;
   }
   const QVariantMap params =
@@ -175,6 +183,8 @@ void RemoteAgent::HandleRequest(const QJsonObject& rc) {
   } else {
     Reply(rc_id, false, QStringLiteral("unsupported_op"),
           QStringLiteral("unknown op: %1").arg(op));
+    LogMessage(QStringLiteral("回执 %1 unsupported").arg(
+        remote_protocol::OpToCommand(op)));
     return;
   }
   StartOp(rc_id, op, command, command_params);
@@ -282,6 +292,8 @@ void RemoteAgent::FinishCollect(const Collect& collect) {
     collect.timer->deleteLater();
   }
   Reply(collect.rc_id, true, QString(), QString(), extra);
+  LogMessage(QStringLiteral("回执 %1 ok").arg(
+      remote_protocol::OpToCommand(collect.op)));
 }
 
 void RemoteAgent::FinishOp(int ipc_id, const QJsonObject& result) {
@@ -307,6 +319,10 @@ void RemoteAgent::FinishOp(int ipc_id, const QJsonObject& result) {
           ok ? QString() : (code.isEmpty() ? QStringLiteral("device_not_found")
                                            : code),
           msg, extra);
+    LogMessage(QStringLiteral("回执 remote_caps %1")
+                   .arg(ok ? QStringLiteral("ok")
+                           : (code.isEmpty() ? QStringLiteral("failed")
+                                             : code)));
     return;
   }
   extra[QStringLiteral("status")] = BuildStatus();
@@ -314,6 +330,10 @@ void RemoteAgent::FinishOp(int ipc_id, const QJsonObject& result) {
         ok ? QString() : (code.isEmpty() ? QStringLiteral("command_failed")
                                          : code),
         msg, extra);
+  LogMessage(QStringLiteral("回执 %1 %2")
+                 .arg(remote_protocol::OpToCommand(pending.op),
+                      ok ? QStringLiteral("ok")
+                         : (code.isEmpty() ? QStringLiteral("failed") : code)));
 }
 
 void RemoteAgent::OnBackendEvent(const QJsonObject& event) {
@@ -337,8 +357,12 @@ void RemoteAgent::OnBackendEvent(const QJsonObject& event) {
   }
   if (name == QStringLiteral("video_devices_changed") ||
       name == QStringLiteral("audio_devices_changed") ||
-      name == QStringLiteral("audio_output_devices_changed")) {
+      name == QStringLiteral("audio_output_devices_changed") ||
+      name == QStringLiteral("video_device") ||
+      name == QStringLiteral("audio_device") ||
+      name == QStringLiteral("audio_output_device")) {
     ScheduleDevices();
+    ScheduleState();
     return;
   }
   if (name == QStringLiteral("video.state") ||
@@ -359,6 +383,11 @@ void RemoteAgent::SetAllowed(bool allowed) {
   out[QStringLiteral("event")] = QStringLiteral("remote_policy");
   out[QStringLiteral("allowed")] = allowed_;
   emit eventReceived(out);
+}
+
+void RemoteAgent::LogMessage(const QString& msg) {
+  emit eventReceived(
+      QJsonObject{{"event", "dc.control"}, {"msg", msg}});
 }
 
 void RemoteAgent::Reply(int rc_id, bool ok, const QString& code,

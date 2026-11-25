@@ -59,8 +59,18 @@ class FakeAgent:
             ev = self.d.wait("data_channel_msg", timeout=0.2)
             if ev is None:
                 continue
-            rc = parse_rc(ev.get("text", ""))
+            text = ev.get("text", "")
+            rc = parse_rc(text)
             if rc is None or "op" not in rc:
+                try:
+                    robot = json.loads(text).get("robot")
+                except (TypeError, ValueError):
+                    robot = None
+                if isinstance(robot, dict) and robot.get("type") in (
+                        "move", "stop"):
+                    self.d.send("data_channel_msg " + json.dumps(
+                        {"robot": {"v": 1, "ack": robot.get("seq", 0),
+                                   "ok": True, "serial": True}}))
                 continue
             try:
                 self._handle(rc)

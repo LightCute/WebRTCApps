@@ -356,11 +356,23 @@ VideoCanvasGL[local]: draw ok
 DmaBufSource: consumer=1 slots=8 1280x720 stride=1280 ver=720 fmt=3
 ```
 
+交叉编译产物必须确认 **不依赖 libmali**（否则 Wayland 下 EGL 被劫持，
+日志出现 `qt.qpa.wayland: Failed to initialize EGL display 3008` 并退回软件渲染）：
+
+```bash
+readelf -d apps/ui/qt_console/build-arm64/qt_console | grep libmali   # 应无输出
+apps/ui/qt_console/build_arm64.sh                                     # 重新构建（自动剔除并校验）
+```
+
 - 强制软件渲染：`WEBRTC_UI_RENDER=sw ./run_ui.sh --auto-connect`
 - 强制 SHM（不走 DMA）：`WEBRTC_UI_VIDEO_MODE=shm ...`
 - 调试 GL/布局：`WEBRTC_UI_GL_DEBUG=1 ...`
   （打印 `VideoCanvas[gl]: origin=... canvas=... pip=...` 与 `GL output avg`）
 - 禁用 PiP：`WEBRTC_UI_DISABLE_PIP=1`
+
+事件日志筛选为 **全部 / 连接 / 信令 / DC / 媒体 / 错误**；DC 分类包含
+`data_channel.*`、远端设备控制 `remote_*`、机器人 `robot_*` 与 `dc.control/dc.robot`。
+10Hz 机器人心跳默认不逐条打印，设 `WEBRTC_ROBOT_DEBUG=1` 可逐帧输出。
 
 状态条会显示 `SHM/DMA-BUF` 与 `OpenGL/软件`；某一路停流时该路清空，
 DMA 源断开会自动重连（状态条显示 `DMA-BUF · 重连中`，保留最后一帧）。
@@ -642,7 +654,8 @@ python3 test/ui/controls/controls_diagnostics_test.py
 1. PC UI 打开「远端设备」页，确认设备/档位/状态出现；
 2. 选择板卡摄像头（如 Synthetic），选档位后点「应用档位」；
 3. 开/关视频、开/关音频、切换输入/输出设备；
-4. 板卡诊断页关闭「允许远端控制」，PC 页再操作应显示 denied；
+4. 板卡本地切换摄像头/档位后，PC 页设备和档位下拉应自动刷新；
+5. 板卡诊断页关闭「允许远端控制」，PC 页再操作应显示 denied；
 5. 板卡本地开关视频/音频、插拔摄像头后 PC 页自动刷新。
 
 自动化：
@@ -682,9 +695,12 @@ S\n             # 停止
 2. 按住 W，串口应持续输出 `M 300 0`（默认速度 30%，10Hz）；
 3. 松开 W，立即输出 `S`；
 4. W+A 输出 `M 300 300`；
-5. 空格或「停止」按钮：输出 `S` 并取消启用；
+5. 空格或「急停」按钮：输出 `S` 并取消启用；
 6. 关闭启用/窗口失焦/挂断：输出 `S`；
-7. 板卡 300ms 收不到指令会自动输出 `S`。
+7. 板卡 300ms 收不到指令会自动输出 `S`；
+8. PC 800ms 收不到板卡 ack 会显示“板卡无响应”并停止键盘控制；
+9. 事件日志「DC」分类可看到 `dc.robot`：按下/松开 W、发送 move、ack、收到 stop、
+   串口打开/错误；板卡 daemon 日志仍有 `DataChannel onMessage: {"robot":...}`。
 
 自动化（pty 假串口，不需要真底盘）：
 
@@ -729,7 +745,7 @@ rm -f /dev/shm/wc_*
 |---|---|
 | `pa_context_connect() failed` | 没用 `elf` 或没设 `XDG_RUNTIME_DIR=/run/user/1000` |
 | UI 连不上 daemon | socket 不一致；`ls -l /tmp/wc_app.sock` |
-| `Failed to initialize EGL display 3001/3008` | 二进制链进了 libmali；交叉构建加 `-Wl,--as-needed` |
+| `Failed to initialize EGL display 3001/3008` | 二进制 DT_NEEDED 含 libmali；用 `apps/ui/qt_console/build_arm64.sh` 重新构建，并 `readelf -d ... | grep libmali` 确认无输出 |
 | `ABI mismatch` | daemon/helper/UI 版本不一致（SHM v4 / DMA v4） |
 | 本地预览黑屏 | 看 `Local DMA preview started` / `DmaBufSource consumer=`；helper 是否存在 |
 | 640×480 没有 DMA/helper | 正常：该档只有 YUYV，走软件采集（`mode=shm`）；用 720p 验证 |
@@ -800,7 +816,7 @@ cd /home/light/webrtc/checkout/src
 ninja -C out/webrtc_client_arm64 \
   webrtc_engine_main webrtc_engine_smoke webrtc_engine_validation_test \
   shm_probe shm_slot_test
-(cd apps/ui/qt_console/build-arm64 && make -j8)
+apps/ui/qt_console/build_arm64.sh
 (cd apps/ui/qt_shm_viewer/build-arm64 && make -j8)
 
 # 2) 上传

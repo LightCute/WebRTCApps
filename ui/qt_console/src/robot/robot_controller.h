@@ -47,10 +47,14 @@ class RobotController : public QObject {
   void SendText(const QString& text);
   void EmitState();
   void Emit(const QString& name, const QJsonObject& fields);
+  void EmitLog(const QString& msg);
+  void StartAckWatch();
+  void StopAckWatch();
 
   RemoteCommandSink* sink_ = nullptr;
   QSet<QString> keys_;
   QTimer* heartbeat_ = nullptr;
+  QTimer* ack_watch_ = nullptr;
   bool enabled_ = false;
   bool dc_open_ = false;
   bool window_active_ = true;

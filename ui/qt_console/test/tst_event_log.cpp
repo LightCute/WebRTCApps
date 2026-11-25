@@ -25,6 +25,7 @@ class TestEventLog : public QObject {
   void messageSummaryIncludesText();
   void summaryIncludesScalarFields();
   void colorsSuccessAndFailure();
+  void connectionAndDcGroups();
 
   void rawConsoleSendsOnEnter();
   void rawConsoleIgnoresEmpty();
@@ -198,6 +199,28 @@ void TestEventLog::rawConsoleRecallsHistory() {
   QCOMPARE(edit->text(), QStringLiteral("video_on"));
   QTest::keyClick(edit, Qt::Key_Down);
   QCOMPARE(edit->text(), QStringLiteral("video_off"));
+}
+
+
+void TestEventLog::connectionAndDcGroups() {
+  EventLogModel model;
+  model.append(Ev(R"({"event":"peer_connection.state","state":"connected"})"));
+  model.append(Ev(R"({"event":"data_channel.state","state":"open"})"));
+  model.append(Ev(R"({"event":"remote_control.result","cmd":"remote_list",
+                      "ok":true})"));
+  model.append(Ev(R"({"event":"robot_ack","ack":1,"ok":true})"));
+  model.append(Ev(R"({"event":"signal_client.message","from":1,"text":"x"})"));
+  model.append(Ev(R"({"event":"video.state","enabled":true})"));
+  model.setFilter("connection");
+  QCOMPARE(model.rowCount(), 1);
+  model.setFilter("dc");
+  QCOMPARE(model.rowCount(), 3);
+  model.setFilter("signal");
+  QCOMPARE(model.rowCount(), 1);
+  model.setFilter("media");
+  QCOMPARE(model.rowCount(), 1);
+  model.setFilter("all");
+  QCOMPARE(model.rowCount(), 6);
 }
 
 QTEST_MAIN(TestEventLog)

@@ -41,6 +41,7 @@ class RobotAgent : public QObject {
   void SendRobot(const QJsonObject& robot);
   void StopMotion(bool write_frame);
   void EmitSerial();
+  void LogMessage(const QString& msg);
 
   RemoteCommandSink* sink_ = nullptr;
   RobotConfig config_;

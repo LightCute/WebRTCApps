@@ -64,6 +64,7 @@ class RemoteController : public QObject {
                   const QString& msg);
   void ClearPending();
   void MaybeRequestCaps(const QJsonObject& status);
+  void UpdateStatusDevice(const QJsonObject& status, bool request_list);
 
   RemoteCommandSink* sink_ = nullptr;
   QHash<int, Pending> pending_;
@@ -74,6 +75,7 @@ class RemoteController : public QObject {
   bool supported_known_ = false;
   bool supported_ = false;
   QString last_caps_id_;
+  QString last_status_device_id_;
   QSet<int> internal_ids_;
 };
 

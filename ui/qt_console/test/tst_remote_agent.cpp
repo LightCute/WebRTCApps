@@ -28,6 +28,15 @@ class FakeSink : public RemoteCommandSink {
         sent.last().params.value("text").toString());
   }
 
+  bool HasEvent(const QString& ev) const {
+    for (const auto& item : sent) {
+      const QJsonObject rc =
+          remote_protocol::ParseEnvelope(item.params.value("text").toString());
+      if (rc.value("ev").toString() == ev) return true;
+    }
+    return false;
+  }
+
   int CountCommand(const QString& cmd) const {
     int count = 0;
     for (const auto& item : sent) {
@@ -100,6 +109,8 @@ class TestRemoteAgent : public QObject {
   void AudioIn();
   void EncodingControls();
   void AudioControls();
+  void LocalDeviceChangeRefreshesList();
+  void LogsControlRequests();
 };
 
 void TestRemoteAgent::HelloReplies() {
@@ -273,9 +284,8 @@ void TestRemoteAgent::HotplugEvent() {
   RemoteAgent agent(&sink, &state);
   agent.OnBackendEvent(
       QJsonObject{{"event", "video_devices_changed"}, {"reason", "x"}});
-  QTest::qWait(200);
-  const QJsonObject rc = sink.LastRc();
-  QCOMPARE(rc.value("ev").toString(), QStringLiteral("devices_changed"));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      sink.HasEvent(QStringLiteral("devices_changed")), 1000);
 }
 
 void TestRemoteAgent::AudioIn() {
@@ -376,6 +386,43 @@ void TestRemoteAgent::AudioControls() {
   agent.OnBackendEvent(QJsonObject{{"event", "command.result"},
                                    {"id", sink.sent.last().id}, {"ok", true}});
   QVERIFY(sink.LastRc().value("ok").toBool());
+}
+
+
+void TestRemoteAgent::LocalDeviceChangeRefreshesList() {
+  AppState state;
+  SetupCall(&state);
+  FakeSink sink;
+  RemoteAgent agent(&sink, &state);
+  agent.OnBackendEvent(QJsonObject{{"event", "video_device"},
+                                   {"id", "synthetic"},
+                                   {"result", "success"}});
+  QTRY_VERIFY_WITH_TIMEOUT(
+      sink.HasEvent(QStringLiteral("devices_changed")), 1000);
+}
+
+
+void TestRemoteAgent::LogsControlRequests() {
+  AppState state;
+  SetupCall(&state);
+  FakeSink sink;
+  RemoteAgent agent(&sink, &state);
+  QVector<QString> logs;
+  connect(&agent, &RemoteAgent::eventReceived, this,
+          [&](const QJsonObject& e) {
+            if (e.value("event").toString() == "dc.control") {
+              logs.append(e.value("msg").toString());
+            }
+          });
+  QVERIFY(agent.HandleDcMessage(Request(1, QStringLiteral("hello"))));
+  bool received = false;
+  bool replied = false;
+  for (const QString& line : logs) {
+    if (line.contains(QStringLiteral("收到 remote_hello"))) received = true;
+    if (line.contains(QStringLiteral("remote_hello ok"))) replied = true;
+  }
+  QVERIFY(received);
+  QVERIFY(replied);
 }
 
 QTEST_GUILESS_MAIN(TestRemoteAgent)

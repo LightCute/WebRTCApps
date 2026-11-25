@@ -53,6 +53,8 @@ class TestRemoteController : public QObject {
   void RequestWhileClosed();
   void DevicesChangedTriggersList();
   void UnknownResponseIgnored();
+  void StatusDeviceChangeRequestsList();
+  void LogsControlRequests();
 };
 
 void TestRemoteController::HelloOnOpen() {
@@ -250,6 +252,57 @@ void TestRemoteController::UnknownResponseIgnored() {
   controller.OnDcOpen();
   QVERIFY(controller.HandleDcMessage(Response(9999, true)));
   QVERIFY(events.isEmpty());
+}
+
+
+void TestRemoteController::StatusDeviceChangeRequestsList() {
+  FakeSink sink;
+  RemoteController controller(&sink);
+  QVector<QJsonObject> events;
+  connect(&controller, &RemoteController::eventReceived, this,
+          [&](const QJsonObject& e) { events.append(e); });
+  controller.OnDcOpen();
+  const int hello_id = sink.LastRc().value("id").toInt();
+  controller.HandleDcMessage(Response(hello_id, true));
+
+  QJsonObject rc = remote_protocol::MakeEvent(QStringLiteral("state"));
+  rc["status"] = QJsonObject{{"video_device_id", "cam2"},
+                             {"video_enabled", false}};
+  QVERIFY(controller.HandleDcMessage(remote_protocol::ToText(rc)));
+  bool list_sent = false;
+  for (const auto& item : sink.sent) {
+    const QJsonObject op =
+        remote_protocol::ParseEnvelope(item.params.value("text").toString());
+    if (op.value("op").toString() == "list") list_sent = true;
+  }
+  QVERIFY(list_sent);
+}
+
+
+void TestRemoteController::LogsControlRequests() {
+  FakeSink sink;
+  RemoteController controller(&sink);
+  QVector<QString> logs;
+  connect(&controller, &RemoteController::eventReceived, this,
+          [&](const QJsonObject& e) {
+            if (e.value("event").toString() == "dc.control") {
+              logs.append(e.value("msg").toString());
+            }
+          });
+  controller.OnDcOpen();
+  const int hello_id = sink.LastRc().value("id").toInt();
+  controller.HandleDcMessage(Response(hello_id, true));
+  controller.Request("list");
+  const int list_id = sink.LastRc().value("id").toInt();
+  controller.HandleDcMessage(Response(list_id, true));
+  bool sent = false;
+  bool ok = false;
+  for (const QString& line : logs) {
+    if (line.contains(QStringLiteral("发送 remote_list"))) sent = true;
+    if (line.contains(QStringLiteral("remote_list ok"))) ok = true;
+  }
+  QVERIFY(sent);
+  QVERIFY(ok);
 }
 
 QTEST_GUILESS_MAIN(TestRemoteController)

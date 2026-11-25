@@ -17,7 +17,32 @@ RobotController::RobotController(RemoteCommandSink* sink, QObject* parent)
       Recompute();
     }
   });
+  ack_watch_ = new QTimer(this);
+  ack_watch_->setSingleShot(true);
+  ack_watch_->setInterval(800);
+  connect(ack_watch_, &QTimer::timeout, this, [this] {
+    if (!enabled_ || !dc_open_) return;
+    enabled_ = false;
+    keys_.clear();
+    heartbeat_->stop();
+    SendStop(true);
+    last_error_ = QStringLiteral("板卡 800ms 无响应");
+    EmitLog(QStringLiteral("板卡 800ms 无响应，已停止键盘控制"));
+    EmitState();
+  });
 }
+
+void RobotController::EmitLog(const QString& msg) {
+  emit eventReceived(QJsonObject{{"event", "dc.robot"}, {"msg", msg}});
+}
+
+void RobotController::StartAckWatch() {
+  if (enabled_ && dc_open_ && !ack_watch_->isActive()) {
+    ack_watch_->start();
+  }
+}
+
+void RobotController::StopAckWatch() { ack_watch_->stop(); }
 
 bool RobotController::Enable(bool on) {
   if (on == enabled_) return true;
@@ -31,6 +56,8 @@ bool RobotController::Enable(bool on) {
     window_active_ = true;
     last_was_stop_ = true;
     last_error_.clear();
+    EmitLog(QStringLiteral("键盘控制已启用（速度 %1%）")
+                .arg(speed_percent_));
     EmitState();
     return true;
   }
@@ -38,6 +65,8 @@ bool RobotController::Enable(bool on) {
   enabled_ = false;
   keys_.clear();
   heartbeat_->stop();
+  StopAckWatch();
+  EmitLog(QStringLiteral("键盘控制已停止"));
   EmitState();
   return true;
 }
@@ -50,7 +79,9 @@ void RobotController::SetDcOpen(bool open) {
     enabled_ = false;
     keys_.clear();
     heartbeat_->stop();
+    StopAckWatch();
     last_was_stop_ = true;
+    EmitLog(QStringLiteral("数据通道关闭，键盘控制停止"));
     EmitState();
     return;
   }
@@ -75,12 +106,14 @@ void RobotController::KeyDown(const QString& key) {
   }
   if (keys_.contains(k)) return;
   keys_.insert(k);
+  EmitLog(QStringLiteral("按下 %1").arg(k.toUpper()));
   Recompute();
 }
 
 void RobotController::KeyUp(const QString& key) {
   const QString k = key.toLower();
   if (!keys_.remove(k)) return;
+  EmitLog(QStringLiteral("松开 %1").arg(k.toUpper()));
   if (enabled_ && dc_open_) Recompute();
   EmitState();
 }
@@ -104,6 +137,8 @@ void RobotController::EmergencyStop() {
   if (dc_open_) SendStop(true);
   enabled_ = false;
   heartbeat_->stop();
+  StopAckWatch();
+  EmitLog(QStringLiteral("急停"));
   EmitState();
 }
 
@@ -111,8 +146,10 @@ bool RobotController::HandleDcMessage(const QString& text) {
   const QJsonObject robot = robot_protocol::ParseEnvelope(text);
   if (robot.isEmpty()) return false;
   if (robot_protocol::IsResponse(robot)) {
+    StopAckWatch();
     ack_ = robot.value(QStringLiteral("ack")).toInt();
     acked_ = true;
+    if (robot.value(QStringLiteral("ok")).toBool()) last_error_.clear();
     QJsonObject fields;
     fields[QStringLiteral("ack")] = ack_;
     fields[QStringLiteral("ok")] = robot.value(QStringLiteral("ok")).toBool();
@@ -173,6 +210,7 @@ void RobotController::SendMove(int x, int z) {
   ++sent_;
   last_was_stop_ = false;
   if (!heartbeat_->isActive()) heartbeat_->start(heartbeat_ms_);
+  StartAckWatch();
   EmitState();
 }
 
@@ -186,6 +224,7 @@ void RobotController::SendStop(bool force) {
   ++sent_;
   last_was_stop_ = true;
   heartbeat_->stop();
+  StartAckWatch();
   EmitState();
 }
 
@@ -196,6 +235,7 @@ void RobotController::SendText(const QString& text) {
                               {{QStringLiteral("text"), text}}, &ipc_id);
   if (!ok) {
     last_error_ = QStringLiteral("机器人指令未发送");
+    EmitLog(last_error_);
     return;
   }
   if (ipc_id >= 0) {

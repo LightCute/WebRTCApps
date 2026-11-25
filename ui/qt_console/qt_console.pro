@@ -73,3 +73,7 @@ HEADERS += \
 # qmake 会在 .pro 之后追加 sysroot 的 -lmali*，所以用 --as-needed 让链接器
 # 丢弃这些未被引用的库，避免 DT_NEEDED 里出现 libmali。
 QMAKE_LFLAGS += -Wl,--as-needed
+
+# 交叉 sysroot 的 Qt 带 libmali NEEDED；显式剔除，运行时用板卡 Ubuntu Qt + Mesa EGL。
+LIBS -= -lmali-hook -lmali-hook-injector -lmali
+QMAKE_LFLAGS += -Wl,--allow-shlib-undefined

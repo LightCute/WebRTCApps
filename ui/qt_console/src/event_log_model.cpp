@@ -148,14 +148,26 @@ void EventLogModel::append(const QJsonObject& event) {
   entry.error = entry.kind == "failure";
   if (entry.error) {
     entry.group = "error";
-  } else if (entry.event.startsWith("signal_client.")) {
-    entry.group = "signal";
+  } else if (entry.event == "peer_connection.state" ||
+             entry.event == "signal_client.incoming_call" ||
+             entry.event == "signal_client.call_ended" ||
+             entry.event == "ice_switched" ||
+             entry.event == "reconnected") {
+    entry.group = "connection";
   } else if (entry.event.startsWith("video") ||
              entry.event.startsWith("audio") ||
              entry.event.startsWith("speaker") ||
-             entry.event.startsWith("remote_") ||
+             entry.event.startsWith("remote_video.") ||
+             entry.event.startsWith("remote_audio.") ||
              entry.event.startsWith("keyframe")) {
     entry.group = "media";
+  } else if (entry.event.startsWith("data_channel.") ||
+             entry.event.startsWith("remote_") ||
+             entry.event.startsWith("robot_") ||
+             entry.event.startsWith("dc.")) {
+    entry.group = "dc";
+  } else if (entry.event.startsWith("signal_client.")) {
+    entry.group = "signal";
   } else {
     entry.group = "other";
   }

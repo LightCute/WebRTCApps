@@ -62,6 +62,10 @@ void RemoteController::Send(const QString& op, const QJsonObject& params,
     if (should_report) {
       EmitResult(op, false, QStringLiteral("timeout"),
                  QStringLiteral("远端 3 秒内无响应"));
+      emit eventReceived(QJsonObject{
+          {"event", "dc.control"},
+          {"msg", QStringLiteral("%1 超时").arg(
+                      remote_protocol::OpToCommand(op))}});
     }
     if (op == QStringLiteral("hello")) {
       supported_known_ = true;
@@ -84,6 +88,11 @@ void RemoteController::Send(const QString& op, const QJsonObject& params,
   if (sent && ipc_id >= 0) {
     internal_ids_.insert(ipc_id);
     if (internal_ids_.size() > 256) internal_ids_.clear();
+  }
+  if (report) {
+    emit eventReceived(QJsonObject{
+        {"event", "dc.control"},
+        {"msg", QStringLiteral("发送 %1").arg(remote_protocol::OpToCommand(op))}});
   }
   if (!sent) {
     auto it = pending_.find(id);
@@ -124,6 +133,7 @@ void RemoteController::OnDcClosed() {
   supported_known_ = true;
   supported_ = false;
   last_caps_id_.clear();
+  last_status_device_id_.clear();
   ClearPending();
   QJsonObject supported;
   supported[QStringLiteral("supported")] = false;
@@ -193,12 +203,17 @@ void RemoteController::HandleResponse(const QJsonObject& rc) {
   if (!status.isEmpty()) {
     EmitStatus(status);
     MaybeRequestCaps(status);
+    UpdateStatusDevice(status, pending.op != QStringLiteral("list"));
   }
 
   if (!ok) {
     if (pending.report) {
       EmitResult(pending.op, false,
                  code.isEmpty() ? QStringLiteral("command_failed") : code, msg);
+      emit eventReceived(QJsonObject{
+          {"event", "dc.control"},
+          {"msg", QStringLiteral("%1 失败 %2").arg(
+                      remote_protocol::OpToCommand(pending.op), code)}});
     }
     return;
   }
@@ -224,6 +239,10 @@ void RemoteController::HandleResponse(const QJsonObject& rc) {
 
   if (pending.report) {
     EmitResult(pending.op, true, QString(), QString());
+    emit eventReceived(QJsonObject{
+        {"event", "dc.control"},
+        {"msg", QStringLiteral("%1 ok").arg(
+                    remote_protocol::OpToCommand(pending.op))}});
   }
 }
 
@@ -233,6 +252,7 @@ void RemoteController::HandleEvent(const QJsonObject& rc) {
     const QJsonObject status = rc.value(QStringLiteral("status")).toObject();
     EmitStatus(status);
     MaybeRequestCaps(status);
+    UpdateStatusDevice(status, true);
   } else if (ev == QStringLiteral("devices_changed")) {
     Emit(QStringLiteral("remote_devices_changed"), QJsonObject());
     Request(QStringLiteral("list"), {}, false);
@@ -268,6 +288,15 @@ void RemoteController::MaybeRequestCaps(const QJsonObject& status) {
   QJsonObject params;
   params[QStringLiteral("id")] = id;
   Send(QStringLiteral("video.caps"), params, false);
+}
+
+void RemoteController::UpdateStatusDevice(const QJsonObject& status,
+                                          bool request_list) {
+  const QString id = status.value(QStringLiteral("video_device_id")).toString();
+  if (id.isEmpty()) return;
+  if (id == last_status_device_id_) return;
+  last_status_device_id_ = id;
+  if (request_list) Request(QStringLiteral("list"), {}, false);
 }
 
 void RemoteController::ClearPending() {

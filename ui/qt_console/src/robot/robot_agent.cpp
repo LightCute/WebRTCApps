@@ -10,6 +10,7 @@ RobotAgent::RobotAgent(RemoteCommandSink* sink, QObject* parent)
   deadman_->setSingleShot(true);
   connect(deadman_, &QTimer::timeout, this, [this] {
     if (!moving_) return;
+    LogMessage(QStringLiteral("deadman 超时，发送停止"));
     StopMotion(true);
   });
 }
@@ -37,6 +38,11 @@ bool RobotAgent::HandleDcMessage(const QString& text) {
   return true;
 }
 
+void RobotAgent::LogMessage(const QString& msg) {
+  emit eventReceived(
+      QJsonObject{{"event", "dc.robot"}, {"msg", msg}});
+}
+
 void RobotAgent::HandleMove(const robot_protocol::Message& message) {
   if (message.seq >= 0 && message.seq == last_seq_) {
     Ack(message.seq, true);  // 重复帧：幂等确认，不重复写串口
@@ -56,14 +62,22 @@ void RobotAgent::HandleMove(const robot_protocol::Message& message) {
     Ack(message.seq, false);
     return;
   }
+  const bool was_moving = moving_;
   last_seq_ = message.seq;
   moving_ = true;
   last_error_.clear();
   deadman_->start(qMax(50, config_.deadman_ms));
+  if (!was_moving) {
+    LogMessage(QStringLiteral("收到 move seq=%1 x=%2 z=%3，写串口")
+                   .arg(message.seq)
+                   .arg(message.x)
+                   .arg(message.z));
+  }
   Ack(message.seq, true);
 }
 
 void RobotAgent::HandleStop(const robot_protocol::Message& message) {
+  LogMessage(QStringLiteral("收到 stop seq=%1").arg(message.seq));
   StopMotion(true);
   if (message.seq >= 0) last_seq_ = message.seq;
   Ack(message.seq, true);
@@ -83,10 +97,12 @@ bool RobotAgent::EnsureSerial() {
   if (!serial_.Open(config_, &error)) {
     last_error_ = error;
     EmitSerial();
+    LogMessage(QStringLiteral("串口打开失败：%1").arg(error));
     return false;
   }
   last_error_.clear();
   EmitSerial();
+  LogMessage(QStringLiteral("串口已打开：%1").arg(serial_.path()));
   return true;
 }
 
@@ -118,6 +134,7 @@ void RobotAgent::StopMotion(bool write_frame) {
     if (!WriteFrame(BuildStopFrame(config_, qMax(0, last_seq_)), &error)) {
       last_error_ = error;
       serial_.Close();
+      LogMessage(QStringLiteral("串口写停止帧失败：%1").arg(error));
     }
     EmitSerial();
   }
@@ -143,6 +160,7 @@ void RobotAgent::SetDcOpen(bool open) {
     StopMotion(true);
     serial_.Close();
     moving_ = false;
+    LogMessage(QStringLiteral("数据通道关闭，停止并关闭串口"));
   }
 }
 
