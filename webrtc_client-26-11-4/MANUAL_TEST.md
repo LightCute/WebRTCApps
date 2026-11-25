@@ -738,7 +738,13 @@ rm -f /dev/shm/wc_*
 - 默认 H265 优先，协商不到/后端不可用回退 H264；
   - PC：`WEBRTC_VIDEO_CODEC=h265`（默认 auto 已含 H265）；
   - 板卡：默认 H265；`WEBRTC_PREFER_CODEC=h264` 可强制 H264；
-- SDP 统一 `H265/90000` + `level-id=186;tx-mode=SRST`；
+- H265 SDP 格式两端必须**完全一致**：`H265/90000` + `tx-mode=SRST`，
+  level 列表 `186,93,120,123,150,153,156,180,183`（186 优先）。
+  WebRTC 协商 answer 的 level 取 `min(本地, 对端 offer)`，解码器工厂又按
+  `name+parameters` 精确匹配；少一个 level 就会在通话中途开视频（reoffer）
+  后退回 `NullVideoDecoder`（表现为黑屏、`frames_decoded=0`）。
+  统一入口：`src/media/h265/h265_format.h` 的 `H265SdpFormats()`，
+  PC 与板卡 `MppH265Formats()` 共用；
 - PC 构建需要 `libavcodec-dev libavutil-dev`（头文件）；运行期通过
   `dlopen(libavcodec.so.62)` 加载宿主 FFmpeg，避免与 WebRTC 静态 FFmpeg 冲突；
 - 视频格式为 **NV12**（发送 RGA 输出、接收解码直传、UI 着色器直接采样）；
@@ -763,7 +769,14 @@ python3 test/media/video/h265_test.py
 # PC↔板卡双向，1280x720 与 2592x1944
 python3 test/perf/h265_cross_test.py
 WC_TRANSPORT=auto python3 test/perf/h265_cross_test.py
+
+# 首次通话双方视频都关，通话中由板卡开视频（reoffer）：PC 必须直接出画面
+python3 test/media/video/h265_reoffer_test.py
 ```
+
+排查 reoffer 黑屏：看 PC 日志的
+`VideoReceiveStream2 ... H265 codec_params: {level-id: ...}` 与是否有
+`NullVideoDecoder`；answer 的 level 应能在两端 `H265SdpFormats()` 中找到。
 
 实测（i5-12490F）：640/720/1080 约 30/28/30fps，2592×1944 PC 编码约
 19–23fps、PC 软解约 15fps；帧率按实际发送，不静默降档。
