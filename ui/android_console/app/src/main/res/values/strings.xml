@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WebRTC 控制台</string>
+    <string name="server_hint">信令服务器 host:port</string>
+    <string name="name_hint">注册名</string>
+    <string name="connect">连接</string>
+    <string name="call">呼叫对端</string>
+    <string name="video_on">开启板卡视频</string>
+    <string name="video_off">关闭板卡视频</string>
+    <string name="dump">转储状态</string>
+</resources>

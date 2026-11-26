@@ -1,0 +1,786 @@
+package com.webrtc.console
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONObject
+import org.webrtc.IceCandidate
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import java.io.File
+
+class MainActivity : Activity(), UiActions {
+    private val state = AppState.get()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private lateinit var sessionBar: SessionBarView
+    private lateinit var tabsPane: LinearLayout
+    private lateinit var logPane: LinearLayout
+    private lateinit var logFilter: android.widget.Spinner
+    private lateinit var logView: TextView
+    private lateinit var videoPane: FrameLayout
+    private lateinit var remoteView: SurfaceViewRenderer
+    private lateinit var localView: SurfaceViewRenderer
+    private lateinit var tabStrip: LinearLayout
+    private lateinit var tabContent: FrameLayout
+
+    private lateinit var session: WebRtcSession
+    private lateinit var camera: CameraController
+    private lateinit var audio: AudioController
+    private lateinit var robot: RobotController
+    private val signaling = SignalingClient(SignalingListener())
+
+    private val tabs = ArrayList<BaseTab>()
+    private var tabIndex = 0
+    private var lastServer = "120.79.210.6:8888"
+    private var lastName = "android_min"
+    private var rcSeq = 0
+    private val pendingOps = HashMap<Int, Pair<String, JSONObject?>>()
+    private var pendingOffer = ""
+
+    private val refreshLoop = object : Runnable {
+        override fun run() {
+            tabs.getOrNull(tabIndex)?.refresh()
+            sessionBar.update(state)
+            refreshLogPane()
+            uiHandler.postDelayed(this, 1000)
+        }
+    }
+    private val persistLoop = object : Runnable {
+        override fun run() {
+            writeState()
+            uiHandler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        val root = findViewById<android.view.ViewGroup>(android.R.id.content)
+            .getChildAt(0) as LinearLayout
+        sessionBar = SessionBarView(this)
+        root.addView(sessionBar, 0, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT))
+        tabsPane = findViewById(R.id.tabsPane)
+        logPane = findViewById(R.id.logPane)
+        logFilter = findViewById(R.id.logFilter)
+        logView = findViewById(R.id.logView)
+        videoPane = findViewById(R.id.videoPane)
+        remoteView = findViewById(R.id.videoView)
+        localView = findViewById(R.id.localVideoView)
+        tabStrip = findViewById(R.id.tabStrip)
+        tabContent = findViewById(R.id.tabContent)
+
+        camera = CameraController(this)
+        audio = AudioController(this) { cat, msg -> EventLog.add(cat, msg) }
+        robot = RobotController(state, { text -> session.sendDc(text) },
+            { cat, msg -> EventLog.add(cat, msg) })
+        session = WebRtcSession(this, SessionListener())
+        // 单画布：无远端时主画布显示本端预览；PiP 暂时隐藏（渲染链路待修）。
+        localView.visibility = android.view.View.GONE
+        session.start(remoteView, localView, state.iceMode)
+
+        state.videoDevices.clear()
+        state.videoDevices.addAll(camera.devices())
+        state.videoDevices.firstOrNull()?.let { dev ->
+            state.localVideoDevice = dev.id
+            state.setProfiles(camera.profiles(dev.id))
+            camera.defaultProfile(dev.id)?.let {
+                state.localWidth = it.width
+                state.localHeight = it.height
+                state.localFps = it.fps
+            }
+        }
+        state.audioInDevices.clear()
+        state.audioInDevices.addAll(audio.inputDevices())
+        state.audioOutDevices.clear()
+        state.audioOutDevices.addAll(audio.outputDevices())
+        state.audioInDevices.firstOrNull()?.let {
+            state.audioInId = it.id
+            state.audioInName = it.name
+        }
+        val defaultOut = audio.defaultOutputId()
+        state.audioOutId = defaultOut
+        state.audioOutName = state.audioOutDevices
+            .firstOrNull { it.id == defaultOut }?.name ?: ""
+        state.volume = audio.volumePercent()
+
+        sessionBar.onChipClick = { selectTab(it) }
+        sessionBar.onLogToggle = { on ->
+            logPane.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+            sessionBar.setLogVisible(on)
+        }
+        sessionBar.onTabsToggle = { on ->
+            tabsPane.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+            sessionBar.setTabsVisible(on)
+        }
+        logFilter.adapter = android.widget.ArrayAdapter(this,
+            android.R.layout.simple_spinner_item,
+            ArrayList(listOf("全部") + LogCategory.values().map { it.label }))
+        val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+        sessionBar.setCompact(!isTablet)
+        val logVisible = isTablet
+        sessionBar.setLogVisible(logVisible)
+        logPane.visibility = if (logVisible) android.view.View.VISIBLE
+        else android.view.View.GONE
+        sessionBar.setTabsVisible(true)
+        applyResponsiveLayout(isTablet)
+
+        buildTabs()
+        selectTab(0)
+        uiHandler.post(refreshLoop)
+        uiHandler.post(persistLoop)
+        EventLog.add(LogCategory.CONNECTION, "app started")
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent == null) return
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    override fun onDestroy() {
+        uiHandler.removeCallbacks(refreshLoop)
+        uiHandler.removeCallbacks(persistLoop)
+        signaling.close()
+        if (::session.isInitialized) session.dispose()
+        if (::audio.isInitialized) audio.stopCommunicationMode()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ UI
+
+    /** 手机横屏高度只有 ~360dp，缩小日志栏/PiP 并调整视频与 Tab 的比例。 */
+    private fun applyResponsiveLayout(isTablet: Boolean) {
+        val videoWeight = if (isTablet) 2f else 3f
+        val tabsWeight = if (isTablet) 1f else 2f
+        (videoPane.layoutParams as LinearLayout.LayoutParams).weight =
+            videoWeight
+        (tabsPane.layoutParams as LinearLayout.LayoutParams).weight =
+            tabsWeight
+        logPane.layoutParams.height = dp(if (isTablet) 180 else 110)
+        val pipW = dp(if (isTablet) 260 else 128)
+        val pipH = dp(if (isTablet) 150 else 72)
+        (localView.layoutParams as FrameLayout.LayoutParams).apply {
+            width = pipW
+            height = pipH
+        }
+    }
+
+    private fun dp(value: Int): Int = (value *
+        resources.displayMetrics.density).toInt()
+
+    private fun buildTabs() {
+        tabs.add(ConnectionTab(this, state, this))
+        tabs.add(VideoTab(this, state, this))
+        tabs.add(AudioTab(this, state, this))
+        tabs.add(RemoteTab(this, state, this))
+        tabs.add(RobotTab(this, state, this))
+        tabs.add(DiagnosticsTab(this, state, this))
+        val titles = listOf("连接", "视频", "音频", "远端", "机器人", "诊断")
+        for (i in titles.indices) {
+            val compact = resources.configuration.smallestScreenWidthDp < 600
+            val b = Button(this).apply {
+                text = titles[i]
+                textSize = if (compact) 12f else 14f
+                val pad = dp(if (compact) 6 else 10)
+                setPadding(pad, dp(2), pad, dp(2))
+                minWidth = 0
+                minimumWidth = 0
+                setOnClickListener { selectTab(i) }
+            }
+            tabStrip.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun selectTab(index: Int) {
+        tabIndex = index
+        tabContent.removeAllViews()
+        // 手机横屏高度有限，Tab 内容必须可滚动，否则底部控件被裁掉。
+        tabContent.addView(UiKit.scroll(this, tabs[index].view))
+        tabs[index].refresh()
+    }
+
+    private fun refreshLogPane() {
+        val cats = LogCategory.values()
+        val idx = logFilter.selectedItemPosition
+        val cat = if (idx <= 0) null else cats.getOrNull(idx - 1)
+        val text = EventLog.entries(cat, 100).joinToString("\n")
+        if (logView.text.toString() != text) logView.text = text
+    }
+
+    private fun writeState() {
+        try {
+            File(filesDir, "state.json").writeText(state.toJson())
+        } catch (e: Exception) {
+            EventLog.add(LogCategory.ERROR, "write state: ${e.message}")
+        }
+    }
+
+    // -------------------------------------------------------- 调试指令入口
+
+    private fun handleIntent(intent: Intent) {
+        val cmd = intent.getStringExtra("cmd") ?: return
+        EventLog.add(LogCategory.CONNECTION, "debug cmd: $cmd")
+        when (cmd) {
+            "connect" -> connect(
+                intent.getStringExtra("server") ?: lastServer,
+                intent.getStringExtra("name") ?: lastName)
+            "logout" -> logout()
+            "refresh" -> refreshRoster()
+            "call" -> call(intent.getIntExtra("peer", -1))
+            "answer" -> answerIncoming()
+            "hangup" -> hangup()
+            "ice" -> setIceMode(intent.getStringExtra("mode") ?: "relay")
+            "reconnect" -> reconnectNow()
+            "video_on" -> if (!state.localVideoOn) toggleLocalVideo()
+            "video_off" -> if (state.localVideoOn) toggleLocalVideo()
+            "video_device" -> intent.getStringExtra("id")?.let(::selectLocalDevice)
+            "video_profile" -> applyLocalProfile(RemoteProfile(
+                intent.getIntExtra("width", 0),
+                intent.getIntExtra("height", 0),
+                intent.getIntExtra("fps", 0)))
+            "bitrate" -> applyLocalBitrate(intent.getIntExtra("kbps", 0))
+            "framerate" -> applyLocalFramerate(intent.getIntExtra("fps", 0))
+            "degradation" ->
+                applyLocalDegradation(intent.getStringExtra("mode") ?: "balanced")
+            "audio_on" -> if (!state.localAudioOn) toggleLocalAudio()
+            "audio_off" -> if (state.localAudioOn) toggleLocalAudio()
+            "audio_in" -> intent.getStringExtra("id")?.let(::selectAudioIn)
+            "audio_out" -> intent.getStringExtra("id")?.let(::selectAudioOut)
+            "volume" -> setVolume(intent.getIntExtra("percent", 50))
+            "mic_mute" -> setMicMuted(intent.getBooleanExtra("on", false))
+            "speaker_mute" ->
+                setSpeakerMuted(intent.getBooleanExtra("on", false))
+            "rc" -> sendRcFromIntent(intent)
+            "robot_enable" ->
+                robotEnable(intent.getBooleanExtra("on", false))
+            "robot_speed" -> robotSpeed(intent.getIntExtra("percent", 50))
+            "robot_move" -> robotAxis(
+                intent.getIntExtra("x", 0), intent.getIntExtra("z", 0))
+            "robot_stop" -> robotStop()
+            "dump" -> dumpState()
+            else -> EventLog.add(LogCategory.ERROR, "unknown debug cmd $cmd")
+        }
+    }
+
+    private fun sendRcFromIntent(intent: Intent) {
+        val op = intent.getStringExtra("op") ?: return
+        val params = JSONObject()
+        when (op) {
+            "video.device", "audio.in", "audio.out", "video.caps" ->
+                intent.getStringExtra("id")?.let { params.put("id", it) }
+            "video.profile" -> params.put("width", intent.getIntExtra("width", 0))
+                .put("height", intent.getIntExtra("height", 0))
+                .put("fps", intent.getIntExtra("fps", 0))
+            "video.bitrate" -> params.put("kbps", intent.getIntExtra("kbps", 0))
+            "video.framerate" -> params.put("fps", intent.getIntExtra("fps", 0))
+            "video.degradation" ->
+                params.put("mode", intent.getStringExtra("mode") ?: "")
+            "audio.volume" ->
+                params.put("percent", intent.getIntExtra("percent", 0))
+            "audio.speaker_mute", "audio.mic_mute", "audio.speaker_power" ->
+                params.put("on", intent.getBooleanExtra("on", false))
+            "audio.processing" -> params.put("flag",
+                intent.getStringExtra("flag") ?: "")
+                .put("on", intent.getBooleanExtra("on", false))
+        }
+        remoteOp(op, if (params.length() == 0) null else params)
+    }
+
+    // ------------------------------------------------------------ UiActions
+
+    override fun connect(server: String, name: String) {
+        lastServer = server
+        lastName = name
+        session.closePeerConnection()
+        robot.onDcClosed()
+        state.resetForConnect()
+        state.signaling = "connecting"
+        signaling.connect(server, name)
+        EventLog.add(LogCategory.CONNECTION, "connect $server as $name")
+    }
+
+    override fun logout() {
+        signaling.close()
+        session.closePeerConnection()
+        state.signaling = "idle"
+        EventLog.add(LogCategory.CONNECTION, "logout")
+    }
+
+    override fun refreshRoster() {
+        signaling.send(SignalingMessages.getRoster())
+    }
+
+    override fun call(peer: Int) {
+        if (peer <= 0 || state.signaling != "signed_in") {
+            EventLog.add(LogCategory.ERROR, "call 失败：peer=$peer")
+            return
+        }
+        state.callPeerId = peer
+        state.callState = "calling"
+        state.lastSdpType = ""
+        if (!session.startCall()) {
+            state.callState = "idle"
+            EventLog.add(LogCategory.ERROR, "startCall 失败")
+        }
+    }
+
+    override fun answerIncoming() {
+        if (pendingOffer.isEmpty() || state.incomingFrom <= 0) return
+        state.callPeerId = state.incomingFrom
+        state.callState = "connected"
+        state.incomingFrom = -1
+        if (!session.startAnswer(pendingOffer)) {
+            state.callState = "idle"
+            EventLog.add(LogCategory.ERROR, "startAnswer 失败")
+        }
+        pendingOffer = ""
+    }
+
+    override fun hangup() {
+        val peer = state.callPeerId
+        session.closePeerConnection()
+        robot.onDcClosed()
+        if (peer > 0) signaling.send(SignalingMessages.leave())
+        state.callState = "ended"
+        state.pcIce = "closed"
+        state.dcState = "closed"
+        EventLog.add(LogCategory.CONNECTION, "hangup")
+    }
+
+    override fun setIceMode(mode: String) {
+        state.iceMode = mode
+        state.iceTransport = mode
+        EventLog.add(LogCategory.CONNECTION, "ICE 模式=$mode（下次呼叫生效）")
+    }
+
+    override fun reconnectNow() {
+        val server = lastServer
+        val name = lastName
+        signaling.send(SignalingMessages.leave())
+        signaling.close()
+        session.closePeerConnection()
+        state.resetForConnect()
+        signaling.connect(server, name)
+    }
+
+    override fun sendDcText(text: String) {
+        if (!session.sendDc(text)) {
+            EventLog.add(LogCategory.ERROR, "DC 未打开")
+        } else {
+            EventLog.add(LogCategory.DC, "发送: $text")
+        }
+    }
+
+    override fun toggleLocalVideo() {
+        if (state.localVideoOn) {
+            session.stopCamera()
+            state.localVideoOn = false
+            EventLog.add(LogCategory.MEDIA, "本端视频关闭")
+            return
+        }
+        val profile = RemoteProfile(
+            state.localWidth.ifZero(1280), state.localHeight.ifZero(720),
+            state.localFps.ifZero(30))
+        if (session.startCamera(state.localVideoDevice, profile.width,
+                profile.height, profile.fps)) {
+            state.localVideoOn = true
+            state.localPreview = session.localPreviewReady()
+            EventLog.add(LogCategory.MEDIA,
+                "preview renderer=${state.localPreview}")
+            state.localWidth = profile.width
+            state.localHeight = profile.height
+            state.localFps = profile.fps
+        }
+    }
+
+    override fun selectLocalDevice(id: String) {
+        if (state.videoDevices.none { it.id == id }) return
+        state.localVideoDevice = id
+        val list = camera.profiles(id)
+        state.setProfiles(list)
+        camera.defaultProfile(id)?.let {
+            state.localWidth = it.width
+            state.localHeight = it.height
+            state.localFps = it.fps
+        }
+        if (state.localVideoOn) {
+            session.stopCamera()
+            session.startCamera(id, state.localWidth, state.localHeight,
+                state.localFps)
+        }
+        EventLog.add(LogCategory.MEDIA, "本端设备=$id")
+    }
+
+    override fun applyLocalProfile(profile: RemoteProfile) {
+        if (profile.width <= 0 || profile.height <= 0 || profile.fps <= 0) {
+            EventLog.add(LogCategory.ERROR, "档位参数非法")
+            return
+        }
+        state.localWidth = profile.width
+        state.localHeight = profile.height
+        state.localFps = profile.fps
+        if (state.localVideoOn) {
+            session.stopCamera()
+            session.startCamera(state.localVideoDevice, profile.width,
+                profile.height, profile.fps)
+        }
+    }
+
+    override fun applyLocalBitrate(kbps: Int) {
+        state.localBitrateKbps = kbps
+        session.applySenderParams(kbps, state.localEncodeFps,
+            state.localDegradation)
+    }
+
+    override fun applyLocalFramerate(fps: Int) {
+        state.localEncodeFps = fps
+        session.applySenderParams(state.localBitrateKbps, fps,
+            state.localDegradation)
+    }
+
+    override fun applyLocalDegradation(mode: String) {
+        state.localDegradation = mode
+        session.applySenderParams(state.localBitrateKbps,
+            state.localEncodeFps, mode)
+    }
+
+    override fun setLocalRender(on: Boolean) {
+        state.localRenderEnabled = on
+        session.setLocalRenderEnabled(on)
+    }
+
+    override fun setRemoteRender(on: Boolean) {
+        state.remoteRenderEnabled = on
+        session.setRemoteRenderEnabled(on)
+    }
+
+    override fun toggleLocalAudio() {
+        if (state.localAudioOn) {
+            session.stopAudio()
+            audio.stopCommunicationMode()
+            state.localAudioOn = false
+        } else {
+            audio.startCommunicationMode()
+            if (session.startAudio()) state.localAudioOn = true
+        }
+    }
+
+    override fun selectAudioIn(id: String) {
+        if (audio.communicateDevice(id, output = false)) {
+            state.audioInId = id
+            state.audioInName = state.audioInDevices.firstOrNull { it.id == id }
+                ?.name ?: ""
+        }
+    }
+
+    override fun selectAudioOut(id: String) {
+        if (audio.communicateDevice(id, output = true)) {
+            state.audioOutId = id
+            state.audioOutName = state.audioOutDevices.firstOrNull { it.id == id }
+                ?.name ?: ""
+        }
+    }
+
+    override fun setVolume(percent: Int) {
+        state.volume = percent.coerceIn(0, 100)
+        audio.setVolumePercent(state.volume)
+    }
+
+    override fun setMicMuted(on: Boolean) {
+        if (audio.setMicMuted(on)) state.micMuted = on
+    }
+
+    override fun setSpeakerMuted(on: Boolean) {
+        audio.setSpeakerMuted(on)
+        state.speakerMuted = on
+    }
+
+    override fun remoteOp(op: String, params: JSONObject?) {
+        val error = RemoteProtocol.validate(op, params)
+        if (error != null) {
+            EventLog.add(LogCategory.ERROR, "rc $op: $error")
+            return
+        }
+        sendRc(op, params)
+    }
+
+    override fun robotEnable(on: Boolean) {
+        robot.setEnabled(on)
+        EventLog.add(LogCategory.DC, "机器人控制=${if (on) "开" else "关"}")
+    }
+
+    override fun robotSpeed(percent: Int) {
+        robot.setSpeed(percent)
+    }
+
+    override fun robotAxis(x: Int, z: Int) {
+        robot.setAxis(x, z)
+    }
+
+    override fun robotStop() {
+        robot.emergencyStop()
+    }
+
+    override fun dumpState() {
+        writeState()
+        EventLog.add(LogCategory.CONNECTION, "state: ${state.toJson()}")
+    }
+
+    private fun Int.ifZero(fallback: Int): Int = if (this > 0) this else fallback
+
+    // ------------------------------------------------------------- 信令/会话
+
+    private fun sendRc(op: String, params: JSONObject?) {
+        if (state.dcState != "open") {
+            EventLog.add(LogCategory.ERROR, "rc $op: DC 未打开")
+            return
+        }
+        val id = ++rcSeq
+        pendingOps[id] = op to params
+        state.rcLastId = id
+        state.rcLastOp = op
+        state.rcDone = false
+        state.rcOk = false
+        state.rcCode = ""
+        state.rcMsg = ""
+        if (!session.sendDc(RemoteProtocol.request(id, op, params))) {
+            EventLog.add(LogCategory.ERROR, "rc $op: 发送失败")
+        } else {
+            EventLog.add(LogCategory.DC, "rc $op id=$id")
+        }
+    }
+
+    private fun handleRc(text: String) {
+        val rc = RemoteProtocol.parseEnvelope(text) ?: run {
+            EventLog.add(LogCategory.DC, "dc: $text")
+            return
+        }
+        when {
+            RemoteProtocol.isResponse(rc) -> {
+                val id = rc.optInt("id", -1)
+                val pending = pendingOps.remove(id)
+                val ok = rc.optBoolean("ok", false)
+                state.rcDone = true
+                state.rcOk = ok
+                state.rcCode = rc.optString("code", "")
+                state.rcMsg = rc.optString("msg", "")
+                RemoteProtocol.applyStatus(rc.optJSONObject("status"), state)
+                when (pending?.first) {
+                    "list" -> {
+                        RemoteProtocol.applyDevices(rc, state)
+                        if (state.remoteVideoDevice.isNotEmpty() &&
+                            state.remoteProfiles.isEmpty()) {
+                            sendRc("video.caps", JSONObject().put("id",
+                                state.remoteVideoDevice))
+                        }
+                    }
+                    "video.caps" -> RemoteProtocol.applyCaps(rc, state)
+                    "video.device" -> if (ok) {
+                        val p = pending.second?.optString("id") ?: ""
+                        sendRc("video.caps", JSONObject().put("id", p))
+                    }
+                }
+                EventLog.add(LogCategory.DC,
+                    "rc resp ${pending?.first ?: "?"} ok=$ok " +
+                        "${state.rcCode} ${state.rcMsg}")
+            }
+            RemoteProtocol.isEvent(rc) -> {
+                val ev = rc.optString("ev")
+                if (rc.has("status")) {
+                    RemoteProtocol.applyStatus(rc.optJSONObject("status"), state)
+                }
+                EventLog.add(LogCategory.DC, "rc event $ev")
+                if (ev == "devices_changed") sendRc("list", null)
+            }
+            else -> EventLog.add(LogCategory.DC, "rc: $text")
+        }
+    }
+
+    private fun handleRobot(text: String) {
+        val robotObj = RobotProtocol.parseEnvelope(text) ?: return
+        RobotProtocol.parseAck(robotObj)?.let {
+            robot.onAck(it)
+            EventLog.add(LogCategory.DC, "robot ack ${it.seq}")
+        }
+        RobotProtocol.parseEvent(robotObj)?.let {
+            robot.onSerialEvent(it)
+            EventLog.add(LogCategory.DC,
+                "robot serial ${if (it.open) "open" else "closed"} ${it.path}")
+        }
+    }
+
+    private inner class SignalingListener : SignalingClient.Listener {
+        override fun onEvent(event: SignalEvent) = runOnUiThread { onSignal(event) }
+        override fun onDisconnected(reason: String) = runOnUiThread {
+            state.signaling = "error"
+            state.lastError = reason
+            EventLog.add(LogCategory.ERROR, "signaling 断开: $reason")
+        }
+    }
+
+    private fun onSignal(event: SignalEvent) {
+        when (event) {
+            is SignalEvent.Welcome -> {
+                state.myId = event.id
+                state.signaling = "signed_in"
+                EventLog.add(LogCategory.CONNECTION, "signed in id=${event.id}")
+                refreshRoster()
+            }
+            is SignalEvent.Roster -> {
+                state.roster.clear()
+                state.roster.addAll(event.peers)
+                EventLog.add(LogCategory.CONNECTION,
+                    "roster ${event.peers.size}")
+            }
+            is SignalEvent.Answer -> {
+                session.setRemoteAnswer(event.sdp)
+                state.callState = "connected"
+            }
+            is SignalEvent.Candidate -> session.addRemoteCandidate(
+                IceCandidate(event.sdpMid, event.sdpMLineIndex, event.candidate))
+            is SignalEvent.Reoffer -> {
+                state.callPeerId = event.from
+                session.answerToOffer(event.sdp)
+                EventLog.add(LogCategory.SIGNAL, "reoffer from ${event.from}")
+            }
+            is SignalEvent.Call -> {
+                if (state.callState == "idle" || state.callState == "ended") {
+                    pendingOffer = event.sdp
+                    state.incomingFrom = event.from
+                    state.callState = "incoming"
+                    EventLog.add(LogCategory.CONNECTION,
+                        "来电 from ${event.from}")
+                } else {
+                    signaling.send(SignalingMessages.leave())
+                }
+            }
+            is SignalEvent.Leave -> {
+                onPeerLeft(event.from)
+            }
+            is SignalEvent.PeerGone -> {
+                onPeerLeft(event.from)
+            }
+            is SignalEvent.Error -> {
+                state.lastError = "${event.code}: ${event.msg}"
+                EventLog.add(LogCategory.ERROR, "signaling ${state.lastError}")
+            }
+            is SignalEvent.Message ->
+                EventLog.add(LogCategory.SIGNAL, "message: ${event.text}")
+            else -> EventLog.add(LogCategory.SIGNAL, "signal $event")
+        }
+    }
+
+    private fun onPeerLeft(from: Int) {
+        if (state.callPeerId == from || state.incomingFrom == from) {
+            session.closePeerConnection()
+            robot.onDcClosed()
+            state.callState = "ended"
+            state.pcIce = "closed"
+            state.dcState = "closed"
+        }
+        EventLog.add(LogCategory.CONNECTION, "peer $from 离开")
+    }
+
+    private inner class SessionListener : WebRtcSession.Listener {
+        override fun onLocalSdp(type: String, sdp: String) {
+            runOnUiThread {
+                state.lastSdpType = type
+                val to = state.callPeerId
+                when (type) {
+                    "offer" -> signaling.send(SignalingMessages.call(to, sdp))
+                    "reoffer" -> signaling.send(SignalingMessages.reoffer(to, sdp))
+                    "answer" -> signaling.send(SignalingMessages.answer(to, sdp))
+                }
+                EventLog.add(LogCategory.SIGNAL, "local $type")
+            }
+        }
+
+        override fun onIceCandidate(candidate: IceCandidate) {
+            signaling.send(SignalingMessages.candidate(state.callPeerId,
+                candidate.sdp, candidate.sdpMid ?: "0",
+                candidate.sdpMLineIndex))
+        }
+
+        override fun onIceState(s: String) {
+            runOnUiThread {
+                state.pcIce = s
+                EventLog.add(LogCategory.CONNECTION, "pc $s")
+            }
+        }
+
+        override fun onDcState(s: String) {
+            runOnUiThread {
+                state.dcState = s.lowercase()
+                EventLog.add(LogCategory.DC, "dc $s")
+                if (state.dcState == "open") {
+                    sendRc("hello", null)
+                    sendRc("list", null)
+                }
+            }
+        }
+
+        override fun onDcMessage(text: String) {
+            runOnUiThread {
+                state.lastDcMessage = text
+                if (text.contains("\"robot\"")) handleRobot(text)
+                else handleRc(text)
+            }
+        }
+
+        override fun onRemoteVideo(track: VideoTrack) = Unit
+
+        override fun onFirstFrame(width: Int, height: Int) {
+            runOnUiThread {
+                if (state.firstFrameAtMs == 0L) {
+                    state.firstFrameAtMs = System.currentTimeMillis()
+                }
+            }
+        }
+
+        override fun onVideoStats(inner: WebRtcSession.Inbound,
+                                  outer: WebRtcSession.Outbound) {
+            runOnUiThread {
+                state.inboundCodec = inner.codec
+                state.inboundWidth = inner.width
+                state.inboundHeight = inner.height
+                state.inboundFramesDecoded = inner.framesDecoded
+                state.inboundFps = inner.fps
+                state.videoFrames = inner.framesDecoded
+                state.outboundCodec = outer.codec
+                state.outboundWidth = outer.width
+                state.outboundHeight = outer.height
+                state.outboundFramesEncoded = outer.framesEncoded
+                state.outboundFps = outer.fps
+                if (inner.width > 0 && state.firstFrameAtMs == 0L) {
+                    state.firstFrameAtMs = System.currentTimeMillis()
+                }
+            }
+        }
+
+        override fun onAudioStats(inboundPackets: Long, outboundPackets: Long,
+                                  level: Double) {
+            runOnUiThread {
+                state.audioInPackets = inboundPackets
+                state.audioOutPackets = outboundPackets
+                state.audioLevel = level
+            }
+        }
+
+        override fun onLog(cat: LogCategory, msg: String) {
+            runOnUiThread { EventLog.add(cat, msg) }
+        }
+    }
+}
