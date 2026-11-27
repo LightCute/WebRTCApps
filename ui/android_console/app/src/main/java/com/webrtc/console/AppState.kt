@@ -29,6 +29,10 @@ class AppState private constructor() {
     @Volatile var uiMainStream: String = "remote"
     @Volatile var uiPipVisible: Boolean = false
     @Volatile var uiPipRect: String = "0,0,0,0"
+    /** 是否在视频预览页左下角显示摇杆（机器人 Tab 里开关）。 */
+    @Volatile var showVideoJoystick: Boolean = true
+    @Volatile var uiVideoStickVisible: Boolean = false
+    @Volatile var uiVideoStickRect: String = "0,0,0,0"
     @Volatile var logPaneVisible: Boolean = true
     @Volatile var tabsPaneVisible: Boolean = true
 
@@ -191,6 +195,9 @@ class AppState private constructor() {
             .put("layout", uiLayout).put("screen", uiScreen)
             .put("tab", uiTab).put("mainStream", uiMainStream)
             .put("pipVisible", uiPipVisible).put("pipRect", uiPipRect)
+            .put("videoJoystick", showVideoJoystick)
+            .put("videoStickVisible", uiVideoStickVisible)
+            .put("videoStickRect", uiVideoStickRect)
             .put("logPane", logPaneVisible).put("tabsPane", tabsPaneVisible))
         val peers = JSONArray()
         for (p in roster) {

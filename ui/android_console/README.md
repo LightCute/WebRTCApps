@@ -3,7 +3,8 @@
 > 阶段总结（功能/修复/测试结果/待办）：`docs/superpowers/plans/2026-11-27-android-client-summary.md`
 
 安卓端替代 PC 控制台：连接云信令、双向音视频（H265/Opus）、远端设备全量控制、
-机器人摇杆、诊断与分类日志。板卡/PC 服务端零改动。
+机器人摇杆（配置页 + 视频页左下角，仅 controller）、诊断与分类日志。
+板卡/PC 服务端零改动；call 角色没有远端/机器人页，也没有视频页摇杆。
 
 - 包名：`com.webrtc.console`
 - 目标：HUAWEI MatePad 11.5（BTKR-W00，HarmonyOS 4.2 / Android 12 / arm64）
@@ -17,7 +18,7 @@
 | 视频 | 本端摄像头开关、设备、档位、码率、帧率、降级、local/remote 渲染 |
 | 音频 | 本端音频开关、输入/输出设备、麦克风静音、扬声器静音/音量 |
 | 远端 | list 刷新、视频开关/设备/档位/码率/帧率/降级/关键帧；音频开关/设备/音量/静音/功放/AEC/NS/AGC |
-| 机器人 | 允许开关、速度、触摸摇杆（WASD 语义）、急停 |
+| 机器人 | 允许开关、速度、触摸摇杆（WASD 语义）、急停、「在视频预览页显示摇杆」开关 |
 | 诊断 | 连接信息、收发统计、音频统计、state.json、分类日志 |
 
 顶部会话栏（对齐 PC `session_bar`）：`● 信令 #id`、`DC open`、`视频 on/off`、
@@ -64,7 +65,10 @@ adb exec-out screencap -p > /tmp/pad.png
 
 其余 cmd：`logout/refresh/answer/hangup/ice/reconnect/video_off/video_device/
 bitrate/framerate/degradation/audio_on/audio_off/audio_in/audio_out/volume/
-mic_mute/speaker_mute/robot_speed/robot_stop/dump`。
+mic_mute/speaker_mute/robot_speed/robot_stop/video_stick/dump`。
+
+视频页摇杆：`--es cmd video_stick --ez on true|false`（等同机器人 Tab 里的开关，
+持久化到 SharedPreferences；仅 controller 生效）。
 
 ## 测试
 
@@ -76,6 +80,12 @@ ADB_SERIAL=<serial> python3 test/android_min_e2e.py --mode board   # rc 开板�
 ADB_SERIAL=<serial> python3 test/android_min_e2e.py --mode uplink  # 摄像头+麦克风上行
 ADB_SERIAL=<serial> python3 test/android_min_e2e.py --mode incoming # 被叫接听
 ADB_SERIAL=<serial> python3 test/android_min_e2e.py --mode remote  # 远端全量+机器人
+
+# 双机 / UI 黑盒
+python3 test/android_joystick_test.py        # 视频页摇杆：开关/触摸/归零/持久化
+python3 test/android_controls_test.py both   # 平板 controller + 手机 call 控件矩阵
+python3 test/android_pair_test.py            # 单通话 J0–J6 旅程
+python3 test/android_render_test.py          # 25s 双向视频稳定性
 ```
 
 每个用例会先 `am force-stop` 重启 App（清残留相机/会话）；`local/board/remote`

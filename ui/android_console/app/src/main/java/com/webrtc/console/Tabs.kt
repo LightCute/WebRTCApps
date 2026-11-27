@@ -47,6 +47,7 @@ interface UiActions {
     fun robotSpeed(percent: Int)
     fun robotAxis(x: Int, z: Int)
     fun robotStop()
+    fun setVideoJoystick(on: Boolean)
     fun dumpState()
 }
 
@@ -450,6 +451,9 @@ class RobotTab(ctx: Context, state: AppState, actions: UiActions) :
     private val enable = UiKit.check(ctx, "允许机器人控制") {
         if (!syncing) actions.robotEnable(it)
     }
+    private val showOnVideo = UiKit.check(ctx, "在视频预览页显示摇杆") {
+        if (!syncing) actions.setVideoJoystick(it)
+    }
     private val speed = UiKit.slider(ctx, 100, 50) { actions.robotSpeed(it) }
     private val speedLabel = UiKit.label(ctx, "速度 50%")
     private val info = UiKit.label(ctx)
@@ -464,6 +468,7 @@ class RobotTab(ctx: Context, state: AppState, actions: UiActions) :
     init {
         section("机器人（串口由板卡输出）")
         view.addView(enable)
+        view.addView(showOnVideo)
         row("速度", speed)
         view.addView(speedLabel)
         view.addView(joystick)
@@ -475,6 +480,7 @@ class RobotTab(ctx: Context, state: AppState, actions: UiActions) :
         speedLabel.text = "速度 ${state.robotSpeed}%"
         syncing = true
         enable.isChecked = state.robotEnabled
+        showOnVideo.isChecked = state.showVideoJoystick
         syncing = false
         info.text = "启用=${state.robotEnabled} seq=${state.robotSeq} " +
             "ack=${state.robotAck} 串口=${if (state.robotSerial) "开" else "未知"} " +

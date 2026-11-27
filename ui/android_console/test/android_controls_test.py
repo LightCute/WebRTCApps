@@ -23,8 +23,8 @@ def check(name, ok, detail=""):
           flush=True)
 
 
-def ui_has(d, text):
-    return d.find(text) is not None
+def ui_has(d, text, contains=True):
+    return d.find(text, contains=contains) is not None
 
 
 def open_tab(d, role, title):
@@ -213,6 +213,8 @@ def run_device(d, label):
         check("%s 远端 Tab" % label, ui_has(d, "远端"))
         check("%s 机器人 Tab" % label, ui_has(d, "机器人"))
         open_tab(d, role, "机器人")
+        check("%s 视频页摇杆开关" % label,
+              ui_has(d, "在视频预览页显示摇杆", contains=False))
         if ui_has(d, "允许机器人控制"):
             d.tap_text("允许机器人控制", contains=False)
             time.sleep(0.8)
@@ -222,6 +224,19 @@ def run_device(d, label):
             time.sleep(0.5)
             check("%s 机器人急停" % label,
                   (d.state() or {}).get("robot", {}).get("x") == 0)
+    else:
+        # call 角色：没有远端/机器人页，视频页也没有摇杆
+        ensure_config(d)
+        check("%s 无远端/机器人 Tab" % label,
+              d.find("远端", contains=False) is None
+              and d.find("机器人", contains=False) is None)
+        d.cmd(cmd="screen", value="video")
+        time.sleep(1.0)
+        st = d.state() or {}
+        check("%s 视频页无摇杆" % label,
+              st.get("ui", {}).get("videoStickVisible") is False
+              and st.get("ui", {}).get("videoStickRect") == "0,0,0,0",
+              "visible=%s" % st.get("ui", {}).get("videoStickVisible"))
 
     # ---- 注销
     d.cmd(cmd="logout")

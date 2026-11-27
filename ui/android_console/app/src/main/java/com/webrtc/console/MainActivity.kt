@@ -31,6 +31,8 @@ class MainActivity : Activity(), UiActions {
     private lateinit var videoPane: FrameLayout
     private lateinit var remoteView: SurfaceViewRenderer
     private lateinit var localView: SurfaceViewRenderer
+    /** 视频预览页左下角摇杆（仅 controller 角色创建）。 */
+    private lateinit var videoStick: JoystickView
     private lateinit var tabStrip: LinearLayout
     private lateinit var tabContent: FrameLayout
 
@@ -72,6 +74,8 @@ class MainActivity : Activity(), UiActions {
 
     companion object {
         @Volatile private var crashHandlerInstalled = false
+        private const val PREFS = "console"
+        private const val KEY_VIDEO_STICK = "video_joystick"
     }
 
     private fun installCrashHandler() {
@@ -129,6 +133,20 @@ class MainActivity : Activity(), UiActions {
         }
         videoInfo.visibility = android.view.View.VISIBLE
         localView.setOnClickListener { session.swapMainStream() }
+
+        state.showVideoJoystick = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_VIDEO_STICK, true)
+        if (BuildConfig.APP_ROLE != "call") {
+            videoStick = JoystickView(this).also { stick ->
+                stick.onAxis = { x, z -> robotAxis(x, z) }
+                stick.onRelease = { robotAxis(0, 0) }
+                stick.visibility = android.view.View.GONE
+                videoPane.addView(stick, FrameLayout.LayoutParams(
+                    dp(130), dp(130),
+                    android.view.Gravity.BOTTOM or android.view.Gravity.START)
+                    .apply { setMargins(dp(16), 0, 0, dp(16)) })
+            }
+        }
 
         camera = CameraController(this)
         audio = AudioController(this) { cat, msg -> EventLog.add(cat, msg) }
@@ -199,6 +217,7 @@ class MainActivity : Activity(), UiActions {
             ArrayList(listOf("全部") + LogCategory.values().map { it.label }))
         sessionBar.setCompact(!isTablet)
         applyResponsiveLayout(isTablet)
+        applyVideoJoystick()
         state.logPaneVisible = false
         sessionBar.setLogVisible(false)
         setPhoneScreen(false)
@@ -238,10 +257,28 @@ class MainActivity : Activity(), UiActions {
             width = pipW
             height = pipH
         }
+        if (::videoStick.isInitialized) {
+            val stickPx = dp(if (isTablet) 180 else 130)
+            (videoStick.layoutParams as FrameLayout.LayoutParams).apply {
+                width = stickPx
+                height = stickPx
+                setMargins(dp(16), 0, 0, dp(16))
+            }
+        }
+    }
+
+    /** 视频页摇杆：按开关显示；机器人未启用时半透明提示推了没用。 */
+    private fun applyVideoJoystick() {
+        if (!::videoStick.isInitialized) return
+        videoStick.visibility = if (state.showVideoJoystick)
+            android.view.View.VISIBLE else android.view.View.GONE
+        videoStick.alpha = if (state.robotEnabled) 0.85f else 0.4f
     }
 
     /** 手机：视频全屏 / 配置全屏 两个界面。 */
     private fun setPhoneScreen(config: Boolean) {
+        // 多指操作中途换页 / 摇杆被隐藏时，兜底把轴值归零，避免残留运动。
+        if (config && ::robot.isInitialized) robotAxis(0, 0)
         phoneConfig = config
         state.uiScreen = if (config) "config" else "video"
         val showVideo = !config
@@ -325,6 +362,7 @@ class MainActivity : Activity(), UiActions {
     }
 
     private fun refreshVideoInfo() {
+        applyVideoJoystick()
         fun line(tag: String, codec: String, w: Int, h: Int, fps: Double): String {
             val c = if (codec.isNullOrEmpty()) "--" else codec
             val res = if (w > 0 && h > 0) "${w}x${h}" else "--"
@@ -349,6 +387,18 @@ class MainActivity : Activity(), UiActions {
         localView.getLocationOnScreen(loc)
         state.uiPipRect = "%d,%d,%d,%d".format(loc[0], loc[1],
             localView.width, localView.height)
+        if (::videoStick.isInitialized &&
+            videoStick.visibility == android.view.View.VISIBLE &&
+            videoPane.visibility == android.view.View.VISIBLE) {
+            val sloc = IntArray(2)
+            videoStick.getLocationOnScreen(sloc)
+            state.uiVideoStickVisible = true
+            state.uiVideoStickRect = "%d,%d,%d,%d".format(sloc[0], sloc[1],
+                videoStick.width, videoStick.height)
+        } else {
+            state.uiVideoStickVisible = false
+            state.uiVideoStickRect = "0,0,0,0"
+        }
     }
 
     private fun refreshLogPane() {
@@ -419,6 +469,8 @@ class MainActivity : Activity(), UiActions {
             "robot_move" -> robotAxis(
                 intent.getIntExtra("x", 0), intent.getIntExtra("z", 0))
             "robot_stop" -> robotStop()
+            "video_stick" ->
+                setVideoJoystick(intent.getBooleanExtra("on", true))
             "screen" -> {
                 val target = intent.getStringExtra("value") ?: "video"
                 setPhoneScreen(target == "config")
@@ -737,7 +789,18 @@ class MainActivity : Activity(), UiActions {
 
     override fun robotEnable(on: Boolean) {
         robot.setEnabled(on)
+        applyVideoJoystick()
         EventLog.add(LogCategory.DC, "机器人控制=${if (on) "开" else "关"}")
+    }
+
+    override fun setVideoJoystick(on: Boolean) {
+        state.showVideoJoystick = on
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_VIDEO_STICK, on).apply()
+        if (!on) robotAxis(0, 0)
+        applyVideoJoystick()
+        EventLog.add(LogCategory.CONNECTION,
+            "视频页摇杆=${if (on) "显示" else "隐藏"}")
     }
 
     override fun robotSpeed(percent: Int) {

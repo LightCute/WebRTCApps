@@ -20,6 +20,8 @@
 - 本端音频：开关、输入/输出路由、麦克风/扬声器静音、音量；
 - 远端页（controller）：list/status/caps、video.*、audio.* 全量 op；
 - 机器人（controller）：摇杆、速度、允许、急停、ack/串口状态；
+  可选「在视频预览页显示摇杆」：视频页左下角第二个摇杆（同一 RobotController，
+  共用 10Hz 心跳/松手 stop/ack 看门狗），开关持久化，仅 controller；
 - 渲染：主画面 + PiP，点击 PiP 主副互换；左上信息浮层（remote/local 分辨率/fps/codec）；
 - 诊断：连接/收发/音频统计、state.json、分类日志（全部/连接/信令/DC/媒体/错误）；
 - 用户列表只显示其他用户（隐藏本机）；
@@ -46,11 +48,15 @@
 
 - 脚本：`test/android_device.py`、`android_pair_test.py`（J0–J6 单通话旅程 +
   独立语义）、`android_controls_test.py`、`android_render_test.py`、
+  `android_joystick_test.py`（视频页摇杆：开关/触摸/归零/重启持久化）、
   `android_soak_test.py`；
 - 最近一轮配对旅程：29/30，唯一失败为 J3 重连自动重试与 J4 的时序竞态
   （断言已改为等待名单就绪，未复跑）；其余全 PASS；
 - 稳态渲染：25 秒双向视频 + 中途切档，手机 0 黑帧、PiP 可见、主画面非黑 → PASS；
-- 控件黑盒：平板 29/29、手机 24/24（更早一轮）；
+- 控件黑盒：**56/56**（平板 controller 29 + 手机 call 27，含 call 无
+  远端/机器人 Tab、无视频页摇杆的断言）；
+- 视频页摇杆：`android_joystick_test.py` **10/10 PASS**（开关、左下角 rect、
+  触摸轴值、松手归零、隐藏、重启持久化）；
 - 板卡：remote 全量 op + 机器人 ack 通过；2 分钟 soak 在 glare 修复前失败，
   修复后未重跑；
 - 崩溃：最近多轮测试期间两端 0 次 native/Java 崩溃。
