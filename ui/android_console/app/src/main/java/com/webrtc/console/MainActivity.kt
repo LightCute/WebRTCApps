@@ -20,6 +20,10 @@ class MainActivity : Activity(), UiActions {
     private val state = AppState.get()
     private val uiHandler = Handler(Looper.getMainLooper())
     private lateinit var sessionBar: SessionBarView
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var contentRow: LinearLayout
+    private lateinit var configFloat: Button
+    private lateinit var videoInfo: android.widget.TextView
     private lateinit var tabsPane: LinearLayout
     private lateinit var logPane: LinearLayout
     private lateinit var logFilter: android.widget.Spinner
@@ -38,9 +42,14 @@ class MainActivity : Activity(), UiActions {
 
     private val tabs = ArrayList<BaseTab>()
     private var tabIndex = 0
+    private var phoneConfig = false
+    private val isTablet: Boolean by lazy {
+        resources.configuration.smallestScreenWidthDp >= 600
+    }
     private var lastServer = "120.79.210.6:8888"
     private var lastName = "android_min"
     private var rcSeq = 0
+    private var autoReconnectTried = false
     private val pendingOps = HashMap<Int, Pair<String, JSONObject?>>()
     private var pendingOffer = ""
 
@@ -49,18 +58,40 @@ class MainActivity : Activity(), UiActions {
             tabs.getOrNull(tabIndex)?.refresh()
             sessionBar.update(state)
             refreshLogPane()
+            refreshVideoInfo()
             uiHandler.postDelayed(this, 1000)
         }
     }
     private val persistLoop = object : Runnable {
         override fun run() {
             writeState()
+            writeEvents()
             uiHandler.postDelayed(this, 1000)
+        }
+    }
+
+    companion object {
+        @Volatile private var crashHandlerInstalled = false
+    }
+
+    private fun installCrashHandler() {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                File(filesDir, "crash.log").appendText(
+                    "=== ${java.util.Date()} ${thread.name} ===\n" +
+                        android.util.Log.getStackTraceString(error) + "\n")
+            } catch (_: Exception) {
+            }
+            previous?.uncaughtException(thread, error)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashHandler()
         setContentView(R.layout.activity_main)
         val root = findViewById<android.view.ViewGroup>(android.R.id.content)
             .getChildAt(0) as LinearLayout
@@ -77,6 +108,27 @@ class MainActivity : Activity(), UiActions {
         localView = findViewById(R.id.localVideoView)
         tabStrip = findViewById(R.id.tabStrip)
         tabContent = findViewById(R.id.tabContent)
+        rootLayout = root
+        contentRow = videoPane.parent as LinearLayout
+        videoInfo = findViewById(R.id.videoInfo)
+        configFloat = findViewById(R.id.configFloat) ?: Button(this).apply {
+            text = "配置"
+            textSize = 12f
+            alpha = 0.75f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = android.view.View.GONE
+            setOnClickListener { setPhoneScreen(true) }
+        }.also { cf ->
+            videoPane.addView(cf, android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.TOP or android.view.Gravity.END)
+                .apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+        }
+        videoInfo.visibility = android.view.View.VISIBLE
+        localView.setOnClickListener { session.swapMainStream() }
 
         camera = CameraController(this)
         audio = AudioController(this) { cat, msg -> EventLog.add(cat, msg) }
@@ -112,26 +164,44 @@ class MainActivity : Activity(), UiActions {
             .firstOrNull { it.id == defaultOut }?.name ?: ""
         state.volume = audio.volumePercent()
 
-        sessionBar.onChipClick = { selectTab(it) }
-        sessionBar.onLogToggle = { on ->
-            logPane.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
-            sessionBar.setLogVisible(on)
+        state.uiRole = BuildConfig.APP_ROLE
+        state.uiLayout = if (isTablet) "tablet" else "phone"
+        // 两端统一：沉浸式全屏，视频/配置两个全屏界面。
+        window.decorView.systemUiVisibility =
+            (android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+        rootLayout.setPadding(0, 0, 0, 0)
+        contentRow.setPadding(0, 0, 0, 0)
+        tabContent.setPadding(dp(6), 0, dp(6), 0)
+        configFloat.setOnClickListener { setPhoneScreen(true) }
+
+        sessionBar.onChipClick = { idx ->
+            if (!phoneConfig) setPhoneScreen(true)
+            selectTab(idx)
         }
-        sessionBar.onTabsToggle = { on ->
-            tabsPane.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
-            sessionBar.setTabsVisible(on)
+        sessionBar.onLogToggle = { on ->
+            if (phoneConfig) {
+                state.logPaneVisible = on
+                logPane.visibility = if (on) android.view.View.VISIBLE
+                else android.view.View.GONE
+                sessionBar.setLogVisible(on)
+            }
+        }
+        sessionBar.onTabsToggle = { _ ->
+            setPhoneScreen(!phoneConfig)
         }
         logFilter.adapter = android.widget.ArrayAdapter(this,
             android.R.layout.simple_spinner_item,
             ArrayList(listOf("全部") + LogCategory.values().map { it.label }))
-        val isTablet = resources.configuration.smallestScreenWidthDp >= 600
         sessionBar.setCompact(!isTablet)
-        val logVisible = isTablet
-        sessionBar.setLogVisible(logVisible)
-        logPane.visibility = if (logVisible) android.view.View.VISIBLE
-        else android.view.View.GONE
-        sessionBar.setTabsVisible(true)
         applyResponsiveLayout(isTablet)
+        state.logPaneVisible = false
+        sessionBar.setLogVisible(false)
+        setPhoneScreen(false)
 
         buildTabs()
         selectTab(0)
@@ -159,14 +229,8 @@ class MainActivity : Activity(), UiActions {
 
     // ------------------------------------------------------------------ UI
 
-    /** 手机横屏高度只有 ~360dp，缩小日志栏/PiP 并调整视频与 Tab 的比例。 */
+    /** 两端统一双全屏，仅按屏幕尺寸调字号/PiP/日志高度。 */
     private fun applyResponsiveLayout(isTablet: Boolean) {
-        val videoWeight = if (isTablet) 2f else 3f
-        val tabsWeight = if (isTablet) 1f else 2f
-        (videoPane.layoutParams as LinearLayout.LayoutParams).weight =
-            videoWeight
-        (tabsPane.layoutParams as LinearLayout.LayoutParams).weight =
-            tabsWeight
         logPane.layoutParams.height = dp(if (isTablet) 180 else 110)
         val pipW = dp(if (isTablet) 260 else 128)
         val pipH = dp(if (isTablet) 150 else 72)
@@ -176,6 +240,44 @@ class MainActivity : Activity(), UiActions {
         }
     }
 
+    /** 手机：视频全屏 / 配置全屏 两个界面。 */
+    private fun setPhoneScreen(config: Boolean) {
+        phoneConfig = config
+        state.uiScreen = if (config) "config" else "video"
+        val showVideo = !config
+        videoPane.visibility = if (showVideo) android.view.View.VISIBLE
+        else android.view.View.GONE
+        tabsPane.visibility = if (showVideo) android.view.View.GONE
+        else android.view.View.VISIBLE
+        val vp = videoPane.layoutParams as LinearLayout.LayoutParams
+        val tp = tabsPane.layoutParams as LinearLayout.LayoutParams
+        if (config) {
+            vp.weight = 0f
+            vp.width = 0
+            tp.weight = 0f
+            tp.width = LinearLayout.LayoutParams.MATCH_PARENT
+        } else {
+            vp.weight = 0f
+            vp.width = LinearLayout.LayoutParams.MATCH_PARENT
+            tp.weight = 0f
+            tp.width = 0
+        }
+        logPane.visibility = if (config && state.logPaneVisible)
+            android.view.View.VISIBLE else android.view.View.GONE
+        state.tabsPaneVisible = config
+        if (config) {
+            sessionBar.visibility = android.view.View.VISIBLE
+            sessionBar.setTabsToggleText("视频")
+            sessionBar.setTabsToggleVisible(true)
+            configFloat.visibility = android.view.View.GONE
+        } else {
+            sessionBar.visibility = android.view.View.GONE
+            configFloat.text = "配置"
+            configFloat.visibility = android.view.View.VISIBLE
+        }
+        sessionBar.setTabsVisible(true)
+    }
+
     private fun dp(value: Int): Int = (value *
         resources.displayMetrics.density).toInt()
 
@@ -183,10 +285,15 @@ class MainActivity : Activity(), UiActions {
         tabs.add(ConnectionTab(this, state, this))
         tabs.add(VideoTab(this, state, this))
         tabs.add(AudioTab(this, state, this))
-        tabs.add(RemoteTab(this, state, this))
-        tabs.add(RobotTab(this, state, this))
+        val controller = BuildConfig.APP_ROLE != "call"
+        if (controller) {
+            tabs.add(RemoteTab(this, state, this))
+            tabs.add(RobotTab(this, state, this))
+        }
         tabs.add(DiagnosticsTab(this, state, this))
-        val titles = listOf("连接", "视频", "音频", "远端", "机器人", "诊断")
+        val titles = if (controller)
+            listOf("连接", "视频", "音频", "远端", "机器人", "诊断")
+        else listOf("连接", "视频", "音频", "诊断")
         for (i in titles.indices) {
             val compact = resources.configuration.smallestScreenWidthDp < 600
             val b = Button(this).apply {
@@ -205,11 +312,43 @@ class MainActivity : Activity(), UiActions {
     }
 
     private fun selectTab(index: Int) {
+        if (index !in tabs.indices) return
         tabIndex = index
+        state.uiTab = listOf("连接", "视频", "音频", "远端", "机器人", "诊断")
+            .getOrNull(index) ?: ""
+        val content = tabs[index].view
+        (content.parent as? android.view.ViewGroup)?.removeView(content)
         tabContent.removeAllViews()
         // 手机横屏高度有限，Tab 内容必须可滚动，否则底部控件被裁掉。
-        tabContent.addView(UiKit.scroll(this, tabs[index].view))
+        tabContent.addView(UiKit.scroll(this, content))
         tabs[index].refresh()
+    }
+
+    private fun refreshVideoInfo() {
+        fun line(tag: String, codec: String, w: Int, h: Int, fps: Double): String {
+            val c = if (codec.isNullOrEmpty()) "--" else codec
+            val res = if (w > 0 && h > 0) "${w}x${h}" else "--"
+            return "%s  %s @%dfps  %s".format(tag, res, fps.toInt(), c)
+        }
+        state.remoteActive = session.isRemoteActive()
+        val remoteOn = state.remoteActive && state.inboundWidth > 0
+            && state.inboundFramesDecoded > 0
+        val localOn = state.localVideoOn && state.outboundWidth > 0
+        videoInfo.text =
+            line("remote", if (remoteOn) state.inboundCodec else "", 
+                if (remoteOn) state.inboundWidth else 0,
+                if (remoteOn) state.inboundHeight else 0,
+                if (remoteOn) state.inboundFps else 0.0) + "\n" +
+            line("local", if (localOn) state.outboundCodec else "",
+                if (localOn) state.outboundWidth else 0,
+                if (localOn) state.outboundHeight else 0,
+                if (localOn) state.outboundFps else 0.0)
+        state.uiMainStream = session.mainStream()
+        state.uiPipVisible = localView.visibility == android.view.View.VISIBLE
+        val loc = IntArray(2)
+        localView.getLocationOnScreen(loc)
+        state.uiPipRect = "%d,%d,%d,%d".format(loc[0], loc[1],
+            localView.width, localView.height)
     }
 
     private fun refreshLogPane() {
@@ -218,6 +357,14 @@ class MainActivity : Activity(), UiActions {
         val cat = if (idx <= 0) null else cats.getOrNull(idx - 1)
         val text = EventLog.entries(cat, 100).joinToString("\n")
         if (logView.text.toString() != text) logView.text = text
+    }
+
+    private fun writeEvents() {
+        try {
+            File(filesDir, "events.log").writeText(
+                EventLog.entries(null, 300).joinToString("\n"))
+        } catch (_: Exception) {
+        }
     }
 
     private fun writeState() {
@@ -232,7 +379,9 @@ class MainActivity : Activity(), UiActions {
 
     private fun handleIntent(intent: Intent) {
         val cmd = intent.getStringExtra("cmd") ?: return
-        EventLog.add(LogCategory.CONNECTION, "debug cmd: $cmd")
+        if (cmd != "freeze") {
+            EventLog.add(LogCategory.CONNECTION, "debug cmd: $cmd")
+        }
         when (cmd) {
             "connect" -> connect(
                 intent.getStringExtra("server") ?: lastServer,
@@ -270,6 +419,46 @@ class MainActivity : Activity(), UiActions {
             "robot_move" -> robotAxis(
                 intent.getIntExtra("x", 0), intent.getIntExtra("z", 0))
             "robot_stop" -> robotStop()
+            "screen" -> {
+                val target = intent.getStringExtra("value") ?: "video"
+                setPhoneScreen(target == "config")
+            }
+            "tab" -> {
+                if (!phoneConfig) setPhoneScreen(true)
+                selectTab(intent.getIntExtra("index", 0))
+            }
+            "pane" -> {
+                val on = intent.getBooleanExtra("on", true)
+                when (intent.getStringExtra("name")) {
+                    "log" -> {
+                        if (!phoneConfig) setPhoneScreen(true)
+                        state.logPaneVisible = on
+                        logPane.visibility = if (on) android.view.View.VISIBLE
+                        else android.view.View.GONE
+                        sessionBar.setLogVisible(on)
+                    }
+                    "tabs" -> if (isTablet) {
+                        state.tabsPaneVisible = on
+                        tabsPane.visibility = if (on) android.view.View.VISIBLE
+                        else android.view.View.GONE
+                        sessionBar.setTabsVisible(on)
+                    } else {
+                        setPhoneScreen(on)
+                    }
+                }
+            }
+            "render_local" ->
+                setLocalRender(intent.getBooleanExtra("on", true))
+            "render_remote" ->
+                setRemoteRender(intent.getBooleanExtra("on", true))
+            "dc_text" ->
+                sendDcText(intent.getStringExtra("text") ?: "")
+            "reject" -> rejectIncoming()
+            "freeze" -> {
+                val on = intent.getBooleanExtra("on", true)
+                uiHandler.removeCallbacks(refreshLoop)
+                if (!on) uiHandler.post(refreshLoop)
+            }
             "dump" -> dumpState()
             else -> EventLog.add(LogCategory.ERROR, "unknown debug cmd $cmd")
         }
@@ -304,7 +493,11 @@ class MainActivity : Activity(), UiActions {
     override fun connect(server: String, name: String) {
         lastServer = server
         lastName = name
-        session.closePeerConnection()
+        session.closePeerConnection("connect")
+        audio.stopCommunicationMode()
+        state.localVideoOn = false
+        state.localAudioOn = false
+        state.localPreview = false
         robot.onDcClosed()
         state.resetForConnect()
         state.signaling = "connecting"
@@ -314,7 +507,11 @@ class MainActivity : Activity(), UiActions {
 
     override fun logout() {
         signaling.close()
-        session.closePeerConnection()
+        session.closePeerConnection("logout")
+        audio.stopCommunicationMode()
+        state.localVideoOn = false
+        state.localAudioOn = false
+        state.localPreview = false
         state.signaling = "idle"
         EventLog.add(LogCategory.CONNECTION, "logout")
     }
@@ -328,6 +525,7 @@ class MainActivity : Activity(), UiActions {
             EventLog.add(LogCategory.ERROR, "call 失败：peer=$peer")
             return
         }
+        session.setIds(state.myId, peer)
         state.callPeerId = peer
         state.callState = "calling"
         state.lastSdpType = ""
@@ -339,7 +537,9 @@ class MainActivity : Activity(), UiActions {
 
     override fun answerIncoming() {
         if (pendingOffer.isEmpty() || state.incomingFrom <= 0) return
-        state.callPeerId = state.incomingFrom
+        val from = state.incomingFrom
+        session.setIds(state.myId, from)
+        state.callPeerId = from
         state.callState = "connected"
         state.incomingFrom = -1
         if (!session.startAnswer(pendingOffer)) {
@@ -349,9 +549,22 @@ class MainActivity : Activity(), UiActions {
         pendingOffer = ""
     }
 
+    override fun rejectIncoming() {
+        if (state.incomingFrom <= 0) return
+        signaling.send(SignalingMessages.leave())
+        pendingOffer = ""
+        state.incomingFrom = -1
+        state.callState = "idle"
+        EventLog.add(LogCategory.CONNECTION, "拒绝来电")
+    }
+
     override fun hangup() {
         val peer = state.callPeerId
-        session.closePeerConnection()
+        session.closePeerConnection("hangup")
+        audio.stopCommunicationMode()
+        state.localVideoOn = false
+        state.localAudioOn = false
+        state.localPreview = false
         robot.onDcClosed()
         if (peer > 0) signaling.send(SignalingMessages.leave())
         state.callState = "ended"
@@ -363,6 +576,7 @@ class MainActivity : Activity(), UiActions {
     override fun setIceMode(mode: String) {
         state.iceMode = mode
         state.iceTransport = mode
+        if (::session.isInitialized) session.setIceMode(mode)
         EventLog.add(LogCategory.CONNECTION, "ICE 模式=$mode（下次呼叫生效）")
     }
 
@@ -371,7 +585,11 @@ class MainActivity : Activity(), UiActions {
         val name = lastName
         signaling.send(SignalingMessages.leave())
         signaling.close()
-        session.closePeerConnection()
+        session.closePeerConnection("reconnect")
+        audio.stopCommunicationMode()
+        state.localVideoOn = false
+        state.localAudioOn = false
+        state.localPreview = false
         state.resetForConnect()
         signaling.connect(server, name)
     }
@@ -634,6 +852,7 @@ class MainActivity : Activity(), UiActions {
     private fun onSignal(event: SignalEvent) {
         when (event) {
             is SignalEvent.Welcome -> {
+                autoReconnectTried = false
                 state.myId = event.id
                 state.signaling = "signed_in"
                 EventLog.add(LogCategory.CONNECTION, "signed in id=${event.id}")
@@ -652,12 +871,14 @@ class MainActivity : Activity(), UiActions {
             is SignalEvent.Candidate -> session.addRemoteCandidate(
                 IceCandidate(event.sdpMid, event.sdpMLineIndex, event.candidate))
             is SignalEvent.Reoffer -> {
+                session.setIds(state.myId, event.from)
                 state.callPeerId = event.from
                 session.answerToOffer(event.sdp)
                 EventLog.add(LogCategory.SIGNAL, "reoffer from ${event.from}")
             }
             is SignalEvent.Call -> {
                 if (state.callState == "idle" || state.callState == "ended") {
+                    session.setIds(state.myId, event.from)
                     pendingOffer = event.sdp
                     state.incomingFrom = event.from
                     state.callState = "incoming"
@@ -676,6 +897,10 @@ class MainActivity : Activity(), UiActions {
             is SignalEvent.Error -> {
                 state.lastError = "${event.code}: ${event.msg}"
                 EventLog.add(LogCategory.ERROR, "signaling ${state.lastError}")
+                if (event.code == "name_taken" && !autoReconnectTried) {
+                    autoReconnectTried = true
+                    uiHandler.postDelayed({ reconnectNow() }, 2000)
+                }
             }
             is SignalEvent.Message ->
                 EventLog.add(LogCategory.SIGNAL, "message: ${event.text}")
@@ -685,7 +910,11 @@ class MainActivity : Activity(), UiActions {
 
     private fun onPeerLeft(from: Int) {
         if (state.callPeerId == from || state.incomingFrom == from) {
-            session.closePeerConnection()
+            session.closePeerConnection("peer left $from")
+            audio.stopCommunicationMode()
+            state.localVideoOn = false
+            state.localAudioOn = false
+            state.localPreview = false
             robot.onDcClosed()
             state.callState = "ended"
             state.pcIce = "closed"
@@ -740,6 +969,14 @@ class MainActivity : Activity(), UiActions {
             }
         }
 
+        override fun onLayoutChanged(mainVisible: Boolean, main: String,
+                                     pipVisible: Boolean, pip: String) {
+            runOnUiThread {
+                state.uiMainStream = main
+                state.uiPipVisible = pipVisible
+            }
+        }
+
         override fun onRemoteVideo(track: VideoTrack) = Unit
 
         override fun onFirstFrame(width: Int, height: Int) {
@@ -767,6 +1004,13 @@ class MainActivity : Activity(), UiActions {
                 if (inner.width > 0 && state.firstFrameAtMs == 0L) {
                     state.firstFrameAtMs = System.currentTimeMillis()
                 }
+            }
+        }
+
+        override fun onCandidatePair(localType: String, remoteType: String) {
+            runOnUiThread {
+                state.localCandidateType = localType
+                state.remoteCandidateType = remoteType
             }
         }
 

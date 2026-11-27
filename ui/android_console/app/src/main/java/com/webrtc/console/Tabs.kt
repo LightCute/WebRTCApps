@@ -20,6 +20,7 @@ interface UiActions {
     fun refreshRoster()
     fun call(peer: Int)
     fun answerIncoming()
+    fun rejectIncoming()
     fun hangup()
     fun setIceMode(mode: String)
     fun reconnectNow()
@@ -68,13 +69,17 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
     private val server = UiKit.edit(ctx, "host:port", "120.79.210.6:8888")
     private val name = UiKit.edit(ctx, "注册名", "android_min")
     private val roster = UiKit.spinner(ctx)
+    private var visiblePeers: List<RosterPeer> = emptyList()
     private val ice = UiKit.spinner(ctx).also {
-        UiKit.setItems(it, listOf("relay", "auto"), false)
+        UiKit.setItems(it, listOf("relay", "auto", "srflx", "host"), false)
     }
     private val dcText = UiKit.edit(ctx, "DataChannel 文本")
     private val status = UiKit.label(ctx)
     private val answerBtn = UiKit.button(ctx, "接听来电") {
         actions.answerIncoming()
+    }
+    private val rejectBtn = UiKit.button(ctx, "拒绝来电") {
+        actions.rejectIncoming()
     }
 
     init {
@@ -93,12 +98,12 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
         row("对端", roster)
         val calls = UiKit.row(ctx)
         calls.addView(UiKit.button(ctx, "呼叫") {
-            val idx = roster.selectedItemPosition
-            val peer = state.roster.getOrNull(idx)?.id ?: -1
+            val peer = visiblePeers.getOrNull(roster.selectedItemPosition)?.id ?: -1
             actions.call(peer)
         })
         calls.addView(UiKit.button(ctx, "挂断") { actions.hangup() })
         calls.addView(answerBtn)
+        calls.addView(rejectBtn)
         view.addView(calls)
 
         section("ICE")
@@ -119,12 +124,15 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
     }
 
     override fun refresh() {
-        val names = state.roster.map { "${it.id}:${it.name}(${it.state})" }
+        // 只显示其他用户，不显示本机。
+        visiblePeers = state.roster.filter { it.id > 0 && it.id != state.myId }
+        val names = visiblePeers.map { "${it.id}:${it.name}(${it.state})" }
         UiKit.setItems(roster, names)
-        val idx = listOf("relay", "auto").indexOf(state.iceMode)
+        val idx = listOf("relay", "auto", "srflx", "host").indexOf(state.iceMode)
         if (idx >= 0 && ice.selectedItemPosition != idx) ice.setSelection(idx)
-        answerBtn.visibility =
-            if (state.incomingFrom > 0) View.VISIBLE else View.GONE
+        val incoming = state.incomingFrom > 0
+        answerBtn.visibility = if (incoming) View.VISIBLE else View.GONE
+        rejectBtn.visibility = if (incoming) View.VISIBLE else View.GONE
         status.text = "signaling=${state.signaling} my=${state.myId} " +
             "peer=${state.callPeerId} call=${state.callState} " +
             "pc=${state.pcIce} dc=${state.dcState} err=${state.lastError}"

@@ -1,0 +1,70 @@
+# 安卓控制台阶段总结（2026-11-27）
+
+## 1. 工程与角色
+
+- 路径：`apps/ui/android_console/`，Kotlin + libwebrtc Android SDK；
+- 同一套源码，编译期角色：
+  - `-PappRole=controller`（6 Tab：连接/视频/音频/远端/机器人/诊断）；
+  - `-PappRole=call`（4 Tab：连接/视频/音频/诊断）；
+  - 安装脚本支持 `APP_ROLE=`；
+- 运行时按 `smallestScreenWidthDp` 调尺寸：平板 PiP 260×150、日志 180dp；
+  手机 PiP 128×72、日志 110dp、紧凑字号；
+- 布局统一：视频全屏 / 配置全屏，会话栏「配置/视频」切换，日志在配置界面；
+- 设备：平板 BTKR-W00（49FYD25218407327，controller）、
+  手机 JLN-AL80（DNSYD23510501081，call）。
+
+## 2. 功能清单
+
+- 信令：注册/名单/呼叫/接听/拒接/挂断/重连/注销；ICE relay/auto/srflx/host；
+- 本端视频：Camera2 设备/档位（480p/720p/1080p 优先标准化）、开关、码率/帧率/降级；
+- 本端音频：开关、输入/输出路由、麦克风/扬声器静音、音量；
+- 远端页（controller）：list/status/caps、video.*、audio.* 全量 op；
+- 机器人（controller）：摇杆、速度、允许、急停、ack/串口状态；
+- 渲染：主画面 + PiP，点击 PiP 主副互换；左上信息浮层（remote/local 分辨率/fps/codec）；
+- 诊断：连接/收发/音频统计、state.json、分类日志（全部/连接/信令/DC/媒体/错误）；
+- 用户列表只显示其他用户（隐藏本机）；
+- 调试：adb singleTop intent 指令（connect/call/answer/reject/rc/robot/screen/tab/
+  pane/render_local/render_remote/dc_text/ice/freeze/dump）。
+
+## 3. 关键修复（2026-11-26 → 27）
+
+1. **native SIGABRT（signaling 线程操作 View）**：`onTrack`、`onSignalingChange`
+   里的渲染器/View 操作全部 post 到主线程；否则 JNI CHECK abort。
+2. **disposed MediaStreamTrack 崩溃**：挂断/关视频后旧 track 被再次 add/dispose；
+   建呼前 `resetLocalMedia()`、所有 dispose/addSink 容错。
+3. **重协商 glare**：排队 + 80–330ms 随机抖动 + 礼貌方 rollback，双向同时开视频可出流。
+4. **停流误判黑屏**：只在 `STABLE` 且稳定 1.5s 后、连续 3s 无新帧才判定；停流只
+   `clearImage()`，不摘挂 sink、不切 PiP；恢复收帧自动恢复画面。
+5. **浮层残留 fps**：停流后 remote 行显示 `remote -- @0fps --`。
+6. **PiP**：`setZOrderOnTop(true)`；手机侧断言 PiP 可见、主画面非黑。
+7. **档位列表**：标准化 + 排序（480p/720p/1080p/360p/4K…），去掉 `take(40)` 截断。
+8. **ICE 模式未生效**：`setIceMode` 未传给会话；已修，host 模式实测选中 host。
+9. **name_taken**：重连过快，服务端旧名字未释放；客户端自动 2s 重试一次。
+10. **UI/交互**：统一双全屏、列表隐藏本机、拒绝来电、调试指令补全。
+
+## 4. 测试与结果
+
+- 脚本：`test/android_device.py`、`android_pair_test.py`（J0–J6 单通话旅程 +
+  独立语义）、`android_controls_test.py`、`android_render_test.py`、
+  `android_soak_test.py`；
+- 最近一轮配对旅程：29/30，唯一失败为 J3 重连自动重试与 J4 的时序竞态
+  （断言已改为等待名单就绪，未复跑）；其余全 PASS；
+- 稳态渲染：25 秒双向视频 + 中途切档，手机 0 黑帧、PiP 可见、主画面非黑 → PASS；
+- 控件黑盒：平板 29/29、手机 24/24（更早一轮）；
+- 板卡：remote 全量 op + 机器人 ack 通过；2 分钟 soak 在 glare 修复前失败，
+  修复后未重跑；
+- 崩溃：最近多轮测试期间两端 0 次 native/Java 崩溃。
+
+## 5. 已知限制 / 待办
+
+- srflx 模式：本 LAN 无 NAT hairpin，未做连通性验证（代码保留 STUN-only + NOHOST）；
+- 2 分钟 soak：待重跑；
+- 文档：README/MANUAL 仍需补本轮修复；
+- 后续：前台服务/后台通话、release 签名打包、UI 优化、长稳/性能数据。
+
+## 6. name_taken 说明
+
+信令服务器按注册名唯一；`reconnect` 先 `leave` 再立即关闭 WebSocket 并用同名注册，
+服务端异步清理旧会话，可能导致 `name_taken`。与 coturn/relay 分配无关。
+当前处理：客户端收到 `name_taken` 后 2 秒自动重试一次；更彻底方案为服务端同名顶替
+或客户端指数退避。

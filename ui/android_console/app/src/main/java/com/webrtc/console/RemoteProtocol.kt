@@ -146,7 +146,7 @@ object RemoteProtocol {
             }
         }
         state.remoteProfiles.clear()
-        state.remoteProfiles.addAll(out)
+        state.remoteProfiles.addAll(ProfileUtil.standardize(out))
     }
 
     private fun applyNamed(arr: JSONArray, dst: MutableList<NamedId>) {

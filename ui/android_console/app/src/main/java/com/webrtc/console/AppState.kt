@@ -6,8 +6,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 data class RosterPeer(val id: Int, val name: String, val state: String)
 data class NamedId(val id: String, val name: String)
-data class RemoteProfile(val width: Int, val height: Int, val fps: Int) {
-    override fun toString(): String = "${width}x${height}@${fps}"
+data class RemoteProfile(val width: Int, val height: Int, val fps: Int,
+                         val label: String = "") {
+    override fun toString(): String =
+        if (label.isNotEmpty()) "$label (${width}x${height}@${fps})"
+        else "${width}x${height}@${fps}"
 }
 
 /**
@@ -19,6 +22,15 @@ class AppState private constructor() {
     @Volatile var myId: Int = -1
     @Volatile var lastError: String = ""
     @Volatile var iceMode: String = "relay"
+    @Volatile var uiRole: String = "controller"
+    @Volatile var uiLayout: String = "tablet"
+    @Volatile var uiScreen: String = "video"
+    @Volatile var uiTab: String = "连接"
+    @Volatile var uiMainStream: String = "remote"
+    @Volatile var uiPipVisible: Boolean = false
+    @Volatile var uiPipRect: String = "0,0,0,0"
+    @Volatile var logPaneVisible: Boolean = true
+    @Volatile var tabsPaneVisible: Boolean = true
 
     @Volatile var callPeerId: Int = -1
     @Volatile var callState: String = "idle"   // idle|incoming|calling|connected|ended
@@ -26,6 +38,9 @@ class AppState private constructor() {
 
     @Volatile var pcIce: String = "new"
     @Volatile var lastSdpType: String = ""
+    @Volatile var localCandidateType: String = ""
+    @Volatile var remoteCandidateType: String = ""
+    @Volatile var remoteActive: Boolean = true
     @Volatile var iceTransport: String = "relay"
 
     @Volatile var dcState: String = "closed"
@@ -172,6 +187,11 @@ class AppState private constructor() {
         root.put("myId", myId)
         root.put("lastError", lastError)
         root.put("iceMode", iceMode)
+        root.put("ui", JSONObject().put("role", uiRole)
+            .put("layout", uiLayout).put("screen", uiScreen)
+            .put("tab", uiTab).put("mainStream", uiMainStream)
+            .put("pipVisible", uiPipVisible).put("pipRect", uiPipRect)
+            .put("logPane", logPaneVisible).put("tabsPane", tabsPaneVisible))
         val peers = JSONArray()
         for (p in roster) {
             peers.put(JSONObject().put("id", p.id).put("name", p.name)
@@ -181,7 +201,10 @@ class AppState private constructor() {
         root.put("call", JSONObject().put("peerId", callPeerId)
             .put("state", callState).put("incomingFrom", incomingFrom))
         root.put("pc", JSONObject().put("ice", pcIce)
-            .put("sdp", lastSdpType).put("iceTransport", iceTransport))
+            .put("sdp", lastSdpType).put("iceTransport", iceTransport)
+            .put("localCandidateType", localCandidateType)
+            .put("remoteCandidateType", remoteCandidateType)
+            .put("remoteActive", remoteActive))
         root.put("dc", JSONObject().put("state", dcState)
             .put("lastMessage", lastDcMessage))
         root.put("local", JSONObject()
@@ -246,12 +269,12 @@ class AppState private constructor() {
         root.put("video", JSONObject().put("frames", videoFrames)
             .put("firstFrameAtMs", firstFrameAtMs))
         val chips = StatusChips.all(this)
-        root.put("ui", JSONObject().put("status", JSONObject()
+        root.getJSONObject("ui").put("status", JSONObject()
             .put("signaling", chips[0].text)
             .put("dc", chips[1].text)
             .put("video", chips[2].text)
             .put("audio", chips[3].text)
-            .put("speaker", chips[4].text)))
+            .put("speaker", chips[4].text))
         root.put("logs", JSONObject().apply {
             for (c in LogCategory.values()) put(c.name.lowercase(), EventLog.count(c))
         })

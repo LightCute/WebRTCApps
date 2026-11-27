@@ -81,6 +81,15 @@ class SessionBarView(context: Context) : LinearLayout(context) {
             b.textSize = if (compact) 10f else 11f
             b.setPadding(dp(if (compact) 6 else 10), dp(2),
                 dp(if (compact) 6 else 10), dp(2))
+            val lp = b.layoutParams as LayoutParams
+            if (compact) {
+                lp.width = dp(52)
+                lp.height = dp(30)
+            } else {
+                lp.width = LayoutParams.WRAP_CONTENT
+                lp.height = LayoutParams.WRAP_CONTENT
+            }
+            b.layoutParams = lp
         }
         requestLayout()
     }
@@ -97,6 +106,19 @@ class SessionBarView(context: Context) : LinearLayout(context) {
     fun setLogVisible(visible: Boolean) {
         logToggle.isSelected = visible
         styleToggle(logToggle, visible)
+    }
+
+    fun setTabsToggleText(text: String) {
+        if (tabsToggle.text.toString() == text) return
+        tabsToggle.text = text
+        tabsToggle.post {
+            tabsToggle.requestLayout()
+            requestLayout()
+        }
+    }
+
+    fun setTabsToggleVisible(visible: Boolean) {
+        tabsToggle.visibility = if (visible) VISIBLE else GONE
     }
 
     fun setTabsVisible(visible: Boolean) {

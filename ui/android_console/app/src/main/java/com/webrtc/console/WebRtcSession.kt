@@ -19,6 +19,7 @@ import org.webrtc.RTCStatsCollectorCallback
 import org.webrtc.RTCStatsReport
 import org.webrtc.RendererCommon
 import org.webrtc.RtpParameters
+import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -45,9 +46,12 @@ class WebRtcSession(
         fun onIceState(state: String)
         fun onDcState(state: String)
         fun onDcMessage(text: String)
+        fun onLayoutChanged(mainVisible: Boolean, main: String,
+                            pipVisible: Boolean, pip: String)
         fun onRemoteVideo(track: VideoTrack)
         fun onFirstFrame(width: Int, height: Int)
         fun onVideoStats(inner: Inbound, outer: Outbound)
+        fun onCandidatePair(localType: String, remoteType: String)
         fun onAudioStats(inboundPackets: Long, outboundPackets: Long,
                          level: Double)
         fun onLog(cat: LogCategory, msg: String)
@@ -74,6 +78,17 @@ class WebRtcSession(
     private var statsLoop: Runnable? = null
     @Volatile private var disposed = false
     @Volatile private var localSinkAdded = false
+    @Volatile private var localRenderOn = true
+    @Volatile private var remoteRenderOn = true
+    @Volatile private var mainStream = "remote"   // remote|local
+    @Volatile private var localId = -1
+    @Volatile private var peerId = -1
+    @Volatile private var pendingRenegotiation = false
+    @Volatile private var remoteActive = true
+    @Volatile private var stableAtMs = 0L
+    @Volatile private var lastRemoteFrameAtMs = 0L
+    @Volatile private var lastRemoteDecoded = 0L
+    @Volatile private var lastTickDecoded = 0L
 
     private var capturer: CameraVideoCapturer? = null
     private var captureHelper: SurfaceTextureHelper? = null
@@ -93,6 +108,7 @@ class WebRtcSession(
         renderer = view
         localRenderer = local
         view.init(eglContext, firstFrameEvents)
+        local?.setZOrderOnTop(true)
         local?.init(eglContext, null)
         PeerConnectionFactory.initialize(factoryInit)
         val adm = JavaAudioDeviceModule.builder(context)
@@ -114,9 +130,13 @@ class WebRtcSession(
     private fun createConnection(): PeerConnection? {
         val f = factory ?: return null
         val config = PeerConnection.RTCConfiguration(iceServers()).apply {
-            iceTransportsType = if (iceMode == "auto")
-                PeerConnection.IceTransportsType.ALL
-            else PeerConnection.IceTransportsType.RELAY
+            iceTransportsType = when (iceMode) {
+                "relay" -> PeerConnection.IceTransportsType.RELAY
+                // 仅 srflx：排除 host，且不配置 TURN，只留 STUN 反射候选。
+                "srflx" -> PeerConnection.IceTransportsType.NOHOST
+                // 仅 host：不配 STUN/TURN，只剩本机候选。
+                else -> PeerConnection.IceTransportsType.ALL
+            }
             continualGatheringPolicy =
                 PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
@@ -154,12 +174,42 @@ class WebRtcSession(
         return true
     }
 
+    fun setIceMode(mode: String) {
+        iceMode = mode
+    }
+
+    fun setIds(local: Int, peer: Int) {
+        localId = local
+        peerId = peer
+    }
+
+    /** 礼貌方（id 较大）在 glare 时回滚自己的 offer 并应答对方。 */
+    private fun isPolite(): Boolean =
+        localId > 0 && peerId > 0 && localId > peerId
+
     fun answerToOffer(sdp: String) {
+        handleRemoteOffer(sdp, retried = false)
+    }
+
+    private fun handleRemoteOffer(sdp: String, retried: Boolean) {
         val connection = pc ?: return
+        if (connection.signalingState() ==
+            PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+            if (isPolite()) {
+                listener.onLog(LogCategory.SIGNAL,
+                    "glare: polite 回滚本地 offer 并应答")
+                rollbackThenAnswer(sdp)
+            } else {
+                listener.onLog(LogCategory.SIGNAL,
+                    "glare: 非礼貌方忽略冲突 offer")
+            }
+            return
+        }
         connection.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 remoteDescriptionSet = true
                 flushCandidates()
+                pendingRenegotiation = false
                 connection.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(desc: SessionDescription) {
                         connection.setLocalDescription(
@@ -174,9 +224,34 @@ class WebRtcSession(
             }
 
             override fun onSetFailure(err: String?) {
-                listener.onLog(LogCategory.ERROR, "setRemote(offer) failed: $err")
+                if (!retried && err?.contains("have-local-offer") == true) {
+                    if (isPolite()) {
+                        rollbackThenAnswer(sdp)
+                    } else {
+                        listener.onLog(LogCategory.SIGNAL,
+                            "glare: 非礼貌方忽略冲突 offer")
+                    }
+                } else {
+                    listener.onLog(LogCategory.ERROR,
+                        "setRemote(offer) failed: $err")
+                }
             }
         }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+    }
+
+    private fun rollbackThenAnswer(sdp: String) {
+        val connection = pc ?: return
+        connection.setLocalDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+                // 回滚后重新排队自己的改动，待稳定后再发一次 offer。
+                pendingRenegotiation = true
+                handleRemoteOffer(sdp, retried = true)
+            }
+
+            override fun onSetFailure(err: String?) {
+                listener.onLog(LogCategory.ERROR, "rollback failed: $err")
+            }
+        }, SessionDescription(SessionDescription.Type.ROLLBACK, ""))
     }
 
     fun setRemoteAnswer(sdp: String) {
@@ -250,25 +325,25 @@ class WebRtcSession(
                     it.sender.track() == null
             }
             if (existing != null) {
-                existing.sender.setTrack(videoTrack, false)
+                existing.sender.setTrack(videoTrack, true)
                 existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
             } else {
                 connection.addTrack(videoTrack)
             }
             preferH265OnVideoTransceivers()
-            createOffer(renegotiation = true)
+            requestRenegotiation()
         }
         val live = (pc?.senders?.firstOrNull { it.track() != null }?.track()
             as? VideoTrack) ?: videoTrack
         if (live != null) {
             runCatching {
                 localRenderer?.let { live.addSink(it) }
-                if (remoteTrack == null) renderer?.let { live.addSink(it) }
                 localSinkAdded = true
             }.onFailure {
                 listener.onLog(LogCategory.ERROR, "addSink 失败: ${it.message}")
             }
         }
+        applySinks()
         listener.onLog(LogCategory.MEDIA, "摄像头启动 $device ${width}x$height@$fps")
         return true
     }
@@ -277,35 +352,54 @@ class WebRtcSession(
         val track = videoTrack
         videoTrack = null
         if (track != null) {
-            localRenderer?.let { r -> track.removeSink(r) }
+            try {
+                localRenderer?.let { r -> track.removeSink(r) }
+            } catch (_: Exception) {
+            }
             pc?.let { connection ->
-                val transceiver = connection.transceivers.firstOrNull { t ->
-                    t.sender.track() === track
+                try {
+                    val transceiver = connection.transceivers.firstOrNull { t ->
+                        t.sender.track() === track
+                    }
+                    if (transceiver != null) {
+                        transceiver.sender.setTrack(null, false)
+                        transceiver.direction =
+                            RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                    } else {
+                        connection.senders.firstOrNull { s -> s.track() === track }
+                            ?.let { s -> connection.removeTrack(s) }
+                    }
+                    requestRenegotiation()
+                } catch (_: Exception) {
                 }
-                var ownedBySender = false
-                if (transceiver != null) {
-                    ownedBySender = true
-                    transceiver.sender.setTrack(null, false)
-                    transceiver.direction =
-                        RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
-                } else {
-                    connection.senders.firstOrNull { s -> s.track() === track }
-                        ?.let { s -> connection.removeTrack(s) }
-                }
-                createOffer(renegotiation = true)
-                if (!ownedBySender) track.dispose()
+            }
+            // sender 可能已持有并释放过 track，这里只做容错释放。
+            try {
+                track.dispose()
+            } catch (_: Exception) {
             }
         }
         try {
             capturer?.stopCapture()
         } catch (_: Exception) {
         }
-        capturer?.dispose()
+        try {
+            capturer?.dispose()
+        } catch (_: Exception) {
+        }
         capturer = null
-        captureHelper?.dispose()
+        try {
+            captureHelper?.dispose()
+        } catch (_: Exception) {
+        }
         captureHelper = null
-        videoSource?.dispose()
+        try {
+            videoSource?.dispose()
+        } catch (_: Exception) {
+        }
         videoSource = null
+        applySinks()
+        if (remoteTrack == null) renderer?.clearImage()
     }
 
     // ------------------------------------------------------------ 本端音频
@@ -317,9 +411,20 @@ class WebRtcSession(
         val track = f.createAudioTrack("audio0", source)
         audioSource = source
         audioTrack = track
-        pc?.let {
-            it.addTrack(track)
-            createOffer(renegotiation = true)
+        pc?.let { connection ->
+            connection.setAudioRecording(true)
+            connection.setAudioPlayout(true)
+            val existing = connection.transceivers.firstOrNull {
+                it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO &&
+                    it.sender.track() == null
+            }
+            if (existing != null) {
+                existing.sender.setTrack(track, true)
+                existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            } else {
+                connection.addTrack(track)
+            }
+            requestRenegotiation()
         }
         listener.onLog(LogCategory.MEDIA, "本端音频开启")
         return true
@@ -328,12 +433,26 @@ class WebRtcSession(
     fun stopAudio() {
         val track = audioTrack ?: return
         audioTrack = null
+        var ownedBySender = false
         pc?.let { c ->
-            c.senders.firstOrNull { s -> s.track() == track }
-                ?.let { s -> c.removeTrack(s) }
-            createOffer(renegotiation = true)
+            // 仅本机静音：停止采集与播放，移除轨道；对端不受影响。
+            c.setAudioRecording(false)
+            c.setAudioPlayout(false)
+            val transceiver = c.transceivers.firstOrNull { t ->
+                t.sender.track() === track
+            }
+            if (transceiver != null) {
+                ownedBySender = true
+                transceiver.sender.setTrack(null, false)
+                transceiver.direction =
+                    RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+            } else {
+                c.senders.firstOrNull { s -> s.track() === track }
+                    ?.let { s -> c.removeTrack(s) }
+            }
+            requestRenegotiation()
         }
-        track.dispose()
+        if (!ownedBySender) track.dispose()
         audioSource?.dispose()
         audioSource = null
         listener.onLog(LogCategory.MEDIA, "本端音频关闭")
@@ -365,26 +484,134 @@ class WebRtcSession(
     }
 
     fun setRemoteRenderEnabled(on: Boolean) {
-        remoteTrack?.let { t ->
-            renderer?.let { r ->
-                if (on) t.addSink(r) else t.removeSink(r)
-            }
-        }
+        remoteRenderOn = on
+        applySinks()
     }
 
     fun localPreviewReady(): Boolean = localSinkAdded
 
     fun setLocalRenderEnabled(on: Boolean) {
-        videoTrack?.let { t ->
-            localRenderer?.let { r ->
-                if (on) t.addSink(r) else t.removeSink(r)
-            }
-        }
+        localRenderOn = on
+        applySinks()
     }
 
-    fun closePeerConnection() {
+    fun mainStream(): String = mainStream
+
+    fun isRemoteActive(): Boolean = remoteActive
+
+    fun swapMainStream() {
+        mainStream = if (mainStream == "remote") "local" else "remote"
+        applySinks()
+        listener.onLog(LogCategory.MEDIA, "主画面切换为 $mainStream")
+    }
+
+    fun clearRenderers() {
+        renderer?.clearImage()
+        localRenderer?.clearImage()
+    }
+
+    /** 主画面/PiP 各挂一个 sink；只有一路时主画面显示该路，PiP 隐藏。 */
+    private fun applySinks() {
+        val main = renderer ?: return
+        val pip = localRenderer
+        val remote = remoteTrack
+        val local = videoTrack
+        remote?.let { t ->
+            runCatching { t.removeSink(main) }
+            pip?.let { p -> runCatching { t.removeSink(p) } }
+        }
+        local?.let { t ->
+            runCatching { t.removeSink(main) }
+            pip?.let { p -> runCatching { t.removeSink(p) } }
+        }
+        val remoteOk = remote != null && remoteRenderOn
+        val localOk = local != null && localRenderOn
+        val mainTrack = when {
+            mainStream == "local" && localOk -> local
+            remoteOk -> remote
+            localOk -> local
+            else -> null
+        }
+        val pipTrack = when {
+            mainTrack === remote -> if (localOk) local else null
+            mainTrack === local -> if (remoteOk) remote else null
+            else -> null
+        }
+        if (mainTrack != null) runCatching { mainTrack.addSink(main) }
+        if (pip != null) {
+            if (pipTrack != null) {
+                pip.visibility = android.view.View.VISIBLE
+                runCatching { pipTrack.addSink(pip) }
+            } else {
+                pip.visibility = android.view.View.GONE
+                pip.clearImage()
+            }
+        }
+        listener.onLayoutChanged(mainTrack != null,
+            if (mainTrack === local) "local" else "remote",
+            pipTrack != null, if (pipTrack === local) "local" else
+                if (pipTrack === remote) "remote" else "")
+    }
+
+    /**
+     * 挂断/重连/被叫离开时释放本端采集与轨道。
+     * sender 可能已经持有并释放过 track，这里全部容错，避免下一次 startCall
+     * 把已 dispose 的 track 加进新 PC（会抛 IllegalStateException）。
+     */
+    fun resetLocalMedia() {
+        val vt = videoTrack
+        if (vt != null) {
+            try {
+                vt.removeSink(localRenderer!!)
+            } catch (_: Exception) {
+            }
+            try {
+                vt.dispose()
+            } catch (_: Exception) {
+            }
+        }
+        videoTrack = null
+        try {
+            capturer?.stopCapture()
+        } catch (_: Exception) {
+        }
+        try {
+            capturer?.dispose()
+        } catch (_: Exception) {
+        }
+        capturer = null
+        try {
+            captureHelper?.dispose()
+        } catch (_: Exception) {
+        }
+        captureHelper = null
+        try {
+            videoSource?.dispose()
+        } catch (_: Exception) {
+        }
+        videoSource = null
+        try {
+            audioTrack?.dispose()
+        } catch (_: Exception) {
+        }
+        audioTrack = null
+        try {
+            audioSource?.dispose()
+        } catch (_: Exception) {
+        }
+        audioSource = null
+        localSinkAdded = false
+    }
+
+    fun closePeerConnection(reason: String = "unspecified") {
+        if (pc != null) {
+            listener.onLog(LogCategory.CONNECTION, "closePeerConnection: $reason")
+        }
+        resetLocalMedia()
         remoteTrack?.let { t -> renderer?.let { t.removeSink(it) } }
         remoteTrack = null
+        applySinks()
+        clearRenderers()
         dc?.let { runCatching { it.unregisterObserver() } }
         dc = null
         pc?.let {
@@ -414,8 +641,38 @@ class WebRtcSession(
 
     private fun addTracksToPc() {
         val connection = pc ?: return
-        videoTrack?.let { connection.addTrack(it) }
-        audioTrack?.let { connection.addTrack(it) }
+        videoTrack?.let {
+            runCatching { connection.addTrack(it) }.onFailure { e ->
+                listener.onLog(LogCategory.ERROR, "addTrack(video) failed: ${e.message}")
+                videoTrack = null
+            }
+        }
+        audioTrack?.let {
+            runCatching { connection.addTrack(it) }.onFailure { e ->
+                listener.onLog(LogCategory.ERROR, "addTrack(audio) failed: ${e.message}")
+                audioTrack = null
+            }
+        }
+    }
+
+    /** 先排队，随机抖动后再检查状态发 offer，降低双向同时重协商撞车概率。 */
+    private fun requestRenegotiation() {
+        pendingRenegotiation = true
+        val delay = 80L + (Math.random() * 250).toLong()
+        main.postDelayed({ tryStartNegotiation() }, delay)
+    }
+
+    private fun tryStartNegotiation() {
+        val connection = pc ?: return
+        if (!pendingRenegotiation) return
+        if (connection.signalingState() ==
+            PeerConnection.SignalingState.STABLE) {
+            pendingRenegotiation = false
+            createOffer(renegotiation = true)
+        } else {
+            listener.onLog(LogCategory.SIGNAL,
+                "renegotiation queued (${connection.signalingState()})")
+        }
     }
 
     private fun createOffer(renegotiation: Boolean) {
@@ -472,6 +729,14 @@ class WebRtcSession(
     private val observer = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) {
             listener.onLog(LogCategory.SIGNAL, "signaling: $state")
+            if (state == PeerConnection.SignalingState.STABLE) {
+                stableAtMs = System.currentTimeMillis()
+            }
+            if (state == PeerConnection.SignalingState.STABLE &&
+                pendingRenegotiation) {
+                main.postDelayed({ tryStartNegotiation() },
+                    120L + (Math.random() * 200).toLong())
+            }
         }
 
         override fun onIceConnectionChange(
@@ -500,7 +765,8 @@ class WebRtcSession(
         ) = Unit
 
         override fun onAddStream(stream: MediaStream) {
-            stream.videoTracks.firstOrNull()?.let { attachRemote(it) }
+            val track = stream.videoTracks.firstOrNull() ?: return
+            main.post { if (pc != null) attachRemote(track) }
         }
 
         override fun onRemoveStream(stream: MediaStream) = Unit
@@ -515,19 +781,60 @@ class WebRtcSession(
             listener.onLog(LogCategory.SIGNAL, "renegotiation needed")
         }
 
+        override fun onRemoveTrack(receiver: RtpReceiver) {
+            val track = receiver.track()
+            if (track !is VideoTrack) return
+            main.post {
+                if (pc != null && remoteTrack === track) {
+                    renderer?.let { runCatching { track.removeSink(it) } }
+                    localRenderer?.let { runCatching { track.removeSink(it) } }
+                    remoteTrack = null
+                    applySinks()
+                    clearRenderers()
+                    listener.onLog(LogCategory.MEDIA, "远端视频轨移除，清屏")
+                }
+            }
+        }
+
         override fun onTrack(transceiver: RtpTransceiver) {
-            val track = transceiver.receiver?.track()
-            if (track is VideoTrack) attachRemote(track)
+            val track = transceiver.receiver?.track() as? VideoTrack ?: return
+            // WebRTC 回调在 signaling 线程；渲染器操作必须回主线程，
+            // 否则 Android 视图跨线程异常会让 JNI 层 CHECK abort。
+            main.post { if (pc != null) attachRemote(track) }
         }
     }
 
     private fun attachRemote(track: VideoTrack) {
+        if (pc == null) return
         if (remoteTrack === track) return
-        // 远端出现后主画布切到远端，本端预览只在 PiP 显示。
-        videoTrack?.let { local -> renderer?.let { local.removeSink(it) } }
-        remoteTrack?.let { t -> renderer?.let { t.removeSink(it) } }
+        // 旧 track 可能已随会话释放，所有 sink 操作都容错。
+        val local = videoTrack
+        if (local != null) {
+            try {
+                renderer?.let { local.removeSink(it) }
+            } catch (_: Exception) {
+            }
+        }
+        val old = remoteTrack
+        if (old != null) {
+            try {
+                renderer?.let { old.removeSink(it) }
+            } catch (_: Exception) {
+            }
+            try {
+                localRenderer?.let { old.removeSink(it) }
+            } catch (_: Exception) {
+            }
+        }
         remoteTrack = track
-        renderer?.let { track.addSink(it) }
+        remoteActive = true
+        lastRemoteDecoded = 0L
+        lastTickDecoded = 0L
+        lastRemoteFrameAtMs = System.currentTimeMillis()
+        try {
+            applySinks()
+        } catch (_: Exception) {
+        }
         listener.onRemoteVideo(track)
         listener.onLog(LogCategory.MEDIA, "远端视频轨接入")
     }
@@ -555,6 +862,17 @@ class WebRtcSession(
                 pc?.getStats(RTCStatsCollectorCallback { report ->
                     parseStats(report)
                 })
+                // 只在稳定态计时，重协商期间不判停流；停流只清帧，不动 sink。
+                val now = System.currentTimeMillis()
+                if (remoteTrack != null && remoteActive &&
+                    now - stableAtMs > 1500 &&
+                    now - lastRemoteFrameAtMs > 3000) {
+                    remoteActive = false
+                    renderer?.clearImage()
+                    localRenderer?.clearImage()
+                    listener.onLog(LogCategory.MEDIA,
+                        "远端停流（收帧停滞），清屏")
+                }
                 main.postDelayed(this, 1000)
             }
         }
@@ -574,10 +892,25 @@ class WebRtcSession(
         var audioIn = 0L
         var audioOut = 0L
         var level = 0.0
+        var localCandType = ""
+        var remoteCandType = ""
         for ((_, st) in stats) {
             when (st.type) {
                 "inbound-rtp" -> when (st.members["kind"]) {
                     "video" -> {
+                        val decoded = (st.members["framesDecoded"] as? Number)
+                            ?.toLong() ?: 0
+                        if (decoded > lastRemoteDecoded) {
+                            lastRemoteDecoded = decoded
+                            lastRemoteFrameAtMs = System.currentTimeMillis()
+                            // 停流后偶发的少量残余帧不当作恢复，需明显增长。
+                            if (!remoteActive && decoded - lastTickDecoded >= 2) {
+                                remoteActive = true
+                                listener.onLog(LogCategory.MEDIA,
+                                    "远端恢复收帧")
+                            }
+                        }
+                        lastTickDecoded = decoded
                         inboundList.add(Inbound(
                             mime(st.members["codecId"]),
                             (st.members["frameWidth"] as? Number)?.toInt() ?: 0,
@@ -610,6 +943,24 @@ class WebRtcSession(
                 }
             }
         }
+        // 选中候选对：优先 transport.selectedCandidatePairId，退回 nominated/selected。
+        val pairId = stats.values.firstOrNull { it.type == "transport" }
+            ?.members?.get("selectedCandidatePairId") as? String
+        val pair = if (pairId != null) stats[pairId] else
+            stats.values.firstOrNull {
+                it.type == "candidate-pair" &&
+                    (it.members["nominated"] == true ||
+                        it.members["selected"] == true)
+            }
+        if (pair != null) {
+            localCandType = (pair.members["localCandidateId"] as? String)
+                ?.let { id -> stats[id]?.members?.get("candidateType") as? String }
+                ?: ""
+            remoteCandType = (pair.members["remoteCandidateId"] as? String)
+                ?.let { id -> stats[id]?.members?.get("candidateType") as? String }
+                ?: ""
+        }
+
         // 同一媒体可能有多条 outbound-rtp（RTX/RED 也报 kind=video），
         // 取编码帧数最大的那条作为主媒体流。
         val inbound = inboundList.maxByOrNull { it.framesDecoded }
@@ -622,16 +973,24 @@ class WebRtcSession(
         if (audioIn > 0 || audioOut > 0) {
             listener.onAudioStats(audioIn, audioOut, level)
         }
+        if (localCandType.isNotEmpty() || remoteCandType.isNotEmpty()) {
+            listener.onCandidatePair(localCandType, remoteCandType)
+        }
     }
 
-    private fun iceServers(): List<PeerConnection.IceServer> = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302")
-            .createIceServer(),
-        PeerConnection.IceServer.builder("turn:120.79.210.6:3478")
-            .setUsername("test")
-            .setPassword("123")
-            .createIceServer()
-    )
+    private fun iceServers(): List<PeerConnection.IceServer> {
+        val stun = PeerConnection.IceServer
+            .builder("stun:stun.l.google.com:19302").createIceServer()
+        val turn = PeerConnection.IceServer
+            .builder("turn:120.79.210.6:3478")
+            .setUsername("test").setPassword("123").createIceServer()
+        return when (iceMode) {
+            "host" -> emptyList()
+            "relay" -> listOf(turn)
+            "srflx" -> listOf(stun)
+            else -> listOf(stun, turn)
+        }
+    }
 
     private open class SimpleSdpObserver : SdpObserver {
         override fun onCreateSuccess(desc: SessionDescription) = Unit

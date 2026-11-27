@@ -18,3 +18,7 @@ __pycache__
 _archive
 build-arm64
 webrtc_client-26-11-4/test/perf/results/
+ui/android_console/.gradle
+ui/android_console/.kotlin
+
+

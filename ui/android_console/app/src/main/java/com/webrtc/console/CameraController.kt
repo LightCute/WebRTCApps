@@ -48,7 +48,7 @@ class CameraController(private val context: Context) {
             }
         }
         if (out.isEmpty()) return fallbackProfiles()
-        return out.take(40)
+        return ProfileUtil.standardize(out)
     }
 
     fun defaultProfile(deviceName: String): RemoteProfile? {
@@ -58,10 +58,11 @@ class CameraController(private val context: Context) {
             ?: list.firstOrNull()
     }
 
-    private fun fallbackProfiles(): List<RemoteProfile> = listOf(
-        RemoteProfile(1280, 720, 30),
-        RemoteProfile(640, 480, 30)
-    )
+    private fun fallbackProfiles(): List<RemoteProfile> =
+        ProfileUtil.standardize(listOf(
+            RemoteProfile(1280, 720, 30),
+            RemoteProfile(640, 480, 30)
+        ))
 
     private fun cameraId(deviceName: String): String? {
         val enumerator = Camera2Enumerator(context)

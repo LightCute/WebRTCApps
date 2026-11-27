@@ -12,7 +12,11 @@ if [ -n "${ADB_SERIAL:-}" ]; then
 fi
 
 cd "$APP_DIR"
-"$GRADLE" --no-daemon -q :app:assembleDebug
+ROLE_ARG=""
+if [ -n "${APP_ROLE:-}" ]; then
+  ROLE_ARG="-PappRole=$APP_ROLE"
+fi
+"$GRADLE" --no-daemon -q $ROLE_ARG :app:assembleDebug
 APK="$APP_DIR/app/build/outputs/apk/debug/app-debug.apk"
 $ADB shell am force-stop "$PKG" 2>/dev/null || true
 sleep 1
