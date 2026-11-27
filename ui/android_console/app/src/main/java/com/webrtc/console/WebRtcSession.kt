@@ -127,9 +127,9 @@ class WebRtcSession(
 
     private var iceMode = "relay"
 
-    private fun createConnection(): PeerConnection? {
-        val f = factory ?: return null
-        val config = PeerConnection.RTCConfiguration(iceServers()).apply {
+    /** 按当前 iceMode 构造 PC 配置；建连和通话中切换共用。 */
+    private fun rtcConfig(): PeerConnection.RTCConfiguration =
+        PeerConnection.RTCConfiguration(iceServers()).apply {
             iceTransportsType = when (iceMode) {
                 "relay" -> PeerConnection.IceTransportsType.RELAY
                 // 仅 srflx：排除 host，且不配置 TURN，只留 STUN 反射候选。
@@ -140,11 +140,22 @@ class WebRtcSession(
             continualGatheringPolicy =
                 PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
+
+    private fun createConnection(withDataChannel: Boolean = true): PeerConnection? {
+        val f = factory ?: return null
+        val config = rtcConfig()
         val connection = f.createPeerConnection(config, observer) ?: return null
         pc = connection
         remoteDescriptionSet = false
-        dc = connection.createDataChannel("chat", DataChannel.Init())
-            .also { observeDc(it) }
+        dc = null
+        if (withDataChannel) {
+            dc = connection.createDataChannel("chat", DataChannel.Init())
+                .also { channel ->
+                    observeDc(channel)
+                    // 立即上报初始状态，避免重建后 UI 残留旧 DC 的 open。
+                    listener.onDcState(channel.state().name)
+                }
+        }
         return connection
     }
 
@@ -174,8 +185,95 @@ class WebRtcSession(
         return true
     }
 
-    fun setIceMode(mode: String) {
+    /**
+     * 空闲时只记下模式（下次呼叫生效）；通话中立即重建 PeerConnection。
+     * 只做 ICE restart 不行：旧的 host 连接优先级高于新 relay 连接，
+     * ICE 控制器会一直保留旧连接（generation 只是平手 tiebreaker），
+     * 必须换新 PC 才能把旧候选彻底丢掉。
+     * @return true 表示已即时重建到当前通话。
+     */
+    fun setIceMode(mode: String): Boolean {
+        if (mode == iceMode) return false
         iceMode = mode
+        if (pc == null) return false
+        return rebuildPeerConnectionForIceMode()
+    }
+
+    private fun rebuildPeerConnectionForIceMode(): Boolean {
+        val oldPc = pc ?: return false
+        listener.onLog(LogCategory.SIGNAL, "ICE 重建：$iceMode")
+        // 新 PC 的 m-line 顺序必须和对端现有 SDP 一致，否则对端会拒绝
+        // offer。按旧本地 SDP 的 m= 行顺序复刻（application/video/audio）。
+        val order = oldPc.localDescription?.description
+            ?.lineSequence()
+            ?.filter { it.startsWith("m=") }
+            ?.map { it.removePrefix("m=").substringBefore(' ') }
+            ?.toList()
+            ?.ifEmpty { listOf("application", "video") }
+            ?: listOf("application", "video")
+        // 远端 track 归旧 PC 的 receiver 所有，交给 oldPc.dispose() 释放；
+        // 这里提前 dispose 会在 transceiver dispose 时二次释放并 abort。
+        remoteTrack?.let { track ->
+            renderer?.let { runCatching { track.removeSink(it) } }
+            localRenderer?.let { runCatching { track.removeSink(it) } }
+        }
+        remoteTrack = null
+        dc?.let { runCatching { it.unregisterObserver() } }
+        dc = null
+        pendingCandidates.clear()
+        remoteDescriptionSet = false
+        pendingRenegotiation = false
+        pc = null
+        runCatching { oldPc.close() }
+        runCatching { oldPc.dispose() }
+        // 本端 camera/source/track 保持不动，避免重建时重开摄像头。
+        val connection = createConnection(withDataChannel = false) ?: run {
+            listener.onLog(LogCategory.ERROR, "ICE 重建失败：createPC")
+            listener.onDcState("CLOSED")
+            return false
+        }
+        for (kindName in order) {
+            when (kindName) {
+                "application" -> {
+                    dc = connection.createDataChannel("chat", DataChannel.Init())
+                        .also { channel ->
+                            observeDc(channel)
+                            listener.onDcState(channel.state().name)
+                        }
+                }
+                "video", "audio" -> {
+                    val isVideo = kindName == "video"
+                    val kind = if (isVideo)
+                        MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO
+                    else MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO
+                    val track = if (isVideo) videoTrack else audioTrack
+                    val direction = if (track != null)
+                        RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    else RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
+                    val transceiver = connection.addTransceiver(
+                        kind, RtpTransceiver.RtpTransceiverInit(direction))
+                    if (isVideo) preferH265(transceiver)
+                    track?.let {
+                        runCatching { transceiver.sender.setTrack(it, false) }
+                    }
+                }
+            }
+        }
+        if (dc == null) {
+            // 旧 SDP 没有 application 时按新 m-line 追加，顺序仍合法。
+            dc = connection.createDataChannel("chat", DataChannel.Init())
+                .also { channel ->
+                    observeDc(channel)
+                    listener.onDcState(channel.state().name)
+                }
+        }
+        if (audioTrack != null) {
+            connection.setAudioRecording(true)
+            connection.setAudioPlayout(true)
+        }
+        applySinks()
+        createOffer(renegotiation = true)
+        return true
     }
 
     fun setIds(local: Int, peer: Int) {
@@ -325,7 +423,9 @@ class WebRtcSession(
                     it.sender.track() == null
             }
             if (existing != null) {
-                existing.sender.setTrack(videoTrack, true)
+                // 不把所有权交给 sender：通话中重建 PC 时旧 sender 的
+                // dispose 会连带释放本端轨，导致新 PC addTrack 失败。
+                existing.sender.setTrack(videoTrack, false)
                 existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
             } else {
                 connection.addTrack(videoTrack)
@@ -419,7 +519,8 @@ class WebRtcSession(
                     it.sender.track() == null
             }
             if (existing != null) {
-                existing.sender.setTrack(track, true)
+                // 同上：轨道生命周期由本类管理，旧 PC dispose 不得释放它。
+                existing.sender.setTrack(track, false)
                 existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
             } else {
                 connection.addTrack(track)
@@ -433,7 +534,6 @@ class WebRtcSession(
     fun stopAudio() {
         val track = audioTrack ?: return
         audioTrack = null
-        var ownedBySender = false
         pc?.let { c ->
             // 仅本机静音：停止采集与播放，移除轨道；对端不受影响。
             c.setAudioRecording(false)
@@ -442,7 +542,6 @@ class WebRtcSession(
                 t.sender.track() === track
             }
             if (transceiver != null) {
-                ownedBySender = true
                 transceiver.sender.setTrack(null, false)
                 transceiver.direction =
                     RtpTransceiver.RtpTransceiverDirection.RECV_ONLY
@@ -452,7 +551,8 @@ class WebRtcSession(
             }
             requestRenegotiation()
         }
-        if (!ownedBySender) track.dispose()
+        // sender 不再持有所有权（setTrack(..., false)），由本类释放轨道。
+        track.dispose()
         audioSource?.dispose()
         audioSource = null
         listener.onLog(LogCategory.MEDIA, "本端音频关闭")
@@ -775,6 +875,7 @@ class WebRtcSession(
             runCatching { dc?.unregisterObserver() }
             dc = channel
             observeDc(channel)
+            listener.onDcState(channel.state().name)
         }
 
         override fun onRenegotiationNeeded() {

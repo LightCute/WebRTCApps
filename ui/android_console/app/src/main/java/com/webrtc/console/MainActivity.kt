@@ -628,8 +628,9 @@ class MainActivity : Activity(), UiActions {
     override fun setIceMode(mode: String) {
         state.iceMode = mode
         state.iceTransport = mode
-        if (::session.isInitialized) session.setIceMode(mode)
-        EventLog.add(LogCategory.CONNECTION, "ICE 模式=$mode（下次呼叫生效）")
+        val live = if (::session.isInitialized) session.setIceMode(mode) else false
+        EventLog.add(LogCategory.CONNECTION,
+            "ICE 模式=$mode（${if (live) "通话中，已重建 ICE" else "下次呼叫生效"}）")
     }
 
     override fun reconnectNow() {

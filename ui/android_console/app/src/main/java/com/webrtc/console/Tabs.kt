@@ -3,6 +3,7 @@ package com.webrtc.console
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -71,8 +72,21 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
     private val name = UiKit.edit(ctx, "注册名", "android_min")
     private val roster = UiKit.spinner(ctx)
     private var visiblePeers: List<RosterPeer> = emptyList()
-    private val ice = UiKit.spinner(ctx).also {
-        UiKit.setItems(it, listOf("relay", "auto", "srflx", "host"), false)
+    private var iceSyncing = false
+    private val iceModes = listOf("relay", "auto", "srflx", "host")
+    private val ice = UiKit.spinner(ctx).also { sp ->
+        UiKit.setItems(sp, iceModes, false)
+        sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?,
+                                        position: Int, id: Long) {
+                if (iceSyncing) return
+                val mode = iceModes.getOrNull(position) ?: return
+                // 选中即提交；通话中由会话层立即重启 ICE。
+                if (mode != state.iceMode) actions.setIceMode(mode)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
     }
     private val dcText = UiKit.edit(ctx, "DataChannel 文本")
     private val status = UiKit.label(ctx)
@@ -109,12 +123,8 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
 
         section("ICE")
         row("模式", ice)
-        val iceRow = UiKit.row(ctx)
-        iceRow.addView(UiKit.button(ctx, "应用") {
-            actions.setIceMode(ice.selectedItem?.toString() ?: "relay")
-        })
-        iceRow.addView(UiKit.button(ctx, "立即重连") { actions.reconnectNow() })
-        view.addView(iceRow)
+        view.addView(UiKit.label(ctx, "空闲：下次呼叫生效；通话中：立即重建 ICE"))
+        view.addView(UiKit.button(ctx, "立即重连") { actions.reconnectNow() })
 
         section("DataChannel")
         row("文本", dcText)
@@ -129,14 +139,20 @@ class ConnectionTab(ctx: Context, state: AppState, actions: UiActions) :
         visiblePeers = state.roster.filter { it.id > 0 && it.id != state.myId }
         val names = visiblePeers.map { "${it.id}:${it.name}(${it.state})" }
         UiKit.setItems(roster, names)
-        val idx = listOf("relay", "auto", "srflx", "host").indexOf(state.iceMode)
-        if (idx >= 0 && ice.selectedItemPosition != idx) ice.setSelection(idx)
+        val idx = iceModes.indexOf(state.iceMode)
+        if (idx >= 0 && ice.selectedItemPosition != idx) {
+            // 程序化同步时屏蔽 onItemSelected，避免再次触发提交。
+            iceSyncing = true
+            ice.setSelection(idx)
+            ice.post { iceSyncing = false }
+        }
         val incoming = state.incomingFrom > 0
         answerBtn.visibility = if (incoming) View.VISIBLE else View.GONE
         rejectBtn.visibility = if (incoming) View.VISIBLE else View.GONE
         status.text = "signaling=${state.signaling} my=${state.myId} " +
             "peer=${state.callPeerId} call=${state.callState} " +
-            "pc=${state.pcIce} dc=${state.dcState} err=${state.lastError}"
+            "ice=${state.iceMode} pc=${state.pcIce} dc=${state.dcState} " +
+            "err=${state.lastError}"
     }
 }
 

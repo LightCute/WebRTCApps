@@ -117,10 +117,8 @@ class Device:
         return 0
 
     # ---------------------------------------------------------- UI 黑盒
-    def ui_dump(self):
-        """返回 [(text, (l,t,r,b))]；dump 前暂停 UI 刷新以保证 idle。"""
-        self.cmd(cmd="freeze", on=True)
-        time.sleep(0.4)
+    def ui_dump_raw(self):
+        """不切换 freeze，直接 dump；调用方需自行保证界面空闲。"""
         xml = ""
         for _ in range(3):
             self.shell("rm", "-f", "/sdcard/ui.xml")
@@ -130,8 +128,6 @@ class Device:
                 if xml:
                     break
             time.sleep(0.5)
-        self.cmd(cmd="freeze", on=False)
-        time.sleep(0.3)
         nodes = []
         for m in re.finditer(
                 r'text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
@@ -142,6 +138,18 @@ class Device:
             l, t, rr, bb = (int(m.group(i)) for i in range(2, 6))
             nodes.append((text, (l, t, rr, bb)))
         return nodes
+
+    def ui_dump(self, freeze=True):
+        """返回 [(text, (l,t,r,b))]；默认 dump 前暂停 UI 刷新以保证 idle。"""
+        if freeze:
+            self.cmd(cmd="freeze", on=True)
+            time.sleep(0.4)
+        try:
+            return self.ui_dump_raw()
+        finally:
+            if freeze:
+                self.cmd(cmd="freeze", on=False)
+                time.sleep(0.3)
 
     def find(self, text, contains=True):
         for item, bounds in self.ui_dump():

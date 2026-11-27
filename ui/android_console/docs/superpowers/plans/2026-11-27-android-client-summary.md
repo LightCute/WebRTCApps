@@ -15,7 +15,8 @@
 
 ## 2. 功能清单
 
-- 信令：注册/名单/呼叫/接听/拒接/挂断/重连/注销；ICE relay/auto/srflx/host；
+- 信令：注册/名单/呼叫/接听/拒接/挂断/重连/注销；ICE relay/auto/srflx/host
+  （下拉即生效、不持久化；空闲下次呼叫生效，通话中立即重建 PC 并 renegotiation）；
 - 本端视频：Camera2 设备/档位（480p/720p/1080p 优先标准化）、开关、码率/帧率/降级；
 - 本端音频：开关、输入/输出路由、麦克风/扬声器静音、音量；
 - 远端页（controller）：list/status/caps、video.*、audio.* 全量 op；
@@ -41,6 +42,17 @@
 6. **PiP**：`setZOrderOnTop(true)`；手机侧断言 PiP 可见、主画面非黑。
 7. **档位列表**：标准化 + 排序（480p/720p/1080p/360p/4K…），去掉 `take(40)` 截断。
 8. **ICE 模式未生效**：`setIceMode` 未传给会话；已修，host 模式实测选中 host。
+   后续又发现下拉框选中后 1 秒被 refresh 回写成 relay → 改为选中即提交、
+   去掉「应用」按钮。
+9. **通话中切 ICE 不生效（host→relay 不降级）**：只做 `setConfiguration` +
+   ICE restart 不行——ICE 选连接先比候选优先级，host 永远优于 relay，
+   generation 只是平手 tiebreaker。改为通话中切换时重建本地 PeerConnection，
+   丢弃旧候选；并按旧 SDP 的 m-line 顺序复刻 transceiver。
+10. **重建相关崩溃/视频不恢复**：远端轨提前 dispose 导致 `PeerConnection.dispose`
+    二次释放 → SIGABRT；本端轨 `setTrack(track, true)` 把所有权交给旧 sender，
+    旧 PC dispose 时连本端轨一起释放 → `addTrack` 报 disposed。分别改为
+    不 dispose 远端轨、`setTrack(..., false)` 由本类管理生命周期；DC 初始状态
+    （CONNECTING）也改为建链时立即上报，避免重建后 UI 残留 open。
 9. **name_taken**：重连过快，服务端旧名字未释放；客户端自动 2s 重试一次。
 10. **UI/交互**：统一双全屏、列表隐藏本机、拒绝来电、调试指令补全。
 
@@ -57,6 +69,9 @@
   远端/机器人 Tab、无视频页摇杆的断言）；
 - 视频页摇杆：`android_joystick_test.py` **10/10 PASS**（开关、左下角 rect、
   触摸轴值、松手归零、隐藏、重启持久化）；
+- ICE 模式 `android_ice_mode_test.py`：空闲 4 模式选中不回弹 + 重启回 relay
+  **全 PASS**；通话中 relay→host→relay 重建 **14/14 PASS**（候选类型实际
+  切换、通话保持、视频恢复、DC connecting→open、无崩溃）；
 - 板卡：remote 全量 op + 机器人 ack 通过；2 分钟 soak 在 glare 修复前失败，
   修复后未重跑；
 - 崩溃：最近多轮测试期间两端 0 次 native/Java 崩溃。
