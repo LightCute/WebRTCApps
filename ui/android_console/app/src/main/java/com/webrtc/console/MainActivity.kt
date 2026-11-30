@@ -142,7 +142,7 @@ class MainActivity : Activity(), UiActions {
                 stick.onRelease = { robotAxis(0, 0) }
                 stick.visibility = android.view.View.GONE
                 videoPane.addView(stick, FrameLayout.LayoutParams(
-                    dp(130), dp(130),
+                    dp(150), dp(150),
                     android.view.Gravity.BOTTOM or android.view.Gravity.START)
                     .apply { setMargins(dp(16), 0, 0, dp(16)) })
             }
@@ -152,6 +152,7 @@ class MainActivity : Activity(), UiActions {
         audio = AudioController(this) { cat, msg -> EventLog.add(cat, msg) }
         robot = RobotController(state, { text -> session.sendDc(text) },
             { cat, msg -> EventLog.add(cat, msg) })
+        robot.setSpeed(state.robotSpeed)
         session = WebRtcSession(this, SessionListener())
         // 单画布：无远端时主画布显示本端预览；PiP 暂时隐藏（渲染链路待修）。
         localView.visibility = android.view.View.GONE
@@ -258,7 +259,7 @@ class MainActivity : Activity(), UiActions {
             height = pipH
         }
         if (::videoStick.isInitialized) {
-            val stickPx = dp(if (isTablet) 180 else 130)
+            val stickPx = dp(if (isTablet) 180 else 150)
             (videoStick.layoutParams as FrameLayout.LayoutParams).apply {
                 width = stickPx
                 height = stickPx
@@ -612,6 +613,7 @@ class MainActivity : Activity(), UiActions {
 
     override fun hangup() {
         val peer = state.callPeerId
+        disableRobotControl("hangup")
         session.closePeerConnection("hangup")
         audio.stopCommunicationMode()
         state.localVideoOn = false
@@ -789,9 +791,27 @@ class MainActivity : Activity(), UiActions {
     }
 
     override fun robotEnable(on: Boolean) {
+        if (on && state.dcState != "open") {
+            // 与 PC 一致：没有通话/DC 未打开时不允许启用，避免看门狗随后
+            // 把复选框自动改回未勾选造成的“程序自己乱改”现象。
+            state.robotEnabled = false
+            EventLog.add(LogCategory.ERROR, "机器人控制未启用：DC 未打开")
+            android.widget.Toast.makeText(this,
+                "请先建立通话并等 DC 打开",
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
         robot.setEnabled(on)
         applyVideoJoystick()
         EventLog.add(LogCategory.DC, "机器人控制=${if (on) "开" else "关"}")
+    }
+
+    /** DC 断开/挂断/对端离开时统一关闭机器人控制，保证复选框与真实状态一致。 */
+    private fun disableRobotControl(reason: String) {
+        if (!state.robotEnabled) return
+        robot.setEnabled(false)
+        applyVideoJoystick()
+        EventLog.add(LogCategory.CONNECTION, "机器人控制关闭：$reason")
     }
 
     override fun setVideoJoystick(on: Boolean) {
@@ -974,6 +994,7 @@ class MainActivity : Activity(), UiActions {
 
     private fun onPeerLeft(from: Int) {
         if (state.callPeerId == from || state.incomingFrom == from) {
+            disableRobotControl("peer left $from")
             session.closePeerConnection("peer left $from")
             audio.stopCommunicationMode()
             state.localVideoOn = false
@@ -1021,6 +1042,8 @@ class MainActivity : Activity(), UiActions {
                 if (state.dcState == "open") {
                     sendRc("hello", null)
                     sendRc("list", null)
+                } else if (state.dcState == "closed") {
+                    disableRobotControl("DC 已关闭")
                 }
             }
         }

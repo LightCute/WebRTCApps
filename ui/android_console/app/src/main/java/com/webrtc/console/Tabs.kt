@@ -470,8 +470,8 @@ class RobotTab(ctx: Context, state: AppState, actions: UiActions) :
     private val showOnVideo = UiKit.check(ctx, "在视频预览页显示摇杆") {
         if (!syncing) actions.setVideoJoystick(it)
     }
-    private val speed = UiKit.slider(ctx, 100, 50) { actions.robotSpeed(it) }
-    private val speedLabel = UiKit.label(ctx, "速度 50%")
+    private val speed = UiKit.slider(ctx, 100, state.robotSpeed) { actions.robotSpeed(it) }
+    private val speedLabel = UiKit.label(ctx, "速度 ${state.robotSpeed}%")
     private val info = UiKit.label(ctx)
     private val joystick = JoystickView(ctx).also {
         it.layoutParams = LinearLayout.LayoutParams(

@@ -46,7 +46,13 @@ class JoystickView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawCircle(centerX, centerY, radius, basePaint)
+        // 圆角方框与方门一致，摇杆可推到四角。
+        val left = centerX - radius
+        val top = centerY - radius
+        val right = centerX + radius
+        val bottom = centerY + radius
+        val round = radius * 0.25f
+        canvas.drawRoundRect(left, top, right, bottom, round, round, basePaint)
         canvas.drawCircle(knobX, knobY, radius * 0.3f, knobPaint)
     }
 
@@ -54,13 +60,11 @@ class JoystickView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 active = true
-                var dx = event.x - centerX
-                var dy = event.y - centerY
-                val len = kotlin.math.hypot(dx.toDouble(), dy.toDouble())
-                if (len > radius) {
-                    dx = (dx / len * radius).toFloat()
-                    dy = (dy / len * radius).toFloat()
-                }
+                // 方门（square gate）：x/y 各自限制在半径内，摇杆可以推到方角。
+                // 圆门斜向只有 0.707 满量程，而 PC 的 W+A 是 1/1，导致安卓
+                // 斜向比 PC 慢约 30%；改成方门后两轴满偏与 PC 对齐。
+                var dx = (event.x - centerX).coerceIn(-radius, radius)
+                var dy = (event.y - centerY).coerceIn(-radius, radius)
                 knobX = centerX + dx
                 knobY = centerY + dy
                 val nx = -dy / radius   // 上为正

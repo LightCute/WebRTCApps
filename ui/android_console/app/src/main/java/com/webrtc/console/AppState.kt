@@ -127,7 +127,7 @@ class AppState private constructor() {
 
     // 机器人
     @Volatile var robotEnabled: Boolean = false
-    @Volatile var robotSpeed: Int = 50
+    @Volatile var robotSpeed: Int = 30
     @Volatile var robotSeq: Int = 0
     @Volatile var robotAck: Int = -1
     @Volatile var robotSerial: Boolean = false

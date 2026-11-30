@@ -2,6 +2,8 @@
 
 WebRTC daemon（`webrtc_engine_main`）的桌面控制台：通过 unix socket 用 JSON/文本双通道控制信令、通话、视频、音频与设备；远端/本地视频直接从后端 SHM 段读帧渲染（SHM 读取模块与 `qt_shm_viewer` 共用）。
 
+机器人底盘串口协议（远端客户端 → 板卡 → 单片机，含 MCU 解析/电机驱动参考实现）见 [docs/robot_serial_protocol.md](docs/robot_serial_protocol.md)。
+
 ## 构建
 
 ```bash

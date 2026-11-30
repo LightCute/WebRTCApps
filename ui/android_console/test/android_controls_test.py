@@ -216,14 +216,17 @@ def run_device(d, label):
         check("%s 视频页摇杆开关" % label,
               ui_has(d, "在视频预览页显示摇杆", contains=False))
         if ui_has(d, "允许机器人控制"):
+            # 修复后：无通话（DC 未打开）时拒绝启用，并记一条错误日志。
+            err_before = (d.state() or {}).get("logs", {}).get("error", 0)
             d.tap_text("允许机器人控制", contains=False)
-            time.sleep(0.8)
-            check("%s 机器人允许" % label,
-                  (d.state() or {}).get("robot", {}).get("enabled") is True)
-            d.tap_text("急停", contains=False)
-            time.sleep(0.5)
-            check("%s 机器人急停" % label,
-                  (d.state() or {}).get("robot", {}).get("x") == 0)
+            time.sleep(1.2)
+            st = d.state() or {}
+            check("%s 无通话拒绝机器人控制" % label,
+                  st.get("robot", {}).get("enabled") is False,
+                  str(st.get("robot", {}).get("enabled")))
+            check("%s 拒绝有错误日志" % label,
+                  st.get("logs", {}).get("error", 0) > err_before,
+                  "%s->%s" % (err_before, st.get("logs", {}).get("error")))
     else:
         # call 角色：没有远端/机器人页，视频页也没有摇杆
         ensure_config(d)

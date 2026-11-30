@@ -14,7 +14,7 @@ class RobotController(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var enabled = false
-    private var speed = 50
+    private var speed = 30
     private var axisX = 0
     private var axisZ = 0
     private var seq = 0
@@ -32,6 +32,10 @@ class RobotController(
                 if (moving) {
                     sendStop("轴归零")
                 }
+                // 空闲：清掉上一轮的 ack 计时。否则松手停顿超过超时后，
+                // 下一次拉杆会在发送前用旧时间戳误判 ack 超时并禁用控制。
+                lastAckSeq = -1
+                lastAckAt = 0L
             } else {
                 if (lastAckSeq >= 0 && lastAckAt > 0 &&
                     now - lastAckAt > ACK_TIMEOUT_MS) {
@@ -48,7 +52,13 @@ class RobotController(
                 seq += 1
                 state.robotSeq = seq
                 if (!send(RobotProtocol.move(seq, x, z))) {
-                    log(LogCategory.ERROR, "robot 发送失败（DC 未开）")
+                    // DC 已不可用：立即停止并取消控制，不再等 800ms ack 超时。
+                    log(LogCategory.ERROR, "robot 发送失败（DC 未开），停止控制")
+                    enabled = false
+                    state.robotEnabled = false
+                    moving = false
+                    main.removeCallbacks(this)
+                    return
                 }
             }
             main.postDelayed(this, TICK_MS)
@@ -59,7 +69,9 @@ class RobotController(
         enabled = on
         state.robotEnabled = on
         if (on) {
-            lastAckAt = System.currentTimeMillis()
+            // 重新启用时也不能继承上一轮的 ack 时间。
+            lastAckSeq = -1
+            lastAckAt = 0L
             main.postDelayed(tick, TICK_MS)
         } else {
             main.removeCallbacks(tick)
@@ -119,6 +131,8 @@ class RobotController(
 
     companion object {
         private const val TICK_MS = 100L
-        private const val ACK_TIMEOUT_MS = 800L
+        // 板卡生产 UI 在视频负载下 ack 可能延迟 ~1s；2500ms 容忍抖动，
+        // 板卡真正失联仍有板卡侧 300ms deadman 兜底停车。
+        private const val ACK_TIMEOUT_MS = 2500L
     }
 }
