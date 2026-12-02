@@ -76,6 +76,8 @@ class ShmVideoChannel {
 
   std::function<void(uint32_t, uint32_t)> first_frame_cb_;
   bool first_frame_sent_ = false;
+  uint32_t last_cb_width_ = 0;
+  uint32_t last_cb_height_ = 0;
   std::atomic<uint32_t> last_width_{0};
   std::atomic<uint32_t> last_height_{0};
   std::atomic<uint8_t> last_format_{0};

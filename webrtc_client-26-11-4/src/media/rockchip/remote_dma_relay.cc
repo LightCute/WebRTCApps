@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 #include <vector>
 
 #include "media/gst_dma_protocol.h"
@@ -25,6 +26,17 @@ namespace webrtc_media {
 namespace {
 
 constexpr int kRelaySlots = DmaBufPool::kNumSlots;
+
+int AlignUp(int value, int alignment) {
+  return (value + alignment - 1) / alignment * alignment;
+}
+
+// Mesa EGL_LINUX_DMA_BUF 要求 plane offset 4096 对齐。选择最小的
+// ver_stride，使 stride * ver_stride 是 4096 的整数倍，同时 >= height。
+int AlignedVerStride(int width, int height) {
+  const int align = 4096 / std::gcd(width, 4096);
+  return AlignUp(height, align);
+}
 
 int SendHandshake(int client, const GstDmaHandshake& hs, const int* fds,
                   int n) {
@@ -55,32 +67,69 @@ RemoteDmaRelay* RemoteDmaRelay::Instance() {
 RemoteDmaRelay::RemoteDmaRelay() = default;
 
 RemoteDmaRelay::~RemoteDmaRelay() {
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  StopLocked();
+}
+
+void RemoteDmaRelay::StopLocked() {
   stop_ = true;
   if (thread_.joinable()) thread_.join();
-  if (listen_fd_ >= 0) close(listen_fd_);
-  if (ack_) munmap(ack_, sizeof(DmaAckBlock));
-  if (ack_fd_ >= 0) close(ack_fd_);
+  if (listen_fd_ >= 0) {
+    close(listen_fd_);
+    listen_fd_ = -1;
+  }
+  if (!socket_path_.empty()) {
+    unlink(socket_path_.c_str());
+    socket_path_.clear();
+  }
+  if (ack_ != nullptr) {
+    munmap(ack_, sizeof(DmaAckBlock));
+    ack_ = nullptr;
+  }
+  if (ack_fd_ >= 0) {
+    close(ack_fd_);
+    ack_fd_ = -1;
+  }
+  if (!ack_path_.empty()) {
+    shm_unlink(("/" + ack_path_).c_str());
+    ack_path_.clear();
+  }
+  pool_.Release();
+  started_ = false;
+  frame_index_ = 0;
 }
 
 bool RemoteDmaRelay::EnsureStarted(int width, int height) {
+  std::lock_guard<std::mutex> lock(state_mutex_);
   if (started_) {
-    return width_ == width && height_ == height;
+    if (width_ == width && height_ == height) {
+      return true;
+    }
+    // 解码分辨率变化：旧 pool/socket/消费者全部作废，按新尺寸重建。
+    RTC_LOG(LS_INFO) << "RemoteDmaRelay: reconfigure " << width_ << "x"
+                     << height_ << " -> " << width << "x" << height;
+    StopLocked();
   }
   width_ = width;
   height_ = height;
-  frame_size_ = static_cast<size_t>(width) * height * 3 / 2;
+  ver_stride_ = AlignedVerStride(width, height);
+  frame_size_ = static_cast<size_t>(width) * ver_stride_ * 3 / 2;
   if (pool_.Allocate(frame_size_) != 0) {
     RTC_LOG(LS_ERROR) << "RemoteDmaRelay: pool allocate failed";
+    StopLocked();
     return false;
   }
   const int pid = static_cast<int>(getpid());
-  ack_path_ = "wc_remote_dma_" + std::to_string(pid) + ".ack";
+  ++generation_;
+  ack_path_ = "wc_remote_dma_" + std::to_string(pid) + "_" +
+              std::to_string(generation_) + ".ack";
   shm_unlink(("/" + ack_path_).c_str());
   const std::string shm = "/dev/shm/" + ack_path_;
   ack_fd_ = open(shm.c_str(), O_CREAT | O_RDWR, 0666);
   if (ack_fd_ < 0 ||
       ftruncate(ack_fd_, sizeof(DmaAckBlock)) != 0) {
     RTC_LOG(LS_ERROR) << "RemoteDmaRelay: ack shm failed";
+    StopLocked();
     return false;
   }
   ack_ = static_cast<DmaAckBlock*>(
@@ -89,9 +138,11 @@ bool RemoteDmaRelay::EnsureStarted(int width, int height) {
   if (ack_ == MAP_FAILED || !InitDmaAck(ack_)) {
     ack_ = nullptr;
     RTC_LOG(LS_ERROR) << "RemoteDmaRelay: ack mmap/init failed";
+    StopLocked();
     return false;
   }
-  socket_path_ = "/tmp/wc_remote_" + std::to_string(pid) + ".dma";
+  socket_path_ = "/tmp/wc_remote_" + std::to_string(pid) + "_" +
+                 std::to_string(generation_) + ".dma";
   unlink(socket_path_.c_str());
   listen_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
   struct sockaddr_un addr{};
@@ -103,13 +154,14 @@ bool RemoteDmaRelay::EnsureStarted(int width, int height) {
       listen(listen_fd_, 4) != 0) {
     RTC_LOG(LS_ERROR) << "RemoteDmaRelay: socket failed: "
                       << std::strerror(errno);
+    StopLocked();
     return false;
   }
   stop_ = false;
   thread_ = std::thread(&RemoteDmaRelay::ServerLoop, this);
   started_ = true;
   RTC_LOG(LS_INFO) << "RemoteDmaRelay: " << socket_path_ << " " << width
-                   << "x" << height;
+                   << "x" << height << " generation=" << generation_;
   return true;
 }
 
@@ -124,14 +176,16 @@ bool RemoteDmaRelay::Publish(const uint8_t* y, int stride_y, const uint8_t* uv,
   }
   auto* dst = static_cast<uint8_t*>(pool_.GetPtr(slot));
   if (dst == nullptr) return false;
-  uint8_t* d = dst;
+  uint8_t* y_dst = dst;
   for (int row = 0; row < height; ++row) {
-    std::memcpy(d, y + static_cast<size_t>(row) * stride_y, width);
-    d += width;
+    std::memcpy(y_dst, y + static_cast<size_t>(row) * stride_y, width);
+    y_dst += width;
   }
+  // UV 平面从 stride*ver_stride 开始，保证 4096 页对齐；中间留空。
+  uint8_t* uv_dst = dst + static_cast<size_t>(width) * ver_stride_;
   for (int row = 0; row < (height + 1) / 2; ++row) {
-    std::memcpy(d, uv + static_cast<size_t>(row) * stride_uv, width);
-    d += width;
+    std::memcpy(uv_dst, uv + static_cast<size_t>(row) * stride_uv, width);
+    uv_dst += width;
   }
   ++frame_index_;
   DmaFinishWrite(ack_, static_cast<int>(slot),
@@ -140,6 +194,7 @@ bool RemoteDmaRelay::Publish(const uint8_t* y, int stride_y, const uint8_t* uv,
 }
 
 std::string RemoteDmaRelay::socket_path() const {
+  std::lock_guard<std::mutex> lock(state_mutex_);
   return started_ ? socket_path_ : std::string();
 }
 
@@ -166,6 +221,7 @@ void RemoteDmaRelay::ServerLoop() {
         hs.width = static_cast<uint32_t>(width_);
         hs.height = static_cast<uint32_t>(height_);
         hs.stride = static_cast<uint32_t>(width_);
+        hs.ver_stride = static_cast<uint32_t>(ver_stride_);
         hs.frame_size = frame_size_;
         hs.format = 3;  // GstPixelFormat::kNV12DmaBuf
         std::strncpy(hs.ack_name, ack_path_.c_str(), sizeof(hs.ack_name) - 1);
@@ -192,6 +248,12 @@ void RemoteDmaRelay::ServerLoop() {
       }
       ++i;
     }
+  }
+  // StopLocked 会等本线程退出后才 unmap ack；这里先把旧消费者注销并关闭，
+  // 让 UI 的 DmaBufSource 立即看到 producer 断开并重连到新 generation。
+  for (auto& client : clients) {
+    UnregisterDmaConsumer(ack_, client.second);
+    close(client.first);
   }
 }
 

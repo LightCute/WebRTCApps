@@ -4,6 +4,7 @@
 单进程内先跑 H265 双 daemon，再跑 H264 回退双 daemon。
 """
 
+import argparse
 import os
 import sys
 import time
@@ -74,23 +75,29 @@ def run_pair(codec_mode, device, profile, port):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", default="1280x720@15")
+    args = ap.parse_args()
+    wh, pfps = args.profile.split("@")
+    pw, ph = [int(x) for x in wh.split("x")]
+    pfps = int(pfps)
     os.environ.pop("WEBRTC_VIDEO_CODEC", None)
-    sa, sb = run_pair("h265", "synthetic_hd", (1280, 720, 15), PORT)
+    sa, sb = run_pair("h265", "synthetic_hd", (pw, ph, pfps), PORT)
     outs = codec_entries(sa, "outbound_rtp")
     ins = codec_entries(sb, "inbound_rtp")
     if not any("H265" in (c or "") for c, _, _ in outs):
         fail("A outbound 不是 H265: %s" % outs)
     if not any("H265" in (c or "") for c, _, _ in ins):
         fail("B inbound 不是 H265: %s" % ins)
-    if not any(w == 1280 and h == 720 for _, w, h in ins):
-        fail("B inbound 分辨率不是 1280x720: %s" % ins)
+    if not any(w == pw and h == ph for _, w, h in ins):
+        fail("B inbound 分辨率不是 %dx%d: %s" % (pw, ph, ins))
     frames = sum(s.get("frames_decoded", 0)
                  for s in sb.get("inbound_rtp", [])
                  if s.get("kind") == "video")
     if frames <= 0:
         fail("B 没有解码帧")
-    print("PASS H265 1280x720：%s / %s，decoded=%d" %
-          (outs, ins, frames), flush=True)
+    print("PASS H265 %dx%d：%s / %s，decoded=%d" %
+          (pw, ph, outs, ins, frames), flush=True)
 
     # 回退：两端强制 H264 软件，确认仍能通。
     sa, sb = run_pair("h264_sw", "synthetic", (640, 480, 30), PORT + 1)

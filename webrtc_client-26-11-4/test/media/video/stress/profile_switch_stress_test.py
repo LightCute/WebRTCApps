@@ -36,9 +36,13 @@ BIN = paths.ENGINE
 ENV = paths.ENV_FILE
 SOCK = "/tmp/wc_switch_stress.sock"
 LOG_DIR = "/tmp/wc_switch_stress_logs"
-# 板卡 USB 摄像头 640x480 只有 YUYV，helper 只支持 MJPG，因此切档压力只用
-# MJPG 档位（720/1080/2592）；640 会静默回退软件采集，不属于 helper 链路。
-PROFILES = [(1280, 720, 30), (1920, 1080, 30), (2592, 1944, 30)]
+# 板卡 USB 摄像头 640x480 只有 YUYV，helper 只支持 MJPG；高清档走 helper，
+# 低分辨率档回退软件采集。这里覆盖摄像头全部 selectable 档位。
+PROFILES = [
+    (848, 480, 30), (960, 540, 30), (1280, 720, 30),
+    (1920, 1080, 30), (2048, 1536, 30), (2560, 1440, 30),
+    (2592, 1944, 30),
+]
 ROUNDS = 30
 
 
@@ -291,9 +295,11 @@ def main():
             else:
                 overlap_start = 0.0
         # 第二阶段：含 640x480（软件 YUYV ↔ helper MJPG 切换），贴近 UI 档位列表。
-        mixed = [(640, 480, 30), (1280, 720, 30), (1920, 1080, 30),
-                 (2592, 1944, 30)]
-        for i in range(8):
+        mixed = [(320, 240, 30), (352, 288, 30), (640, 400, 30),
+                 (640, 480, 30), (848, 480, 30), (960, 540, 30),
+                 (1280, 720, 30), (1920, 1080, 30), (2048, 1536, 30),
+                 (2560, 1440, 30), (2592, 1944, 30)]
+        for i in range(len(mixed)):
             w, h, fps = mixed[i % len(mixed)]
             d.drain("video_profile")
             d.send(f"set_video_profile {w} {h} {fps}")

@@ -91,6 +91,32 @@ def video_lost(snapshot):
     return total
 
 
+def video_counters(snapshot):
+    """取视频入站累计计数，用于采样窗口差分。"""
+    for s in snapshot.get("inbound_rtp", []):
+        if s.get("kind") == "video":
+            return {
+                "decoded": int(s.get("frames_decoded", 0) or 0),
+                "dropped": int(s.get("frames_dropped", 0) or 0),
+                "lost": int(s.get("packets_lost", 0) or 0),
+                "received": int(s.get("packets_received", 0) or 0),
+            }
+    return {"decoded": 0, "dropped": 0, "lost": 0, "received": 0}
+
+
+def window_rates(now, prev, seconds):
+    """把累计计数差分成接收 fps 和窗口丢包率。"""
+    seconds = max(0.001, seconds)
+    lost = max(0, now["lost"] - prev["lost"])
+    received = max(0, now["received"] - prev["received"])
+    return {
+        "decoded_fps": max(0, now["decoded"] - prev["decoded"]) / seconds,
+        "dropped": max(0, now["dropped"] - prev["dropped"]),
+        "lost": lost,
+        "loss_pct": 100.0 * lost / max(1, lost + received),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--transport", choices=["host", "relay"], default="relay")
@@ -98,6 +124,7 @@ def main():
     ap.add_argument("--bitrate", type=int, default=1500)
     ap.add_argument("--minutes", type=float, default=30.0)
     ap.add_argument("--interval", type=float, default=30.0)
+    ap.add_argument("--max-loss-pct", type=float, default=5.0)
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -165,11 +192,15 @@ def main():
         for c in (pc, board):
             c.send("set_video_stats on 1000")
         time.sleep(1.0)
+        last_t = time.time()
+        soak_start = last_t
+        prev_pc = video_counters(pcp.snapshot(pc))
+        prev_bd = video_counters(pcp.snapshot(board))
         print("长稳开始：%s %s %dkbps %.0f 分钟" %
               (args.transport, args.profile, args.bitrate, args.minutes),
               flush=True)
 
-        deadline = started + args.minutes * 60
+        deadline = soak_start + args.minutes * 60
         idx = 0
         while time.time() < deadline:
             time.sleep(args.interval)
@@ -181,12 +212,19 @@ def main():
                                  (pc_alive, board_alive))
             p_stats = pcp.snapshot(pc)
             b_stats = pcp.snapshot(board)
+            now_t = time.time()
+            dt = now_t - last_t
+            cur_pc = video_counters(p_stats)
+            cur_bd = video_counters(b_stats)
+            pc_rates = window_rates(cur_pc, prev_pc, dt)
+            bd_rates = window_rates(cur_bd, prev_bd, dt)
+            prev_pc, prev_bd, last_t = cur_pc, cur_bd, now_t
             vs_pc = latest_video_stats(pc)
             vs_bd = latest_video_stats(board)
             helpers = board_helpers(ssh)
             bp = board_proc(ssh, board.pid)
             sample = {
-                "t": round(time.time() - started, 1),
+                "t": round(time.time() - soak_start, 1),
                 "pc_rss_kb": pc_rss(pc.proc.pid),
                 "board_rss_kb": bp["rss_kb"],
                 "board_cpu": bp["cpu"],
@@ -194,23 +232,37 @@ def main():
                 "helper_rss_kb": helpers["rss_kb"],
                 "pc_out_fps": vs_pc.get("fps", 0),
                 "board_out_fps": vs_bd.get("fps", 0),
+                "pc_in_fps": round(pc_rates["decoded_fps"], 1),
+                "board_in_fps": round(bd_rates["decoded_fps"], 1),
+                "pc_in_dropped": pc_rates["dropped"],
+                "board_in_dropped": bd_rates["dropped"],
+                "pc_loss_pct": round(pc_rates["loss_pct"], 3),
+                "board_loss_pct": round(bd_rates["loss_pct"], 3),
                 "pc_lost": video_lost(p_stats),
                 "board_lost": video_lost(b_stats),
                 "candidate": p_stats.get("candidate_pair", {}),
             }
             samples.append(sample)
-            print("[%4.0fs] fps pc_out=%.0f board_out=%.0f helper=%d/%dMB "
-                  "lost=%d/%d" %
+            print("[%4.0fs] fps pc_out=%.0f board_out=%.0f "
+                  "in pc=%.1f board=%.1f helper=%d/%dMB "
+                  "lost=%d/%d loss=%.2f%%/%.2f%%" %
                   (sample["t"], sample["pc_out_fps"], sample["board_out_fps"],
+                   sample["pc_in_fps"], sample["board_in_fps"],
                    helpers["count"], helpers["rss_kb"] // 1024,
-                   sample["pc_lost"], sample["board_lost"]), flush=True)
+                   sample["pc_lost"], sample["board_lost"],
+                   sample["pc_loss_pct"], sample["board_loss_pct"]),
+                  flush=True)
 
         tail = samples[len(samples) // 2:] or samples
         tail = [s for s in tail if s["t"] >= samples[-1]["t"] - 600] or tail
         fps_med = {
             "pc_out": statistics.median([s["pc_out_fps"] for s in tail]),
             "board_out": statistics.median([s["board_out_fps"] for s in tail]),
+            "pc_in": statistics.median([s["pc_in_fps"] for s in tail]),
+            "board_in": statistics.median([s["board_in_fps"] for s in tail]),
         }
+        loss_max = max([max(s["pc_loss_pct"], s["board_loss_pct"])
+                        for s in samples] or [0.0])
         base = next((s["helper_rss_kb"] for s in samples if s["t"] >= 120),
                     samples[0]["helper_rss_kb"])
         growth = samples[-1]["helper_rss_kb"] - base
@@ -220,15 +272,22 @@ def main():
                                      time.localtime(started)),
             "samples": samples,
             "tail_fps_median": fps_med,
+            "max_window_loss_pct": loss_max,
             "helper_rss_growth_kb": growth,
         }
         print("结束：末段 fps 中位数 pc_out=%.1f board_out=%.1f "
+              "pc_in=%.1f board_in=%.1f 最大窗口丢包=%.2f%% "
               "helper RSS 增长=%.0fMB" %
-              (fps_med["pc_out"], fps_med["board_out"], growth / 1024))
+              (fps_med["pc_out"], fps_med["board_out"], fps_med["pc_in"],
+               fps_med["board_in"], loss_max, growth / 1024))
 
         ok = True
-        if fps_med["pc_out"] < 20 or fps_med["board_out"] < 20:
+        if (fps_med["pc_out"] < 20 or fps_med["board_out"] < 20 or
+                fps_med["pc_in"] < 20 or fps_med["board_in"] < 20):
             print("FAIL: 末段 fps 低于 20"); ok = False
+        if loss_max > args.max_loss_pct:
+            print("FAIL: 窗口丢包率超过 %.1f%%" % args.max_loss_pct)
+            ok = False
         if growth > 50 * 1024:
             print("FAIL: helper RSS 增长超过 50MB"); ok = False
         if any(s["helper_count"] > 1 for s in samples):

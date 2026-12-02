@@ -33,8 +33,8 @@ SERVER = "120.79.210.6"
 PORT = 8888
 
 
-def env_text(transport):
-    return (
+def env_text(transport, prefer_codec=""):
+    text = (
         "WEBRTC_SERVER=%s\nWEBRTC_SERVER_PORT=%d\n"
         "WEBRTC_STUN=stun:stun.l.google.com:19302\n"
         "WEBRTC_TURN_SERVER=turn:120.79.210.6:3478\n"
@@ -42,6 +42,9 @@ def env_text(transport):
         "ICE_TRANSPORTS=%s\n"
         "WEBRTC_MIN_PORT=49152\nWEBRTC_MAX_PORT=65535\n"
         % (SERVER, PORT, transport))
+    if prefer_codec:
+        text += "WEBRTC_PREFER_CODEC=%s\n" % prefer_codec
+    return text
 
 
 def wait_event(client, event, pred=None, timeout=20):
@@ -85,6 +88,37 @@ def profile_supported(client, dev_id, w, h, fps):
                     and fps in size.get("fps", [])):
                 return True
     return False
+
+
+def capability_profiles(client, dev_id):
+    """返回设备所有 selectable 的 (w, h, fps, pixel_format)。"""
+    client.drain()
+    client.send("get_video_device_capabilities " + dev_id)
+    ev = wait_event(client, "video_device_capabilities", timeout=10)
+    if ev is None:
+        raise RuntimeError("get_video_device_capabilities 超时")
+    out = []
+    for fmt in ev.get("formats", []):
+        for size in fmt.get("sizes", []):
+            if not size.get("selectable"):
+                continue
+            for fps in size.get("fps", []):
+                out.append((int(size.get("width", 0)),
+                            int(size.get("height", 0)), int(fps),
+                            fmt.get("pixel_format", "")))
+    return sorted(set(out), key=lambda x: (x[0] * x[1], x[0], x[1], x[2]))
+
+
+def wait_render_resolution(client, channel, width, height, timeout):
+    """等待 render 通道实际尺寸稳定到目标值。"""
+    deadline = time.time() + timeout
+    last = {}
+    while time.time() < deadline:
+        last = render_info(client, channel)
+        if (last.get("width"), last.get("height")) == (width, height):
+            return last, True
+        time.sleep(0.2)
+    return last, False
 
 
 def apply_device_and_profile(client, dev_id, w, h, fps):
@@ -162,13 +196,24 @@ def audio_stats(client):
     return wait_event(client, "audio_stats", timeout=5) or {}
 
 
-def render_info(client, channel="remote"):
-    """查询对端视频在 SHM 通道里的实际分辨率。"""
-    client.drain()
-    client.send("get_video_render " + channel)
-    ev = wait_event(client, "video_render", timeout=10) or {}
-    return {"width": ev.get("width"), "height": ev.get("height"),
-            "name": ev.get("name")}
+def render_info(client, channel="remote", timeout=20.0):
+    """查询对端视频在 SHM 通道里的实际分辨率。
+
+    软解（PC H265）首帧可能比硬解（板卡）晚若干秒，固定 1s 查询会读到
+    width=0 的旧状态；这里轮询到首帧尺寸就绪或超时。"""
+    last = {"width": None, "height": None, "name": None}
+    deadline = time.time() + timeout
+    while True:
+        client.drain()
+        client.send("get_video_render " + channel)
+        ev = wait_event(client, "video_render", timeout=10) or {}
+        last = {"width": ev.get("width"), "height": ev.get("height"),
+                "name": ev.get("name")}
+        if last["width"] and last["height"]:
+            return last
+        if time.time() >= deadline:
+            return last
+        time.sleep(0.5)
 
 
 def assert_codec(stats, expected, side):
@@ -238,14 +283,31 @@ def main():
     ap.add_argument("--warmup", type=float, default=5.0)
     ap.add_argument("--window", type=float, default=10.0)
     ap.add_argument("--audio", action="store_true")
-    ap.add_argument("--expect-codec", choices=["any", "h264", "vp8", "vp9"],
+    ap.add_argument("--expect-codec",
+                    choices=["any", "h264", "h265", "vp8", "vp9"],
                     default="any")
+    ap.add_argument("--prefer-codec", choices=["", "h264", "h265"],
+                    default="")
+    ap.add_argument("--strict-render", action="store_true",
+                    help="等待并断言两端 render 分辨率等于请求档位")
+    ap.add_argument("--render-timeout", type=float, default=8.0)
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
+    # PC 编解码工厂只认进程环境 WEBRTC_VIDEO_CODEC，不读 .env 里的
+    # WEBRTC_PREFER_CODEC；H264 用 h264_sw 强制软件 H264。
+    if args.prefer_codec == "h264":
+        os.environ["WEBRTC_VIDEO_CODEC"] = "h264_sw"
+        board_codec = "h264_mpp"
+    elif args.prefer_codec == "h265":
+        os.environ["WEBRTC_VIDEO_CODEC"] = "auto"
+        board_codec = "auto"
+    else:
+        board_codec = os.environ.get("WC_VIDEO_CODEC", "auto")
+
     pc_env = "/tmp/wc_cross_pc.env"
     with open(pc_env, "w") as f:
-        f.write(env_text(args.transport))
+        f.write(env_text(args.transport, args.prefer_codec))
     harness.ENV = pc_env
     harness.LOG_DIR = "/tmp/wc_cross_pc_logs"
     os.makedirs(harness.LOG_DIR, exist_ok=True)
@@ -253,21 +315,23 @@ def main():
     ssh = Ssh()
     board_env = "/tmp/wc_cross_board.env"
     with open(board_env, "w") as f:
-        f.write(env_text(args.transport))
+        f.write(env_text(args.transport, args.prefer_codec))
     ssh.put(board_env, "/tmp/wc_cross_board.env")
     ssh.check("chmod 644 /tmp/wc_cross_board.env")
 
     pc = harness.Daemon("pc", "/tmp/wc_cross_pc.sock")
+    board_extra = {
+        "WEBRTC_CAPTURE_BACKEND": os.environ.get("WC_CAPTURE", "gst"),
+        "WEBRTC_GST_HELPER": "/home/elf/wc_app/mjpeg_gst_helper",
+        "WEBRTC_GST_DMABUF": os.environ.get("WC_GST_DMABUF", "1"),
+        "WEBRTC_REMOTE_DMABUF": os.environ.get("WC_REMOTE_DMABUF", "1"),
+        "WEBRTC_VIDEO_CODEC": board_codec,
+    }
+    if args.prefer_codec:
+        board_extra["WEBRTC_PREFER_CODEC"] = args.prefer_codec
     board = RemoteDaemon(
         "board", "/tmp/wc_cross_board.sock", "/tmp/wc_cross_board.env",
-        ssh=ssh,
-        extra_env={
-            "WEBRTC_CAPTURE_BACKEND": os.environ.get("WC_CAPTURE", "gst"),
-            "WEBRTC_GST_HELPER": "/home/elf/wc_app/mjpeg_gst_helper",
-            "WEBRTC_GST_DMABUF": os.environ.get("WC_GST_DMABUF", "1"),
-            "WEBRTC_REMOTE_DMABUF": os.environ.get("WC_REMOTE_DMABUF", "1"),
-            "WEBRTC_VIDEO_CODEC": os.environ.get("WC_VIDEO_CODEC", "auto"),
-        })
+        ssh=ssh, extra_env=board_extra)
     probe = RemoteProbe(ssh)
     results = []
     try:
@@ -306,11 +370,24 @@ def main():
             raise RuntimeError("board 未 connected")
         time.sleep(0.5)
 
-        profiles = []
-        for p in args.profiles.split(","):
-            wh, fps = p.split("@")
-            w, h = wh.split("x")
-            profiles.append((int(w), int(h), int(fps)))
+        if args.profiles == "all":
+            cap_profiles = capability_profiles(pc, pc_dev["id"])
+            seen = set()
+            profiles = []
+            for (w, h, fps, _fmt) in cap_profiles:
+                key = (w, h, fps)
+                if key in seen:
+                    continue
+                seen.add(key)
+                profiles.append(key)
+            print("ALL profiles: %s" %
+                  ", ".join("%dx%d@%d" % p for p in profiles), flush=True)
+        else:
+            profiles = []
+            for p in args.profiles.split(","):
+                wh, fps = p.split("@")
+                w, h = wh.split("x")
+                profiles.append((int(w), int(h), int(fps)))
         bitrates = [int(x) for x in args.bitrates.split(",")]
         framerates = [int(x) for x in args.framerates.split(",")]
 
@@ -334,19 +411,32 @@ def main():
                 start_video(pc, board)
                 video_on = True
             time.sleep(1.0)
-            pc_render = render_info(pc, "remote")
-            board_render = render_info(board, "remote")
-            render_ok = True
-            if (pc_render.get("width"), pc_render.get("height")) != (w, h):
-                render_ok = False
-                print("WARN board->PC 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
-                      % (pc_render.get("width"), pc_render.get("height"),
-                         w, h), flush=True)
-            if (board_render.get("width"), board_render.get("height")) != (w, h):
-                render_ok = False
-                print("WARN PC->board 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
-                      % (board_render.get("width"), board_render.get("height"),
-                         w, h), flush=True)
+            if args.strict_render:
+                pc_render, pc_ok = wait_render_resolution(
+                    pc, "remote", w, h, args.render_timeout)
+                board_render, board_ok = wait_render_resolution(
+                    board, "remote", w, h, args.render_timeout)
+                if not (pc_ok and board_ok):
+                    raise RuntimeError(
+                        "strict render 失败 %dx%d: board->PC=%sx%s "
+                        "PC->board=%sx%s" %
+                        (w, h, pc_render.get("width"), pc_render.get("height"),
+                         board_render.get("width"), board_render.get("height")))
+                render_ok = True
+            else:
+                pc_render = render_info(pc, "remote")
+                board_render = render_info(board, "remote")
+                render_ok = True
+                if (pc_render.get("width"), pc_render.get("height")) != (w, h):
+                    render_ok = False
+                    print("WARN board->PC 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
+                          % (pc_render.get("width"), pc_render.get("height"),
+                             w, h), flush=True)
+                if (board_render.get("width"), board_render.get("height")) != (w, h):
+                    render_ok = False
+                    print("WARN PC->board 实际 %sx%s，期望 %dx%d（可能被 QualityScaler 降档）"
+                          % (board_render.get("width"), board_render.get("height"),
+                             w, h), flush=True)
             for kbps in bitrates:
                 for fps in framerates:
                     set_rates(pc, kbps, fps)

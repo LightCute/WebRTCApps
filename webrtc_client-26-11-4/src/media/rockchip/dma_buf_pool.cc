@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #include "rtc_base/logging.h"
 
@@ -32,18 +33,34 @@ DmaBufPool::DmaBufPool() {
   }
 }
 
-DmaBufPool::~DmaBufPool() {
+DmaBufPool::~DmaBufPool() { Release(); }
+
+void DmaBufPool::Release() {
+  void* lib = dlopen("librga.so", RTLD_NOW | RTLD_GLOBAL);
+  auto fn_unmap = lib ? reinterpret_cast<int(*)(bo_t*)>(
+                            dlsym(lib, "c_RkRgaUnmap"))
+                      : nullptr;
+  auto fn_free = lib ? reinterpret_cast<int(*)(bo_t*)>(
+                           dlsym(lib, "c_RkRgaFree"))
+                     : nullptr;
   for (int i = 0; i < kNumSlots; ++i) {
-    if (slots_[i].ptr && slots_[i].ptr != MAP_FAILED) {
+    auto* bo = static_cast<bo_t*>(slots_[i].bo_handle);
+    if (bo != nullptr && fn_unmap != nullptr && fn_free != nullptr) {
+      fn_unmap(bo);
+      fn_free(bo);
+    } else if (slots_[i].ptr && slots_[i].ptr != MAP_FAILED) {
       munmap(slots_[i].ptr, slots_[i].size);
     }
+    delete bo;
     if (slots_[i].fd >= 0) {
       close(slots_[i].fd);
     }
+    slots_[i] = DmaBufSlot{};
   }
 }
 
 int DmaBufPool::Allocate(size_t frame_size) {
+  Release();
   // Try librga allocation first (handles ION/DRM/dma-heap transparently)
   void* lib = dlopen("librga.so", RTLD_NOW | RTLD_GLOBAL);
   if (!lib) {
@@ -60,8 +77,6 @@ int DmaBufPool::Allocate(size_t frame_size) {
         dlsym(lib, "c_RkRgaGetMmap"));
     auto fn_free = reinterpret_cast<int(*)(bo_t*)>(
         dlsym(lib, "c_RkRgaFree"));
-    auto fn_unmap = reinterpret_cast<int(*)(bo_t*)>(
-        dlsym(lib, "c_RkRgaUnmap"));
 
     if (fn_alloc && fn_get_fd && fn_mmap) {
       // bpp=12 for I420 packed (8 bits Y + 2 bits U + 2 bits V per pixel avg)
@@ -100,6 +115,7 @@ int DmaBufPool::Allocate(size_t frame_size) {
         slots_[i].fd = fd;
         slots_[i].ptr = bo.ptr;
         slots_[i].size = bo.size;
+        slots_[i].bo_handle = new bo_t(bo);
       }
 
       if (ok) {
@@ -109,20 +125,8 @@ int DmaBufPool::Allocate(size_t frame_size) {
         return 0;
       }
 
-      // Clean up partially-allocated slots
-      for (int j = kNumSlots - 1; j >= 0; --j) {
-        if (slots_[j].fd < 0) continue;
-        bo_t bo;
-        memset(&bo, 0, sizeof(bo));
-        bo.fd = slots_[j].fd;
-        bo.ptr = slots_[j].ptr;
-        bo.size = slots_[j].size;
-        fn_unmap(&bo);
-        fn_free(&bo);
-        close(slots_[j].fd);
-        slots_[j].fd = -1;
-        slots_[j].ptr = nullptr;
-      }
+      // Clean up partially-allocated slots, including librga bo handles.
+      Release();
       // Fall through to dma_heap
     }
   }

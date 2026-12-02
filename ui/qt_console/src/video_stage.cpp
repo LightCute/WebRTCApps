@@ -25,6 +25,11 @@ namespace {
 constexpr int kPipMargin = 16;
 constexpr int kOverlayMargin = 12;
 
+bool DiagEnabled() {
+  static const bool enabled = qEnvironmentVariableIsSet("WEBRTC_UI_VIDEO_DIAG");
+  return enabled;
+}
+
 QLabel* MakeOverlayLabel(const QString& text, const char* object_name,
                          QWidget* parent) {
   auto* label = new QLabel(text, parent);
@@ -298,9 +303,18 @@ void VideoStage::ApplySources() {
   }
   const bool active = remote_source_->isRunning() ||
                       local_source_->isRunning() ||
+                      remote_dma_source_->isRunning() ||
                       local_dma_source_->isRunning();
   // 有流时按 ~60fps 取帧；没有流时降到 5Hz，避免空转唤醒。
-  tick_timer_->setInterval(active ? 16 : 200);
+  const int interval = active ? 16 : 200;
+  if (DiagEnabled() && tick_timer_->interval() != interval) {
+    qInfo() << "VideoStage tick interval" << interval
+            << "remoteShm" << remote_source_->isRunning()
+            << "localShm" << local_source_->isRunning()
+            << "remoteDma" << remote_dma_source_->isRunning()
+            << "localDma" << local_dma_source_->isRunning();
+  }
+  tick_timer_->setInterval(interval);
 }
 
 void VideoStage::UpdateVisibility() {
@@ -534,6 +548,23 @@ void VideoStage::Tick() {
 
   // 状态条 4Hz 刷新即可，不参与 60fps 节拍。
   const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (DiagEnabled() && now - last_diag_ms_ >= 1000) {
+    last_diag_ms_ = now;
+    qInfo() << "VideoStage diag"
+            << "tick" << tick_timer_->interval()
+            << "remoteOn" << remote_on_
+            << "remoteActive" << remote_active
+            << "remoteDma" << !remote_dma_socket_.isEmpty()
+            << "remoteShmName" << remote_shm_name_
+            << "remoteShm" << remote_source_->isRunning()
+            << "remoteSrcFps" << remote_stats_.sourceFps
+            << "remoteDispFps" << remote_stats_.displayFps
+            << "remoteSkipped" << remote_stats_.skipped
+            << "remoteDrops" << remote_stats_.drops
+            << "remoteFrames" << remote_stats_.frames
+            << "localActive" << local_active
+            << "localDma" << !local_dma_socket_.isEmpty();
+  }
   if (now - last_overlay_ms_ >= 250) {
     last_overlay_ms_ = now;
     UpdateOverlayText();

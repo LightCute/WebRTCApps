@@ -113,6 +113,7 @@ class VideoStage : public QWidget {
   ChannelStats remote_stats_;
   ChannelStats local_stats_;
   qint64 last_overlay_ms_ = 0;
+  qint64 last_diag_ms_ = 0;
 };
 
 #endif  // QT_CONSOLE_VIDEO_STAGE_H_

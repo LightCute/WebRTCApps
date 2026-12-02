@@ -259,8 +259,13 @@ void ShmVideoChannel::WriteFrame(const Frame& frame) {
 
     last_width_.store(frame.head.width);
     last_height_.store(frame.head.height);
-    if (!first_frame_sent_) {
+    const bool layout_changed =
+        !first_frame_sent_ || last_cb_width_ != frame.head.width ||
+        last_cb_height_ != frame.head.height;
+    if (layout_changed) {
       first_frame_sent_ = true;
+      last_cb_width_ = frame.head.width;
+      last_cb_height_ = frame.head.height;
       if (first_frame_cb_) {
         first_frame_cb_(frame.head.width, frame.head.height);
       }

@@ -81,6 +81,19 @@ def main():
         a.wait("video_device", timeout=10)
         board.send("set_video_device %s" % board_dev)
         board.wait("video_device", timeout=10)
+        profile = os.environ.get("WC_H265_PROFILE", "")
+        want = None
+        if profile:
+            wh, pfps = profile.split("@")
+            pw, ph = [int(x) for x in wh.split("x")]
+            want = (pw, ph)
+            for d in (a, board):
+                d.send("set_video_profile %d %d %d" % (pw, ph, int(pfps)))
+                if d.wait("video_profile",
+                          lambda e: e.get("result") == "success",
+                          timeout=15) is None:
+                    fail("set_video_profile %s 失败" % profile)
+            print("profile", profile, flush=True)
 
         a.send("get_roster")
         a.wait("signal_client.roster",
@@ -124,6 +137,10 @@ def main():
         if decoded <= 0:
             fail("PC 没有解码帧（黑屏），dropped=%d，answer=%s" %
                  (dropped, answer.get("sdp", "")))
+        if want and not any(
+                s.get("frame_width") == want[0] and
+                s.get("frame_height") == want[1] for s in pc_in):
+            fail("PC inbound 分辨率不是 %dx%d: %s" % (want[0], want[1], pc_in))
 
         # 诊断：协商出来的 level 通常是对端 offer 与本地列表的较小值
         # （板卡旧版本 offer 93 → answer 93）。它必须能在 PC 工厂里精确匹配。

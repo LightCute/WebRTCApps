@@ -467,6 +467,16 @@ class VideoCanvasGL : public QOpenGLWidget,
     // Mesa 要求 plane offset 页对齐。
     for (int i = 1; i < 3; ++i) {
       if (f.plane_offsets[i] != 0 && (f.plane_offsets[i] % 4096) != 0) {
+        if (!dma_import_logged_[ch]) {
+          dma_import_logged_[ch] = true;
+          std::fprintf(stderr,
+                       "VideoCanvasGL[%s]: dma import disabled, "
+                       "plane offset not 4096-aligned: %dx%d "
+                       "off0=%d off1=%d off2=%d stride0=%d stride1=%d\n",
+                       ch == kLocal ? "local" : "remote", f.width, f.height,
+                       f.plane_offsets[0], f.plane_offsets[1],
+                       f.plane_offsets[2], f.strides[0], f.strides[1]);
+        }
         dma_import_disabled_[ch] = true;
         return false;
       }
@@ -529,7 +539,19 @@ class VideoCanvasGL : public QOpenGLWidget,
                 f.strides[2]);
       uv_swap_[ch] = false;
     }
-    if (!ok) dma_import_disabled_[ch] = true;
+    if (!ok) {
+      if (!dma_import_logged_[ch]) {
+        dma_import_logged_[ch] = true;
+        std::fprintf(stderr,
+                     "VideoCanvasGL[%s]: eglCreateImage failed for %dx%d "
+                     "fmt=%d off0=%d off1=%d off2=%d stride0=%d stride1=%d\n",
+                     ch == kLocal ? "local" : "remote", f.width, f.height,
+                     static_cast<int>(f.format), f.plane_offsets[0],
+                     f.plane_offsets[1], f.plane_offsets[2], f.strides[0],
+                     f.strides[1]);
+      }
+      dma_import_disabled_[ch] = true;
+    }
     return ok;
   }
 
@@ -727,6 +749,7 @@ class VideoCanvasGL : public QOpenGLWidget,
                                {EGL_NO_IMAGE_KHR, EGL_NO_IMAGE_KHR,
                                 EGL_NO_IMAGE_KHR}};
   bool dma_import_disabled_[2] = {false, false};
+  bool dma_import_logged_[2] = {false, false};
   bool uv_swap_[2] = {false, false};
   std::function<void()> pending_release_[2];
 

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -28,12 +29,16 @@ class RemoteDmaRelay {
   RemoteDmaRelay();
   ~RemoteDmaRelay();
   bool EnsureStarted(int width, int height);
+  void StopLocked();
   void ServerLoop();
 
+  mutable std::mutex state_mutex_;
   DmaBufPool pool_;
   bool started_ = false;
+  uint32_t generation_ = 0;
   int width_ = 0;
   int height_ = 0;
+  int ver_stride_ = 0;  // Y 平面按 4096 对齐后的 UV 偏移
   size_t frame_size_ = 0;
   std::string socket_path_;
   std::string ack_path_;
