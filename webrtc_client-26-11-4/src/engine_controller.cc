@@ -32,7 +32,8 @@ const char* const kCommands[] = {
     "get_ice_config",
     "video_on",                     "video_off",
     "set_bitrate <kbps>",           "set_framerate <fps>",
-    "set_degradation <mode>",       "get_video_status",
+    "set_degradation <mode>",       "set_pc_bitrate <min> <start> <max>",
+    "set_jitter_min_delay <ms>",    "get_video_status",
     "get_video_devices",            "set_video_device <id>",
     "get_video_device_capabilities <id>",
     "set_video_profile <w> <h> <fps>",
@@ -462,12 +463,31 @@ void EngineController::OnStats(const EngineStats& stats) {
     e["bytes_received"] = static_cast<Json::UInt64>(s.bytes_received);
     e["packets_lost"] = static_cast<Json::Int>(s.packets_lost);
     e["jitter"] = s.jitter;
+    e["jitter_ms"] = s.jitter * 1000.0;
     e["frames_per_second"] = s.frames_per_second;
     e["frame_width"] = static_cast<Json::UInt>(s.frame_width);
     e["frame_height"] = static_cast<Json::UInt>(s.frame_height);
     e["frames_decoded"] = static_cast<Json::UInt>(s.frames_decoded);
     e["frames_dropped"] = static_cast<Json::UInt>(s.frames_dropped);
     e["audio_level"] = s.audio_level;
+    e["frames_received"] = static_cast<Json::UInt>(s.frames_received);
+    e["key_frames_decoded"] = static_cast<Json::UInt>(s.key_frames_decoded);
+    e["jitter_buffer_delay_ms"] = s.jitter_buffer_delay_ms;
+    e["jitter_buffer_emitted_count"] =
+        static_cast<Json::UInt64>(s.jitter_buffer_emitted_count);
+    e["total_decode_time_ms"] = s.total_decode_time_ms;
+    e["total_processing_delay_ms"] = s.total_processing_delay_ms;
+    e["freeze_count"] = static_cast<Json::UInt>(s.freeze_count);
+    e["total_freezes_duration_ms"] = s.total_freezes_duration_ms;
+    e["nack_count"] = static_cast<Json::UInt>(s.nack_count);
+    e["pli_count"] = static_cast<Json::UInt>(s.pli_count);
+    e["fir_count"] = static_cast<Json::UInt>(s.fir_count);
+    e["retransmitted_packets_received"] =
+        static_cast<Json::UInt64>(s.retransmitted_packets_received);
+    e["jitter_buffer_flushes"] =
+        static_cast<Json::UInt64>(s.jitter_buffer_flushes);
+    e["packets_discarded"] = static_cast<Json::UInt64>(s.packets_discarded);
+    e["decoder_implementation"] = s.decoder_implementation;
     in.append(e);
   }
   v["inbound_rtp"] = in;
@@ -486,6 +506,13 @@ void EngineController::OnStats(const EngineStats& stats) {
     e["frame_width"] = static_cast<Json::UInt>(s.frame_width);
     e["frame_height"] = static_cast<Json::UInt>(s.frame_height);
     e["quality_limitation_reason"] = s.quality_limitation_reason;
+    e["frames_sent"] = static_cast<Json::UInt>(s.frames_sent);
+    e["total_encode_time_ms"] = s.total_encode_time_ms;
+    e["total_packet_send_delay_ms"] = s.total_packet_send_delay_ms;
+    e["retransmitted_packets_sent"] =
+        static_cast<Json::UInt64>(s.retransmitted_packets_sent);
+    e["fir_count"] = static_cast<Json::UInt>(s.fir_count);
+    e["pli_count"] = static_cast<Json::UInt>(s.pli_count);
     out.append(e);
   }
   v["outbound_rtp"] = out;
@@ -803,6 +830,11 @@ void EngineController::OnVideoState(const VideoState& state) {
   v["fps"] = state.encode_fps;
   v["bitrate_kbps"] = state.encode_bitrate_kbps;
   v["degradation"] = state.encode_degradation;
+  // 传输层实验参数（-1 = 默认/未设置）。
+  v["pc_bitrate_min_kbps"] = state.pc_bitrate_min_kbps;
+  v["pc_bitrate_start_kbps"] = state.pc_bitrate_start_kbps;
+  v["pc_bitrate_max_kbps"] = state.pc_bitrate_max_kbps;
+  v["jitter_min_delay_ms"] = state.jitter_min_delay_ms;
   Send(SerializeJson(v));
 }
 
@@ -823,6 +855,26 @@ void EngineController::OnVideoStats(const VideoStats& stats) {
   v["key_frames_encoded"] = static_cast<Json::UInt>(stats.key_frames_encoded);
   v["pli_count"] = static_cast<Json::UInt>(stats.pli_count);
   v["nack_count"] = static_cast<Json::UInt>(stats.nack_count);
+  // 接收侧（远端视频）诊断；累计值，测试侧做差分。
+  v["recv_width"] = stats.recv_width;
+  v["recv_height"] = stats.recv_height;
+  v["recv_fps"] = stats.recv_fps;
+  v["recv_jitter_ms"] = stats.recv_jitter_ms;
+  v["recv_jitter_buffer_delay_ms"] = stats.recv_jitter_buffer_delay_ms;
+  v["recv_jitter_buffer_emitted_count"] =
+      static_cast<Json::UInt64>(stats.recv_jitter_buffer_emitted_count);
+  v["recv_total_decode_time_ms"] = stats.recv_total_decode_time_ms;
+  v["recv_total_processing_delay_ms"] = stats.recv_total_processing_delay_ms;
+  v["recv_frames_decoded"] =
+      static_cast<Json::UInt>(stats.recv_frames_decoded);
+  v["recv_frames_dropped"] =
+      static_cast<Json::UInt>(stats.recv_frames_dropped);
+  v["recv_freeze_count"] =
+      static_cast<Json::UInt>(stats.recv_freeze_count);
+  v["recv_nack_count"] = static_cast<Json::UInt>(stats.recv_nack_count);
+  v["recv_pli_count"] = static_cast<Json::UInt>(stats.recv_pli_count);
+  v["recv_retransmitted_packets"] =
+      static_cast<Json::UInt64>(stats.recv_retransmitted_packets);
   Send(SerializeJson(v));
 }
 
@@ -1329,6 +1381,50 @@ void EngineController::Dispatch(const std::vector<std::string>& args,
       return;
     }
     engine_->SetDegradation(mode);
+  } else if (cmd == "set_pc_bitrate") {
+    const int min_kbps = arg_int(1);
+    const int start_kbps = arg_int(2);
+    const int max_kbps = arg_int(3);
+    if (min_kbps < -1 || start_kbps < -1 || max_kbps < -1 ||
+        (min_kbps == 0 && start_kbps == 0 && max_kbps == 0)) {
+      ctx.Reject("usage",
+                 "usage: set_pc_bitrate <min_kbps> <start_kbps> <max_kbps>"
+                 " (-1 = unset)");
+      return;
+    }
+    if (min_kbps > 0 && start_kbps > 0 && min_kbps > start_kbps) {
+      ctx.Reject("usage", "min_kbps must be <= start_kbps");
+      return;
+    }
+    if (start_kbps > 0 && max_kbps > 0 && start_kbps > max_kbps) {
+      ctx.Reject("usage", "start_kbps must be <= max_kbps");
+      return;
+    }
+    if (min_kbps > 0 && max_kbps > 0 && min_kbps > max_kbps) {
+      ctx.Reject("usage", "min_kbps must be <= max_kbps");
+      return;
+    }
+    if (!engine_->is_connected() && engine_->peer_id() <= 0) {
+      ctx.Reject("not_in_call", "not in a call");
+      return;
+    }
+    if (!engine_->SetPcBitrate(min_kbps, start_kbps, max_kbps)) {
+      ctx.Reject("invalid_state", "SetBitrate failed");
+    }
+  } else if (cmd == "set_jitter_min_delay") {
+    const int delay_ms = arg_int(1);
+    if (delay_ms < -1 || delay_ms > 5000) {
+      ctx.Reject("usage",
+                 "usage: set_jitter_min_delay <ms> (-1 = default, 0..5000)");
+      return;
+    }
+    if (!engine_->is_connected() && engine_->peer_id() <= 0) {
+      ctx.Reject("not_in_call", "not in a call");
+      return;
+    }
+    if (!engine_->SetJitterBufferMinimumDelay(delay_ms)) {
+      ctx.Reject("no_remote_video", "no remote video receiver");
+    }
   } else if (cmd == "get_video_status") {
     engine_->GetVideoStatus();
   } else if (cmd == "get_video_devices") {

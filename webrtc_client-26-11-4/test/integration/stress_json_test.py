@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """后端 JSON 接口压力测试（与 stress_text_test.py 同源）。
 
-41 命令的 JSON 控制、全部确定性错误码、周期/一次性统计、风暴命令
+43 命令的 JSON 控制、全部确定性错误码、周期/一次性统计、风暴命令
 （视频抖动、bitrate 刷屏、100 条非法命令、双客户端定向回执、call/leave 循环）、
 name_taken/connect/quit。
 

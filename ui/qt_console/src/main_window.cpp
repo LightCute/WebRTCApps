@@ -870,6 +870,15 @@ QJsonObject MainWindow::BuildStateJson() const {
     target["drops"] = static_cast<double>(stats.drops);
     target["stale"] = stats.stale;
     target["staleMs"] = stats.staleMs;
+    target["frameAgeMs"] = stats.frameAgeMs;
+    target["e2eAgeMs"] = stats.e2eAgeMs;
+    target["captureToRecvMs"] = stats.captureToRecvMs;
+    target["jitterMs"] = stats.jitterMs;
+    target["decodeMs"] = stats.decodeMs;
+    target["shmMs"] = stats.shmMs;
+    target["pipelineMs"] = stats.pipelineMs;
+    target["uiWaitMs"] = stats.uiWaitMs;
+    target["frameId"] = static_cast<double>(stats.frameId);
     if (stats.width > 0) target["width"] = stats.width;
     if (stats.height > 0) target["height"] = stats.height;
     return target;

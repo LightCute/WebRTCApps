@@ -94,8 +94,8 @@ def main():
         checker.check("本地候选记录",
                       len(connection.get("localCandidates", [])) > 0,
                       str(len(connection.get("localCandidates", []))))
-        checker.check("接口清单 41 条",
-                      len(connection.get("commands", [])) == 41,
+        checker.check("接口清单 43 条",
+                      len(connection.get("commands", [])) == 43,
                       str(len(connection.get("commands", []))))
         checker.check("状态快照 schema",
                       st.get("schema") == 1)

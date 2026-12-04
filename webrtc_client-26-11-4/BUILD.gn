@@ -97,6 +97,11 @@ rtc_static_library("media_video") {
       "src/media/h265/ffmpeg_h265_encoder.cc",
       "src/media/h265/ffmpeg_h265_encoder.h",
       "src/media/h265/h265_format.h",
+      "src/media/nvidia/nvdec_decoder.cc",
+      "src/media/nvidia/nvdec_decoder.h",
+      "src/media/nvidia/nvenc_encoder.cc",
+      "src/media/nvidia/nvenc_encoder.h",
+      "src/media/nvidia/nvidia_adapters.h",
     ]
     all_dependent_configs += [ ":ffmpeg_h265_config" ]
   }

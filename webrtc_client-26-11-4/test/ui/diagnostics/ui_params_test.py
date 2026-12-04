@@ -58,8 +58,8 @@ def main():
         checker.check("音频参数时间戳",
                       st.get("audio", {}).get("paramsAtMs", 0) > 0,
                       str(st.get("audio", {}).get("paramsAtMs")))
-        checker.check("接口清单 41 条",
-                      len(st.get("connection", {}).get("commands", [])) == 41,
+        checker.check("接口清单 43 条",
+                      len(st.get("connection", {}).get("commands", [])) == 43,
                       str(len(st.get("connection", {}).get("commands", []))))
 
         st2 = ui.read_json(s2)

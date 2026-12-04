@@ -73,10 +73,17 @@ class CrossCluster:
             "ui_board", sock, board_env, ssh=self.ssh,
             extra_env={
                 "WEBRTC_CAPTURE_BACKEND": os.environ.get("WC_CAPTURE", "gst"),
-                "WEBRTC_GST_HELPER": "/home/elf/wc_app/mjpeg_gst_helper",
+                "WEBRTC_GST_HELPER": os.environ.get(
+                    "WC_BOARD_HELPER", "/home/elf/wc_app/mjpeg_gst_helper"),
                 "WEBRTC_GST_DMABUF": os.environ.get("WC_GST_DMABUF", "1"),
                 "WEBRTC_REMOTE_DMABUF": os.environ.get(
                     "WC_REMOTE_DMABUF", "1"),
+                "WEBRTC_VIDEO_CODEC": os.environ.get(
+                    "WC_VIDEO_CODEC", "auto"),
+                "WEBRTC_PREFER_CODEC": os.environ.get(
+                    "WC_PREFER_CODEC", ""),
+                "WEBRTC_HELPER_DIAG": os.environ.get(
+                    "WC_HELPER_DIAG", "0"),
             })
         self.board.start()
         return self

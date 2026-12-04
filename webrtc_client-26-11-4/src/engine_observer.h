@@ -85,6 +85,22 @@ struct EngineStats {
     uint32_t frames_decoded = 0;    // 已解码帧数（仅视频）
     uint32_t frames_dropped = 0;    // 已丢弃帧数（解码端扛不住的信号，仅视频）
     double audio_level = 0.0;       // 接收音频电平（仅音频）
+    // 传输/抖动/解码诊断（仅视频；累计值，测试侧做差分）。
+    uint32_t frames_received = 0;         // 已收完整帧数
+    uint32_t key_frames_decoded = 0;      // 已解码关键帧数
+    double jitter_buffer_delay_ms = 0.0;  // 累计 jitter buffer 停留时间
+    uint64_t jitter_buffer_emitted_count = 0;  // jitter buffer 输出帧数
+    double total_decode_time_ms = 0.0;    // 累计解码耗时
+    double total_processing_delay_ms = 0.0;  // 累计处理延迟（含 jitter buffer）
+    uint32_t freeze_count = 0;            // 播放冻结次数
+    double total_freezes_duration_ms = 0.0;
+    uint32_t nack_count = 0;              // 本端发出的 NACK 数
+    uint32_t pli_count = 0;               // 本端发出的 PLI 数
+    uint32_t fir_count = 0;               // 本端发出的 FIR 数
+    uint64_t retransmitted_packets_received = 0;  // 收到的 RTX 包数
+    uint64_t jitter_buffer_flushes = 0;
+    uint64_t packets_discarded = 0;
+    std::string decoder_implementation;
   };
 
   // 本端「发送」的一路媒体流（来自 RTCInboundRtpStreamStats）。
@@ -100,6 +116,13 @@ struct EngineStats {
     uint32_t frame_width = 0;       // 发送视频宽度（仅视频）
     uint32_t frame_height = 0;      // 发送视频高度（仅视频）
     std::string quality_limitation_reason;  // 视频质量受限原因：none/cpu/bandwidth/other（空=不适用）
+    // 发送/重传诊断（仅视频；累计值）。
+    uint32_t frames_sent = 0;
+    double total_encode_time_ms = 0.0;
+    double total_packet_send_delay_ms = 0.0;
+    uint64_t retransmitted_packets_sent = 0;
+    uint32_t fir_count = 0;
+    uint32_t pli_count = 0;
   };
 
   // 对端「报告回来」的接收质量（来自 RTCRemoteInboundRtpStreamStats：我们发的流在对方那边的表现）。
@@ -140,6 +163,22 @@ struct VideoStats {
   uint32_t key_frames_encoded = 0;      // 已编码关键帧数
   uint32_t pli_count = 0;               // 对端请求关键帧次数（PLI）
   uint32_t nack_count = 0;              // 对端 NACK 次数
+
+  // 接收侧（远端视频）诊断；累计值，测试脚本按周期差分。
+  int recv_width = 0;
+  int recv_height = 0;
+  double recv_fps = 0.0;
+  double recv_jitter_ms = 0.0;
+  double recv_jitter_buffer_delay_ms = 0.0;
+  uint64_t recv_jitter_buffer_emitted_count = 0;
+  double recv_total_decode_time_ms = 0.0;
+  double recv_total_processing_delay_ms = 0.0;
+  uint32_t recv_frames_decoded = 0;
+  uint32_t recv_frames_dropped = 0;
+  uint32_t recv_freeze_count = 0;
+  uint32_t recv_nack_count = 0;
+  uint32_t recv_pli_count = 0;
+  uint64_t recv_retransmitted_packets = 0;
 };
 
 // 视频完整状态快照（get_video_status / 设备或档位变化后回显）。
@@ -159,6 +198,11 @@ struct VideoState {
   int encode_fps = 0;
   int encode_bitrate_kbps = 0;       // 0 = 不设上限
   std::string encode_degradation;    // maintain_resolution / maintain_framerate / balanced
+  // 传输层实验参数（-1 = 未设置/默认）。
+  int pc_bitrate_min_kbps = -1;
+  int pc_bitrate_start_kbps = -1;
+  int pc_bitrate_max_kbps = -1;
+  int jitter_min_delay_ms = -1;
 };
 
 // 音频完整状态快照（get_audio_status 回显 / 开关后推送）。

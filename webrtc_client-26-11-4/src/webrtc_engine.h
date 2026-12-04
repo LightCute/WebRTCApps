@@ -91,6 +91,12 @@ class webrtc_engine : public SignalingClientObserver,
   void SetBitrate(int max_kbps);
   void SetFramerate(int fps);
   void SetDegradation(const std::string& mode);
+  // 传输层实验参数（通话中）：
+  // - SetPcBitrate 约束本端发送方向 BWE 的 min/start/max，-1 = 不设置；
+  // - SetJitterBufferMinimumDelay 设置本端远端视频接收器的最小缓冲延迟，
+  //   -1 = 恢复默认，0..5000ms。
+  bool SetPcBitrate(int min_kbps, int start_kbps, int max_kbps);
+  bool SetJitterBufferMinimumDelay(int delay_ms);
   // 回读当前视频参数（供前端回显）。
   void GetVideoStatus();
   // 视频设备：枚举 / 选择（空闲记住、通话中立即切换，不重协商）。
@@ -300,6 +306,9 @@ class webrtc_engine : public SignalingClientObserver,
   bool SendDataChannelMessageImpl(const std::string& message);
   void CreateOffer();
   void CreateAnswer();
+  // 在 SDP 协商前把视频 transceiver 的 Absolute Capture Time 扩展打开，
+  // 供 PC 侧恢复每帧采集 NTP（不依赖 RTCP SR）。
+  void EnableAbsoluteCaptureTimeForVideo();
   void CreateOfferIceRestart();   // 同 PC 上 ICE 重启（复用旧候选，新 ufrag）
   void ReconnectImpl();           // reconnect 命令的 signaling 线程实现
   void ReleasePeerConnection();   // 只拆 PC/DC，保留 factory 与通话身份
@@ -322,6 +331,8 @@ class webrtc_engine : public SignalingClientObserver,
   void SetBitrateImpl(int max_kbps);
   void SetFramerateImpl(int fps);
   void SetDegradationImpl(const std::string& mode);
+  bool SetPcBitrateImpl(int min_kbps, int start_kbps, int max_kbps);
+  bool SetJitterBufferMinimumDelayImpl(int delay_ms);
   void GetVideoStatusImpl();
   void GetVideoDevicesImpl();
   bool SetVideoDeviceImpl(const std::string& id);
@@ -442,6 +453,10 @@ class webrtc_engine : public SignalingClientObserver,
   int video_fps_ = 30;
   int video_bitrate_kbps_ = 0;   // 0 = 不设上限
   std::string video_degradation_ = "balanced";
+  int pc_bitrate_min_kbps_ = -1;
+  int pc_bitrate_start_kbps_ = -1;
+  int pc_bitrate_max_kbps_ = -1;
+  int jitter_min_delay_ms_ = -1;
   // 视频设备：pending 用于下次建源，current 反映当前实际设备
   std::string pending_device_id_;
   std::string current_device_id_;

@@ -60,6 +60,7 @@ static struct {
   // rk_venc_cfg.h
   MPP_RET (*enc_cfg_init)(MppEncCfg*);
   MPP_RET (*enc_cfg_set_s32)(MppEncCfg, const char*, RK_S32);
+  MPP_RET (*enc_cfg_set_u32)(MppEncCfg, const char*, RK_U32);
   MPP_RET (*enc_cfg_deinit)(MppEncCfg);
 
   // mpp_packet.h
@@ -124,6 +125,7 @@ bool MppLibLoad() {
   LOAD(buffer_import_with_tag);
   LOAD(enc_cfg_init);
   LOAD(enc_cfg_set_s32);
+  LOAD(enc_cfg_set_u32);
   LOAD(enc_cfg_deinit);
   LOAD(packet_init);
   LOAD(packet_init_with_buffer);
@@ -214,6 +216,10 @@ MPP_RET mpp_enc_cfg_init(MppEncCfg* cfg) {
 
 MPP_RET mpp_enc_cfg_set_s32(MppEncCfg cfg, const char* name, RK_S32 val) {
   return mpp.enc_cfg_set_s32(cfg, name, val);
+}
+
+MPP_RET mpp_enc_cfg_set_u32(MppEncCfg cfg, const char* name, RK_U32 val) {
+  return mpp.enc_cfg_set_u32(cfg, name, val);
 }
 
 MPP_RET mpp_enc_cfg_deinit(MppEncCfg cfg) {

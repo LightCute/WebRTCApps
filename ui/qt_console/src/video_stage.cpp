@@ -13,6 +13,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <chrono>
 #include <QDebug>
 
 #include "shm_video_source.h"
@@ -473,6 +474,49 @@ void VideoStage::Tick() {
       VideoFrameData frame;
       if (remote_source_->TakeLatestFrame(&frame, &sample)) {
         canvas_->SetFrame(VideoCanvas::kRemote, frame);
+        const auto now_ms = std::chrono::duration_cast<
+            std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto delta = [](qint64 later, qint64 earlier) {
+          return static_cast<int>(std::max<qint64>(0, later - earlier));
+        };
+        if (frame.write_time_ms > 0) {
+          remote_stats_.frameAgeMs =
+              delta(now_ms, static_cast<qint64>(frame.write_time_ms));
+          remote_stats_.uiWaitMs = remote_stats_.frameAgeMs;
+        }
+        remote_stats_.frameId = frame.frame_id;
+        if (frame.recv_first_ms > 0) {
+          remote_stats_.pipelineMs =
+              delta(now_ms, static_cast<qint64>(frame.recv_first_ms));
+        }
+        if (frame.recv_last_ms > 0 && frame.decode_start_ms > 0) {
+          remote_stats_.jitterMs =
+              delta(static_cast<qint64>(frame.decode_start_ms),
+                    static_cast<qint64>(frame.recv_last_ms));
+        }
+        if (frame.decode_start_ms > 0 && frame.decode_finish_ms > 0) {
+          remote_stats_.decodeMs =
+              delta(static_cast<qint64>(frame.decode_finish_ms),
+                    static_cast<qint64>(frame.decode_start_ms));
+        }
+        if (frame.decode_finish_ms > 0 && frame.write_time_ms > 0) {
+          remote_stats_.shmMs =
+              delta(static_cast<qint64>(frame.write_time_ms),
+                    static_cast<qint64>(frame.decode_finish_ms));
+        }
+        if (frame.ntp_time_ms > 0) {
+          constexpr qint64 kNtpToUnixMs = 2208988800000LL;
+          const qint64 unix_capture = frame.ntp_time_ms - kNtpToUnixMs;
+          const qint64 unix_now = QDateTime::currentMSecsSinceEpoch();
+          remote_stats_.e2eAgeMs =
+              static_cast<int>(std::max<qint64>(0, unix_now - unix_capture));
+          if (remote_stats_.pipelineMs > 0) {
+            remote_stats_.captureToRecvMs =
+                std::max(0, remote_stats_.e2eAgeMs -
+                                remote_stats_.pipelineMs);
+          }
+        }
       }
       canvas_->SetStale(VideoCanvas::kRemote, sample.stale, sample.stale_ms);
       remote_stats_.attached = sample.width > 0;
@@ -559,6 +603,9 @@ void VideoStage::Tick() {
             << "remoteShm" << remote_source_->isRunning()
             << "remoteSrcFps" << remote_stats_.sourceFps
             << "remoteDispFps" << remote_stats_.displayFps
+            << "remoteFrameAgeMs" << remote_stats_.frameAgeMs
+            << "remoteE2eAgeMs" << remote_stats_.e2eAgeMs
+            << "remoteFrameId" << remote_stats_.frameId
             << "remoteSkipped" << remote_stats_.skipped
             << "remoteDrops" << remote_stats_.drops
             << "remoteFrames" << remote_stats_.frames

@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -83,7 +84,54 @@ struct State {
   int dma_client_fds[kMaxDmaConsumers] = {-1, -1, -1, -1};
   int dma_consumer_ids[kMaxDmaConsumers] = {-1, -1, -1, -1};
   uint64_t dropped = 0;
+
+  // helper 侧诊断（WEBRTC_HELPER_DIAG=1 时每秒打印）。
+  int64_t last_cb_us = 0;
+  int64_t stat_start_us = 0;
+  int64_t stat_frames = 0;
+  int64_t stat_dropped = 0;
+  int64_t max_cb_gap_us = 0;
+  int64_t max_pull_us = 0;
+  int64_t max_rga_us = 0;
+  int64_t sum_rga_us = 0;
+  int64_t max_age_us = 0;
+  int64_t max_write_us = 0;
 };
+
+void ReportHelperStats(State* s, int64_t now_us) {
+  if (s->stat_start_us == 0) s->stat_start_us = now_us;
+  if (now_us - s->stat_start_us < 1000000) return;
+  const bool diag = std::getenv("WEBRTC_HELPER_DIAG") != nullptr;
+  if (diag) {
+    const double sec = (now_us - s->stat_start_us) / 1000000.0;
+    const double fps = sec > 0 ? s->stat_frames / sec : 0.0;
+    const double rga_avg = s->stat_frames > 0
+                               ? static_cast<double>(s->sum_rga_us) /
+                                     s->stat_frames
+                               : 0.0;
+    std::fprintf(
+        stderr,
+        "helper-diag: fps=%.1f cb_gap_max=%lldus pull_max=%lldus "
+        "rga_avg=%.0fus rga_max=%lldus age_max=%lldus write_max=%lldus "
+        "dropped=%lld\n",
+        fps, static_cast<long long>(s->max_cb_gap_us),
+        static_cast<long long>(s->max_pull_us), rga_avg,
+        static_cast<long long>(s->max_rga_us),
+        static_cast<long long>(s->max_age_us),
+        static_cast<long long>(s->max_write_us),
+        static_cast<long long>(s->stat_dropped));
+    std::fflush(stderr);
+  }
+  s->stat_start_us = now_us;
+  s->stat_frames = 0;
+  s->stat_dropped = 0;
+  s->max_cb_gap_us = 0;
+  s->max_pull_us = 0;
+  s->max_rga_us = 0;
+  s->sum_rga_us = 0;
+  s->max_age_us = 0;
+  s->max_write_us = 0;
+}
 
 bool ParseArgs(int argc, char** argv, Options* o) {
   for (int i = 1; i < argc; ++i) {
@@ -370,7 +418,16 @@ gboolean BusCall(GstBus*, GstMessage* msg, gpointer user_data) {
 
 GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   State* s = static_cast<State*>(user_data);
+  const int64_t t_cb = g_get_monotonic_time();
+  if (s->last_cb_us > 0) {
+    s->max_cb_gap_us =
+        std::max(s->max_cb_gap_us, t_cb - s->last_cb_us);
+  }
+  s->last_cb_us = t_cb;
+  const int64_t pull_t0 = g_get_monotonic_time();
   GstSample* sample = gst_app_sink_pull_sample(sink);
+  s->max_pull_us = std::max(s->max_pull_us,
+                            g_get_monotonic_time() - pull_t0);
   if (!sample) return GST_FLOW_EOS;
 
   GstCaps* caps = gst_sample_get_caps(sample);
@@ -387,6 +444,14 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   }
 
   GstBuffer* buf = gst_sample_get_buffer(sample);
+  const GstClockTime pts = GST_BUFFER_PTS(buf);
+  if (GST_CLOCK_TIME_IS_VALID(pts)) {
+    const int64_t age_us = t_cb - static_cast<int64_t>(pts / 1000);
+    // PTS 可能是 pipeline running-time（从 0 开始），过大就忽略。
+    if (age_us >= 0 && age_us < 10 * 1000 * 1000) {
+      s->max_age_us = std::max(s->max_age_us, age_us);
+    }
+  }
   const int w = GST_VIDEO_INFO_WIDTH(&info);
   const int h = GST_VIDEO_INFO_HEIGHT(&info);
   const int stride = GST_VIDEO_INFO_PLANE_STRIDE(&info, 0);
@@ -397,10 +462,17 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   const size_t uv_size = static_cast<size_t>(stride_uv) * h;
 
   const uint32_t slot = s->frames % s->opt.slots;
-  if (s->opt.dma && s->ack && !DmaCanWrite(s->ack, slot)) {
-    s->dropped++;
-    gst_sample_unref(sample);
-    return GST_FLOW_OK;
+  if (s->opt.dma && s->ack) {
+    const int64_t wait_t0 = g_get_monotonic_time();
+    const bool can_write = DmaCanWrite(s->ack, static_cast<int>(slot));
+    s->max_write_us = std::max(s->max_write_us,
+                               g_get_monotonic_time() - wait_t0);
+    if (!can_write) {
+      s->dropped++;
+      s->stat_dropped++;
+      gst_sample_unref(sample);
+      return GST_FLOW_OK;
+    }
   }
   const size_t off = kGstSlotAreaOffset + slot * s->slot_size;
   auto* hdr = reinterpret_cast<GstShmSlotHeader*>(s->shm + off);
@@ -442,13 +514,15 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
     dst.sync_mode = (s->opt.dma && s->dma_pool) ? 0 : 1;
     const int64_t rga_t0 = g_get_monotonic_time();
     const int rga_ret = c_RkRgaBlit(&src, &dst, nullptr);
+    const int64_t rga_us = g_get_monotonic_time() - rga_t0;
     static uint64_t rga_n = 0;
     if (rga_n++ == 0) {
       std::fprintf(stderr, "helper: first rga ret=%d dt=%lldus dma=%d\n",
-                   rga_ret, (long long)(g_get_monotonic_time() - rga_t0),
-                   s->opt.dma ? 1 : 0);
+                   rga_ret, (long long)rga_us, s->opt.dma ? 1 : 0);
     }
     if (rga_ret == 0) {
+      s->max_rga_us = std::max(s->max_rga_us, rga_us);
+      s->sum_rga_us += rga_us;
       if (s->opt.dma && s->dma_pool) {
         fmt = static_cast<uint32_t>(GstPixelFormat::kNV12DmaBuf);
         size = s->dma_frame_size;
@@ -467,11 +541,18 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
       hdr->reserved = (s->opt.dma && s->dma_pool) ? slot : 0;
       std::atomic_thread_fence(std::memory_order_seq_cst);
       hdr->seq = seq + 1;
-      if (s->opt.dma && s->ack) DmaFinishWrite(s->ack, slot, seq + 1);
+      if (s->opt.dma && s->ack) {
+        const int64_t fin_t0 = g_get_monotonic_time();
+        DmaFinishWrite(s->ack, slot, seq + 1);
+        s->max_write_us = std::max(s->max_write_us,
+                                   g_get_monotonic_time() - fin_t0);
+      }
       s->seq++;
       s->frames++;
+      s->stat_frames++;
       gst_buffer_unmap(buf, &map);
       gst_sample_unref(sample);
+      ReportHelperStats(s, t_cb);
       if (s->opt.num_frames > 0 &&
           s->frames >= static_cast<uint64_t>(s->opt.num_frames)) {
         g_main_loop_quit(s->loop);
@@ -510,6 +591,8 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   hdr->seq = seq + 1;
   s->seq++;
   s->frames++;
+  s->stat_frames++;
+  ReportHelperStats(s, t_cb);
 
   gst_buffer_unmap(buf, &map);
   gst_sample_unref(sample);

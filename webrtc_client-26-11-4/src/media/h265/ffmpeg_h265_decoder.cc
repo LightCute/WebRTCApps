@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 #include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
@@ -144,7 +145,8 @@ bool FfmpegH265Decoder::EmitFrame(const webrtc::EncodedImage& input_image,
           .set_timestamp_us(webrtc::TimeMicros())
           .build();
   if (callback_ != nullptr) {
-    callback_->Decoded(decoded, render_time_ms);
+    // render_time_ms 不是 decode time；让 generic_decoder 自行计算。
+    callback_->Decoded(decoded, std::nullopt, std::nullopt);
   }
   return true;
 }

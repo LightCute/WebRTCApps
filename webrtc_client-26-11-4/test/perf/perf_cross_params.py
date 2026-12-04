@@ -241,7 +241,19 @@ def snapshot(client):
                     "kind", "codec", "ssrc", "width", "height", "fps",
                     "packets_received", "packets_sent", "bytes_received",
                     "bytes_sent", "packets_lost", "jitter_ms",
-                    "frames_decoded", "frames_dropped", "audio_level")})
+                    "frames_decoded", "frames_dropped", "audio_level",
+                    "frames_received", "key_frames_decoded",
+                    "jitter_buffer_delay_ms",
+                    "jitter_buffer_emitted_count",
+                    "total_decode_time_ms", "total_processing_delay_ms",
+                    "freeze_count", "total_freezes_duration_ms",
+                    "nack_count", "pli_count", "fir_count",
+                    "retransmitted_packets_received",
+                    "retransmitted_packets_sent",
+                    "jitter_buffer_flushes", "packets_discarded",
+                    "frames_sent", "total_encode_time_ms",
+                    "total_packet_send_delay_ms",
+                    "decoder_implementation")})
     out["candidate_pair"] = ev.get("candidate_pair", {})
     return out
 

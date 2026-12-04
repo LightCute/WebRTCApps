@@ -151,11 +151,18 @@ def run_mode(args):
         remote_shot = ""
         if args.screenshot:
             remote_shot = "/tmp/wc_remote_dma_%s.png" % mode
-        script = ["wait %d" % int((args.hold + 30) * 1000)]
+        switches = parse_profiles(args.switch_profiles)
+        # 切档本身要占时间；UI 脚本必须活得比“切档 + hold”更久，
+        # 否则 stress 轮次会在采样结束前自己 exit，表现为 displayFps=0。
+        switch_budget_s = (len(switches) * max(1, args.switch_rounds) *
+                           max(1.0, args.render_timeout * 0.5))
+        script = ["wait %d" %
+                  int((args.hold + 30 + switch_budget_s) * 1000)]
         if remote_shot:
             script.append("screenshot " + remote_shot)
         script.append("exit 0")
-        ui.start(script, exit_after_ms=int((args.hold + 90) * 1000))
+        ui.start(script, exit_after_ms=int(
+            (args.hold + 90 + switch_budget_s) * 1000))
 
         remote_stats, render = wait_remote_frames(
             ui, timeout=max(25, args.startup_timeout))
@@ -163,7 +170,6 @@ def run_mode(args):
             raise RuntimeError("UI 未收到远端帧: %s" % (render,))
         time.sleep(1)
 
-        switches = parse_profiles(args.switch_profiles)
         for round_idx in range(max(1, args.switch_rounds)):
             for (sw, sh, sfps) in switches:
                 pc.send("set_video_profile %d %d %d" % (sw, sh, sfps))

@@ -1771,6 +1771,26 @@ void webrtc_engine::SetDegradation(const std::string& mode) {
   signaling_thread_->BlockingCall([&] { SetDegradationImpl(mode); });
 }
 
+bool webrtc_engine::SetPcBitrate(int min_kbps, int start_kbps, int max_kbps) {
+  if (!signaling_thread_) return false;
+  if (signaling_thread_->IsCurrent())
+    return SetPcBitrateImpl(min_kbps, start_kbps, max_kbps);
+  bool ok = false;
+  signaling_thread_->BlockingCall(
+      [&] { ok = SetPcBitrateImpl(min_kbps, start_kbps, max_kbps); });
+  return ok;
+}
+
+bool webrtc_engine::SetJitterBufferMinimumDelay(int delay_ms) {
+  if (!signaling_thread_) return false;
+  if (signaling_thread_->IsCurrent())
+    return SetJitterBufferMinimumDelayImpl(delay_ms);
+  bool ok = false;
+  signaling_thread_->BlockingCall(
+      [&] { ok = SetJitterBufferMinimumDelayImpl(delay_ms); });
+  return ok;
+}
+
 void webrtc_engine::GetVideoStatus() {
   if (!signaling_thread_) return;
   if (signaling_thread_->IsCurrent()) { GetVideoStatusImpl(); return; }
@@ -2011,6 +2031,35 @@ void webrtc_engine::VideoStatsCollector::OnStatsDelivered(
           stats.quality_limitation = *s->quality_limitation_reason;
         if (s->pli_count) stats.pli_count = *s->pli_count;
         if (s->nack_count) stats.nack_count = *s->nack_count;
+        break;
+      }
+    }
+    for (const auto* s : report->GetStatsOfType<RTCInboundRtpStreamStats>()) {
+      if (s->kind && *s->kind == "video") {
+        if (s->frame_width) stats.recv_width = static_cast<int>(*s->frame_width);
+        if (s->frame_height)
+          stats.recv_height = static_cast<int>(*s->frame_height);
+        if (s->frames_per_second) stats.recv_fps = *s->frames_per_second;
+        if (s->jitter) stats.recv_jitter_ms = *s->jitter * 1000.0;
+        if (s->jitter_buffer_delay)
+          stats.recv_jitter_buffer_delay_ms =
+              *s->jitter_buffer_delay * 1000.0;
+        if (s->jitter_buffer_emitted_count)
+          stats.recv_jitter_buffer_emitted_count =
+              *s->jitter_buffer_emitted_count;
+        if (s->total_decode_time)
+          stats.recv_total_decode_time_ms = *s->total_decode_time * 1000.0;
+        if (s->total_processing_delay)
+          stats.recv_total_processing_delay_ms =
+              *s->total_processing_delay * 1000.0;
+        if (s->frames_decoded) stats.recv_frames_decoded = *s->frames_decoded;
+        if (s->frames_dropped) stats.recv_frames_dropped = *s->frames_dropped;
+        if (s->freeze_count) stats.recv_freeze_count = *s->freeze_count;
+        if (s->nack_count) stats.recv_nack_count = *s->nack_count;
+        if (s->pli_count) stats.recv_pli_count = *s->pli_count;
+        if (s->retransmitted_packets_received)
+          stats.recv_retransmitted_packets =
+              *s->retransmitted_packets_received;
         break;
       }
     }
@@ -2381,6 +2430,47 @@ void webrtc_engine::SetDegradationImpl(const std::string& mode) {
   GetVideoStatusImpl();
 }
 
+bool webrtc_engine::SetPcBitrateImpl(int min_kbps, int start_kbps,
+                                     int max_kbps) {
+  if (!peer_connection_) return false;
+  // -1 / 0 = 该项不设置。
+  BitrateSettings settings;
+  if (min_kbps > 0) settings.min_bitrate_bps = min_kbps * 1000;
+  if (start_kbps > 0) settings.start_bitrate_bps = start_kbps * 1000;
+  if (max_kbps > 0) settings.max_bitrate_bps = max_kbps * 1000;
+  const RTCError err = peer_connection_->SetBitrate(settings);
+  if (!err.ok()) {
+    RTC_LOG(LS_WARNING) << "SetPcBitrate failed: " << err.message();
+    return false;
+  }
+  pc_bitrate_min_kbps_ = min_kbps;
+  pc_bitrate_start_kbps_ = start_kbps;
+  pc_bitrate_max_kbps_ = max_kbps;
+  RTC_LOG(LS_INFO) << "SetPcBitrate min=" << min_kbps
+                   << " start=" << start_kbps << " max=" << max_kbps;
+  GetVideoStatusImpl();
+  return true;
+}
+
+bool webrtc_engine::SetJitterBufferMinimumDelayImpl(int delay_ms) {
+  if (!peer_connection_) return false;
+  if (delay_ms < -1 || delay_ms > 5000) return false;
+  std::optional<double> delay;
+  if (delay_ms >= 0) delay = delay_ms / 1000.0;
+  int receivers = 0;
+  for (const auto& receiver : peer_connection_->GetReceivers()) {
+    if (receiver->media_type() != MediaType::VIDEO) continue;
+    receiver->SetJitterBufferMinimumDelay(delay);
+    ++receivers;
+  }
+  if (receivers == 0) return false;
+  jitter_min_delay_ms_ = delay_ms;
+  RTC_LOG(LS_INFO) << "SetJitterBufferMinimumDelay ms=" << delay_ms
+                   << " receivers=" << receivers;
+  GetVideoStatusImpl();
+  return true;
+}
+
 void webrtc_engine::GetVideoStatusImpl() {
   if (!engine_observer_) {
     return;
@@ -2398,6 +2488,10 @@ void webrtc_engine::GetVideoStatusImpl() {
   state.encode_fps = video_fps_;
   state.encode_bitrate_kbps = video_bitrate_kbps_;
   state.encode_degradation = video_degradation_;
+  state.pc_bitrate_min_kbps = pc_bitrate_min_kbps_;
+  state.pc_bitrate_start_kbps = pc_bitrate_start_kbps_;
+  state.pc_bitrate_max_kbps = pc_bitrate_max_kbps_;
+  state.jitter_min_delay_ms = jitter_min_delay_ms_;
 
   if (!state.device_id.empty()) {
     webrtc_media::VideoDeviceInfo dev;
@@ -2712,18 +2806,43 @@ bool webrtc_engine::SendDataChannelMessageImpl(const std::string& message) {
   return data_channel_->Send(DataBuffer(message));
 }
 
+void webrtc_engine::EnableAbsoluteCaptureTimeForVideo() {
+  if (!peer_connection_) return;
+  for (const auto& transceiver : peer_connection_->GetTransceivers()) {
+    if (transceiver->media_type() != MediaType::VIDEO) continue;
+    auto extensions = transceiver->GetHeaderExtensionsToNegotiate();
+    bool changed = false;
+    for (auto& extension : extensions) {
+      if (extension.uri == RtpExtension::kAbsoluteCaptureTimeUri) {
+        extension.direction = RtpTransceiverDirection::kSendRecv;
+        changed = true;
+      }
+    }
+    if (!changed) continue;
+    const RTCError error =
+        transceiver->SetHeaderExtensionsToNegotiate(extensions);
+    if (!error.ok()) {
+      RTC_LOG(LS_WARNING) << "EnableAbsoluteCaptureTime failed: "
+                          << error.message();
+    }
+  }
+}
+
 void webrtc_engine::CreateOffer() {
+  EnableAbsoluteCaptureTimeForVideo();
   PeerConnectionInterface::RTCOfferAnswerOptions options;
   peer_connection_->CreateOffer(sdp_observer_.get(), options);
 }
 
 void webrtc_engine::CreateAnswer() {
+  EnableAbsoluteCaptureTimeForVideo();
   PeerConnectionInterface::RTCOfferAnswerOptions options;
   peer_connection_->CreateAnswer(sdp_observer_.get(), options);
 }
 
 void webrtc_engine::CreateOfferIceRestart() {
   renegotiating_ = true;  // 使 OnSuccess 走 reoffer 而非首次 call
+  EnableAbsoluteCaptureTimeForVideo();
   PeerConnectionInterface::RTCOfferAnswerOptions options;
   options.ice_restart = true;
   peer_connection_->CreateOffer(sdp_observer_.get(), options);
@@ -3446,6 +3565,31 @@ void webrtc_engine::StatsCollector::OnStatsDelivered(
       if (s->frames_decoded) info.frames_decoded = *s->frames_decoded;
       if (s->frames_dropped) info.frames_dropped = *s->frames_dropped;
       if (s->audio_level) info.audio_level = *s->audio_level;
+      if (s->frames_received) info.frames_received = *s->frames_received;
+      if (s->key_frames_decoded)
+        info.key_frames_decoded = *s->key_frames_decoded;
+      if (s->jitter_buffer_delay)
+        info.jitter_buffer_delay_ms = *s->jitter_buffer_delay * 1000.0;
+      if (s->jitter_buffer_emitted_count)
+        info.jitter_buffer_emitted_count = *s->jitter_buffer_emitted_count;
+      if (s->total_decode_time)
+        info.total_decode_time_ms = *s->total_decode_time * 1000.0;
+      if (s->total_processing_delay)
+        info.total_processing_delay_ms = *s->total_processing_delay * 1000.0;
+      if (s->freeze_count) info.freeze_count = *s->freeze_count;
+      if (s->total_freezes_duration)
+        info.total_freezes_duration_ms = *s->total_freezes_duration * 1000.0;
+      if (s->nack_count) info.nack_count = *s->nack_count;
+      if (s->pli_count) info.pli_count = *s->pli_count;
+      if (s->fir_count) info.fir_count = *s->fir_count;
+      if (s->retransmitted_packets_received)
+        info.retransmitted_packets_received =
+            *s->retransmitted_packets_received;
+      if (s->jitter_buffer_flushes)
+        info.jitter_buffer_flushes = *s->jitter_buffer_flushes;
+      if (s->packets_discarded) info.packets_discarded = *s->packets_discarded;
+      if (s->decoder_implementation)
+        info.decoder_implementation = *s->decoder_implementation;
       stats_.inbound_rtp.push_back(std::move(info));
     }
 
@@ -3468,6 +3612,15 @@ void webrtc_engine::StatsCollector::OnStatsDelivered(
       if (s->frame_height) info.frame_height = *s->frame_height;
       if (s->quality_limitation_reason)
         info.quality_limitation_reason = *s->quality_limitation_reason;
+      if (s->frames_sent) info.frames_sent = *s->frames_sent;
+      if (s->total_encode_time)
+        info.total_encode_time_ms = *s->total_encode_time * 1000.0;
+      if (s->total_packet_send_delay)
+        info.total_packet_send_delay_ms = *s->total_packet_send_delay * 1000.0;
+      if (s->retransmitted_packets_sent)
+        info.retransmitted_packets_sent = *s->retransmitted_packets_sent;
+      if (s->fir_count) info.fir_count = *s->fir_count;
+      if (s->pli_count) info.pli_count = *s->pli_count;
       stats_.outbound_rtp.push_back(std::move(info));
     }
 

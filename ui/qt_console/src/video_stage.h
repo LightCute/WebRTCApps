@@ -29,6 +29,15 @@ class VideoStage : public QWidget {
     qulonglong frames = 0;
     bool stale = false;
     int staleMs = 0;
+    int frameAgeMs = 0;      // SHM 写端到 UI 的年龄
+    int e2eAgeMs = 0;        // ntp 采集到 UI 的端到端年龄
+    int captureToRecvMs = 0; // 采集 -> 首包到达
+    int jitterMs = 0;        // 末包 -> 解码开始（jitter buffer）
+    int decodeMs = 0;        // 解码耗时
+    int shmMs = 0;           // 解码完成 -> SHM 写入
+    int pipelineMs = 0;      // 首包到达 -> UI
+    int uiWaitMs = 0;        // SHM 写入 -> UI
+    qulonglong frameId = 0;
     bool connected = true;  // 仅 DMA 源使用
   };
 

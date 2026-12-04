@@ -14,8 +14,9 @@ namespace webrtc_media {
 // v4：新增 NV12 帧格式（解码器不再 CPU 解交织）。
 //     ShmControl 内嵌 slot_mutexes[kShmSlots]，槽数变化会改布局；
 //     v4 布局与 v3 相同，但 reader 必须理解 NV12，故升版本拒绝旧 reader。
+// v7：帧头增加 recv/decode 时间戳，供 per-frame e2e/分段诊断。
 inline constexpr uint32_t kShmMagic = 0x57455631;  // "WEV1"（魔数沿用）
-inline constexpr uint32_t kShmVersion = 4;
+inline constexpr uint32_t kShmVersion = 7;
 inline constexpr uint32_t kShmSlots = 4;
 inline constexpr uint32_t kShmSlotDataBytes = 8 * 1024 * 1024;  // 覆盖 2592×1944
 
@@ -39,6 +40,15 @@ struct ShmFrameHeader {
   uint8_t rotation;  // 0/90/180/270
   uint8_t flags;     // ShmFrameFlags
   uint8_t reserved;
+  // v5：写端 CLOCK_MONOTONIC 毫秒，用于诊断采集→UI 的端到端年龄。
+  uint64_t write_time_ms;
+  uint64_t frame_id;       // RTP timestamp / 写端帧标识
+  uint64_t decode_done_ms; // PC 解码完成（CLOCK_MONOTONIC）
+  // v7：per-frame 生命周期分段（CLOCK_MONOTONIC ms；0 = 未知）。
+  uint64_t recv_first_ms;    // 首包到达
+  uint64_t recv_last_ms;     // 末包到达
+  uint64_t decode_start_ms;  // 解码开始
+  uint64_t decode_finish_ms; // 解码完成
 };
 
 // 每个槽的头部：定宽字段（Python ctypes 可直接解析），后接 I420 数据。

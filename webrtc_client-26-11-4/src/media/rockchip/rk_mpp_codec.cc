@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <vector>
 
 #include "api/scoped_refptr.h"
@@ -157,6 +158,59 @@ struct MppH264Encoder::Impl {
   uint64_t rate_frames_ = 0;
   int64_t rate_start_ms_ = 0;
   int64_t last_rates_ms_ = 0;
+  int last_rc_bps_ = -1;
+  int last_rc_fps_ = -1;
+  // 编码输出诊断（每秒汇总；默认只在日志里，不影响码流）。
+  int target_bps_ = 0;
+  int64_t stat_start_ms_ = 0;
+  uint64_t stat_frames_ = 0;
+  uint64_t stat_bytes_ = 0;
+  uint64_t stat_key_frames_ = 0;
+  uint64_t stat_key_bytes_ = 0;
+  uint64_t max_frame_bytes_ = 0;
+  uint64_t max_key_bytes_ = 0;
+  int64_t stat_encode_us_ = 0;
+  int64_t max_encode_us_ = 0;
+
+  void ReportEncodeStats(size_t len, bool key, int64_t encode_us) {
+    const int64_t now_ms = webrtc::TimeMillis();
+    if (stat_start_ms_ == 0) stat_start_ms_ = now_ms;
+    ++stat_frames_;
+    stat_bytes_ += len;
+    stat_encode_us_ += encode_us;
+    if (encode_us > max_encode_us_) max_encode_us_ = encode_us;
+    if (len > max_frame_bytes_) max_frame_bytes_ = len;
+    if (key) {
+      ++stat_key_frames_;
+      stat_key_bytes_ += len;
+      if (len > max_key_bytes_) max_key_bytes_ = len;
+      RTC_LOG(LS_INFO) << "MppEncoder keyframe len=" << len
+                       << " key_total=" << stat_key_frames_;
+    }
+    const int64_t elapsed = now_ms - stat_start_ms_;
+    if (elapsed < 1000) return;
+    const double sec = elapsed / 1000.0;
+    RTC_LOG(LS_INFO)
+        << "MppEncoder out fps=" << stat_frames_ / sec
+        << " kbps=" << stat_bytes_ * 8 / 1000.0 / sec
+        << " key=" << stat_key_frames_
+        << " key_kbps=" << stat_key_bytes_ * 8 / 1000.0 / sec
+        << " max_frame=" << max_frame_bytes_
+        << " max_key=" << max_key_bytes_
+        << " enc_avg_us="
+        << (stat_frames_ ? stat_encode_us_ / stat_frames_ : 0)
+        << " enc_max_us=" << max_encode_us_
+        << " target_kbps=" << target_bps_ / 1000;
+    stat_start_ms_ = now_ms;
+    stat_frames_ = 0;
+    stat_bytes_ = 0;
+    stat_key_frames_ = 0;
+    stat_key_bytes_ = 0;
+    max_frame_bytes_ = 0;
+    max_key_bytes_ = 0;
+    stat_encode_us_ = 0;
+    max_encode_us_ = 0;
+  }
 
   ~Impl() { RTC_LOG(LS_INFO) << "~Impl() enc"; Release(); }
 
@@ -256,9 +310,15 @@ struct MppH264Encoder::Impl {
       mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
       int bps = codec_config.maxBitrate * 1000;
       if (bps <= 0) bps = 300000;
-      mpp_enc_cfg_set_s32(cfg, "rc:mode", 1);
-      mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
-      mpp_enc_cfg_set_s32(cfg, "rc:gop", 60);
+      target_bps_ = bps;
+      const int set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", 1);
+      const int set_target =
+          mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
+      const int set_max =
+          mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 12 / 10);
+      const int set_min =
+          mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 2);
+      const int set_gop = mpp_enc_cfg_set_s32(cfg, "rc:gop", 60);
       const int fps = codec_config.maxFramerate > 0
                           ? codec_config.maxFramerate
                           : 30;
@@ -267,10 +327,39 @@ struct MppH264Encoder::Impl {
       mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
       mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
       mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
+      // 与官方 mpi_rc2_test 对齐：必须给出 QP 范围，否则 MPP 默认画质
+      // 过高，rc:bps_target 压不住实际输出。
+      if (codec == MppVideoCodec::kH265) {
+        mpp_enc_cfg_set_s32(cfg, "h265:qp_init", 26);
+        mpp_enc_cfg_set_s32(cfg, "h265:qp_max", 51);
+        mpp_enc_cfg_set_s32(cfg, "h265:qp_min", 10);
+        mpp_enc_cfg_set_s32(cfg, "h265:qp_max_i", 46);
+        mpp_enc_cfg_set_s32(cfg, "h265:qp_min_i", 18);
+      } else {
+        mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
+        mpp_enc_cfg_set_s32(cfg, "h264:level", 40);
+        mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
+        mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
+        mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 1);
+        mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
+        mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
+        mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
+        mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
+        mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
+      }
+      // 与官方 sample 对齐：默认不在码率溢出时丢帧。
+      mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", 0);
+      mpp_enc_cfg_set_u32(cfg, "rc:drop_thd", 20);
+      mpp_enc_cfg_set_u32(cfg, "rc:drop_gap", 1);
+      mpp_enc_cfg_set_u32(cfg, "rc:debreath_en", 0);
       mpp_enc_cfg_set_s32(cfg, "codec:type", coding);
-      mpi->control(ctx, MPP_ENC_SET_CFG, cfg);
-//      RTC_LOG(LS_INFO) << "  ENC_SET_CFG ret=" << cfg_ret;
+      const MPP_RET cfg_ret = mpi->control(ctx, MPP_ENC_SET_CFG, cfg);
       mpp_enc_cfg_deinit(cfg);
+      RTC_LOG(LS_INFO) << "MPP ENC_SET_CFG ret=" << cfg_ret
+                       << " set_ret mode/target/max/min/gop="
+                       << set_mode << "/" << set_target << "/" << set_max
+                       << "/" << set_min << "/" << set_gop
+                       << " target_bps=" << bps << " fps=" << fps;
     }
 
     ready = true;
@@ -438,6 +527,7 @@ frame_ready:
     mpp_meta_set_packet(meta, KEY_OUTPUT_PACKET, pkt);
 
 //    RTC_LOG(LS_INFO) << "  EncodeOne: put_frame...";
+    const int64_t encode_t0_us = webrtc::TimeMicros();
     mpi->encode_put_frame(ctx, frm);
 //    RTC_LOG(LS_INFO) << "  EncodeOne: put_frame done, deinit frame...";
     mpp_frame_deinit(&frm);
@@ -480,6 +570,8 @@ frame_ready:
                   VideoFrameType::kVideoFrameKey) != frame_types->end();
     img._frameType = is_key ? VideoFrameType::kVideoFrameKey
                             : VideoFrameType::kVideoFrameDelta;
+    const int64_t encode_us = webrtc::TimeMicros() - encode_t0_us;
+    ReportEncodeStats(len, is_key, encode_us);
 
     {
       uint8_t* d = (uint8_t*)data;
@@ -560,12 +652,20 @@ int32_t MppH264Encoder::Release() {
 void MppH264Encoder::SetRates(const RateControlParameters& p) {
   if (!impl_ || !impl_->ctx || !impl_->mpi) return;
   int bps = p.bitrate.get_sum_kbps() * 1000;
+  const int fps = static_cast<int>(p.framerate_fps + 0.5);
+  // MPP_ENC_SET_CFG 会触发一次 RC 重配置；目标未变化时不要每秒重发，
+  // 否则低目标切换后容易出现一帧/一秒的码率突发并推高 pacer。
+  if (bps == impl_->last_rc_bps_ && fps == impl_->last_rc_fps_) return;
+  impl_->last_rc_bps_ = bps;
+  impl_->last_rc_fps_ = fps;
+  impl_->target_bps_ = bps;
   MppEncCfg cfg = nullptr;
   mpp_enc_cfg_init(&cfg);
-  mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
-  mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 12 / 10);
-  mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 2);
-  const int fps = static_cast<int>(p.framerate_fps + 0.5);
+  const int set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", 1);
+  const int set_target = mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
+  const int set_max = mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 12 / 10);
+  const int set_min = mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 2);
+  const int set_gop = mpp_enc_cfg_set_s32(cfg, "rc:gop", 60);
   if (fps > 0) {
     mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
@@ -573,13 +673,30 @@ void MppH264Encoder::SetRates(const RateControlParameters& p) {
     mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
     mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
   }
-  impl_->mpi->control(impl_->ctx, MPP_ENC_SET_CFG, cfg);
+  if (impl_->codec != MppVideoCodec::kH265) {
+    // H264 在动态码率更新时需要重新带 QP；H265 只放在 InitEncoder，
+    // 每次 SetRates 重发 QP 会干扰其码控（低 BWE 时输出反而冲高）。
+    mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
+    mpp_enc_cfg_set_s32(cfg, "h264:level", 40);
+    mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
+    mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
+    mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 1);
+    mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
+    mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
+    mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
+    mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
+    mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
+  }
+  const MPP_RET cfg_ret = impl_->mpi->control(impl_->ctx, MPP_ENC_SET_CFG, cfg);
   mpp_enc_cfg_deinit(cfg);
   const int64_t now_ms = webrtc::TimeMillis();
   if (now_ms - impl_->last_rates_ms_ >= 1000) {
     impl_->last_rates_ms_ = now_ms;
     RTC_LOG(LS_INFO) << "MppEncoder SetRates bps=" << bps
-                     << " fps=" << p.framerate_fps;
+                     << " fps=" << p.framerate_fps
+                     << " cfg_ret=" << cfg_ret
+                     << " set_ret=" << set_mode << "/" << set_target
+                     << "/" << set_max << "/" << set_min << "/" << set_gop;
   }
 }
 
@@ -754,10 +871,12 @@ struct MppH264Decoder::Impl {
           .build();
 
       if (callback) {
-        callback->Decoded(decoded_frame, render_time_ms);
+        // render_time_ms 不是 decode time；交给 generic_decoder 计算。
+        callback->Decoded(decoded_frame, std::nullopt, std::nullopt);
       }
       if (MppH264Decoder::decoded_hook_) {
-        MppH264Decoder::decoded_hook_->Decoded(decoded_frame, render_time_ms);
+        MppH264Decoder::decoded_hook_->Decoded(decoded_frame, std::nullopt,
+                                               std::nullopt);
       }
 
       mpp_frame_deinit(&frame);

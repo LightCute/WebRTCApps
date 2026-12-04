@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 #include "api/video/nv12_buffer.h"
@@ -38,6 +39,18 @@ namespace {
 constexpr const char* kDefaultHelper =
     "/home/elf/wc_app/mjpeg_gst_helper.py";
 constexpr const char* kPython = "/usr/bin/python3";
+
+// WebRTC ntp_time_ms 使用 1900 起的 NTP 毫秒。注意 webrtc::TimeMicros()
+// 在 Linux 上是 CLOCK_MONOTONIC，不能当 Unix 时间用；这里必须取实时钟。
+int64_t AbsoluteNtpMs() {
+  constexpr int64_t kNtpToUnixMs = 2208988800000LL;
+  struct timespec ts {};
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+    return webrtc::TimeMicros() / 1000 + kNtpToUnixMs;
+  }
+  return static_cast<int64_t>(ts.tv_sec) * 1000 +
+         static_cast<int64_t>(ts.tv_nsec) / 1000000 + kNtpToUnixMs;
+}
 
 std::atomic<uint32_t> g_shm_counter{0};
 
@@ -492,6 +505,7 @@ void HelperVideoCapturer::ReaderLoop() {
             webrtc::VideoFrame::Builder()
                 .set_video_frame_buffer(buf)
                 .set_timestamp_us(webrtc::TimeMicros())
+                .set_ntp_time_ms(AbsoluteNtpMs())
                 .build();
         OnFrame(frame);
         CountFrame();
@@ -518,6 +532,7 @@ void HelperVideoCapturer::ReaderLoop() {
             webrtc::VideoFrame::Builder()
                 .set_video_frame_buffer(buf)
                 .set_timestamp_us(webrtc::TimeMicros())
+                .set_ntp_time_ms(AbsoluteNtpMs())
                 .build();
         OnFrame(frame);
         CountFrame();
@@ -563,6 +578,7 @@ void HelperVideoCapturer::ReaderLoop() {
           webrtc::VideoFrame::Builder()
               .set_video_frame_buffer(nv12)
               .set_timestamp_us(webrtc::TimeMicros())
+              .set_ntp_time_ms(AbsoluteNtpMs())
               .build();
       OnFrame(frame);
       CountFrame();

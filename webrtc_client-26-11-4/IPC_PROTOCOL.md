@@ -53,7 +53,7 @@
 
 | 事件 | 字段 | 含义 |
 |---|---|---|
-| `stats` | `data_channel`,`transport`,`candidate_pair`,`local_candidates[]`,`remote_candidates[]`,`inbound_rtp[]`,`outbound_rtp[]`,`remote_inbound_rtp[]`,`data_channels_opened`,`data_channels_closed` | `get_stats` 触发，采集 DataChannel 计数 + GetStats 传输/候选对/全部候选（`local_candidates[]`/`remote_candidates[]` 各含 `ip/port/protocol/candidate_type/selected`）/RTP |
+| `stats` | `data_channel`,`transport`,`candidate_pair`,`local_candidates[]`,`remote_candidates[]`,`inbound_rtp[]`,`outbound_rtp[]`,`remote_inbound_rtp[]`,`data_channels_opened`,`data_channels_closed` | `get_stats` 触发，采集 DataChannel 计数 + GetStats 传输/候选对/全部候选（`local_candidates[]`/`remote_candidates[]` 各含 `ip/port/protocol/candidate_type/selected`）/RTP。`inbound_rtp[]` 额外含 `jitter_ms`,`jitter_buffer_delay_ms`,`jitter_buffer_emitted_count`,`frames_received`,`total_decode_time_ms`,`total_processing_delay_ms`,`freeze_count`,`nack_count`,`pli_count`,`fir_count`,`retransmitted_packets_received` 等累计诊断字段；`outbound_rtp[]` 额外含 `frames_sent`,`total_encode_time_ms`,`total_packet_send_delay_ms`,`retransmitted_packets_sent` |
 
 ### 2.5 错误
 
@@ -79,7 +79,7 @@
 |---|---|---|
 | `video.state` | `enabled`（bool） | 本端视频状态（`video_on`/`video_off` 空闲受理即发；通话中也会发，随后 `video_switched` 表示重协商结果） |
 | `video_switched` | `enabled`,`result` | 通话中 `video_on`/`video_off` 重协商完成/失败，或参数设置结果 |
-| `video_params` | `enabled`,`in_call`,`device_id`,`device_name`,`device_synthetic`,`capture_width`,`capture_height`,`capture_fps`,`capture_format`,`width`,`height`,`fps`,`bitrate_kbps`,`degradation` | 完整视频状态回显（`get_video_status`，以及设置档位/切设备/参数变化后自动推送）。`device_*` 当前设备；`capture_*` 采集档位 + 实际生效像素格式；`width/height/fps/bitrate_kbps/degradation` 是**编码**参数 |
+| `video_params` | `enabled`,`in_call`,`device_id`,`device_name`,`device_synthetic`,`capture_width`,`capture_height`,`capture_fps`,`capture_format`,`width`,`height`,`fps`,`bitrate_kbps`,`degradation`,`pc_bitrate_min_kbps`,`pc_bitrate_start_kbps`,`pc_bitrate_max_kbps`,`jitter_min_delay_ms` | 完整视频状态回显（`get_video_status`，以及设置档位/切设备/参数变化后自动推送）。`device_*` 当前设备；`capture_*` 采集档位 + 实际生效像素格式；`width/height/fps/bitrate_kbps/degradation` 是**编码**参数；`pc_bitrate_*`/`jitter_min_delay_ms` 是传输层实验参数（-1=默认） |
 | `remote_video.started` | —— | 收到远端视频轨（对端开始发视频） |
 | `remote_video.stopped` | —— | 远端视频轨移除（对端停止发视频） |
 | `video_render` | `channel`,`name`,`format`,`width`,`height`,`slot_size`,`slots`,`ready` | **SHM 渲染通道**：`channel=remote`（远端解码帧首帧）或 `local`（本端采集预览首帧）；`name` 是 POSIX SHM 名，`format`=`I420`。`get_video_render [remote\|local]` 回显同一事件 |
@@ -90,7 +90,7 @@
 | `video_profile` | `width`,`height`,`fps`,`result` | 采集档位设置结果（`failed` 时保留原档位） |
 | `video_devices_changed` | `devices[]`,`current`,`reason` | **热插拔**：设备集合变化（`reason`：`device_added` / `device_removed`）。仅通知，不自动切换 |
 | `video_device_lost` | `id` | **当前正在使用的摄像头被拔出**；视频通道已自动关闭（随后会有 `video_switched`=`enabled:false`，对端收 `remote_video.stopped`） |
-| `video_stats` | `width`,`height`,`fps`,`target_bitrate`,`bytes_sent`,`packets_sent`,`packets_lost`,`jitter_ms`,`rtt_ms`,`available_outgoing_bitrate`,`quality_limitation`,`frames_encoded`,`key_frames_encoded`,`pli_count`,`nack_count` | **周期性视频统计**（`set_video_stats on` 后按 interval 推送；仅通话中且视频开启时） |
+| `video_stats` | `width`,`height`,`fps`,`target_bitrate`,`bytes_sent`,`packets_sent`,`packets_lost`,`jitter_ms`,`rtt_ms`,`available_outgoing_bitrate`,`quality_limitation`,`frames_encoded`,`key_frames_encoded`,`pli_count`,`nack_count`,`recv_width`,`recv_height`,`recv_fps`,`recv_jitter_ms`,`recv_jitter_buffer_delay_ms`,`recv_jitter_buffer_emitted_count`,`recv_total_decode_time_ms`,`recv_total_processing_delay_ms`,`recv_frames_decoded`,`recv_frames_dropped`,`recv_freeze_count`,`recv_nack_count`,`recv_pli_count`,`recv_retransmitted_packets` | **周期性视频统计**（`set_video_stats on` 后按 interval 推送；仅通话中且视频开启时）。`recv_*` 是远端视频接收侧累计值，测试脚本按周期间隔做差分 |
 | `keyframe_requested` | `result` | `request_keyframe` 的结果（视频未开启/无发送者时 `failed`） |
 
 ### 2.8 音频（开关 / 设备 / 处理）
@@ -171,6 +171,8 @@
 | `get_ice_config` | 无（纯查询） | `ice_config` | 无（总返回） |
 | `video_on` / `video_off` | 无（空闲/通话中都允许） | 空闲：`video.state` + local `video_render`/`video_render_stopped`；通话中：重协商后 `video_switched` + local/remote 事件 | `video_switched`=failed |
 | `set_bitrate <kbps>` / `set_framerate <fps>` / `set_degradation <mode>` | `usage` / `not_in_call` | `video_switched` + `video_params` | `video_switched`=failed |
+| `set_pc_bitrate <min_kbps> <start_kbps> <max_kbps>` | `usage` / `not_in_call` / `invalid_state` | `video_params`（含 `pc_bitrate_*_kbps`） | 无（失败走 `ipc.error`） |
+| `set_jitter_min_delay <ms>` | `usage` / `not_in_call` / `no_remote_video` | `video_params`（含 `jitter_min_delay_ms`） | 无（失败走 `ipc.error`） |
 | `get_video_status` | 无（纯查询） | `video_params` | 无（总返回） |
 | `get_video_render [remote\|local]` | `usage`（未知 channel）/ `not_in_call`（该段尚未创建） | `video_render`（对应 channel） | 无（段已创建即回显） |
 | `get_video_devices` | 无（纯查询） | `video_devices` | 无（总返回；无摄像头时只有合成设备） |

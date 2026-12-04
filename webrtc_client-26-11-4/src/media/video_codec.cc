@@ -17,6 +17,7 @@
 #include "media/rockchip/video_codec_rockchip.h"
 #if !defined(__aarch64__)
 #include "media/h265/ffmpeg_h265_adapters.h"
+#include "media/nvidia/nvidia_adapters.h"
 #endif
 #include "rtc_base/logging.h"
 #include "rtc_base/time_utils.h"
@@ -71,6 +72,41 @@ void ConfigureVideoCodecs(webrtc::PeerConnectionFactoryDependencies& deps) {
               webrtc::LibvpxVp8EncoderTemplateAdapter>());
     }
 #if !defined(__aarch64__)
+    // NVIDIA NVENC 优先；auto 时 H265 → H264 → 软编。
+    if (mode == "h265_nvenc") {
+      return std::unique_ptr<webrtc::VideoEncoderFactory>(
+          new webrtc::VideoEncoderFactoryTemplate<
+              webrtc_media::FfmpegNvencH265EncoderTemplateAdapter,
+              webrtc_media::FfmpegH265EncoderTemplateAdapter,
+              webrtc::OpenH264EncoderTemplateAdapter,
+              webrtc::LibvpxVp8EncoderTemplateAdapter>());
+    }
+    if (mode == "h264_nvenc") {
+      return std::unique_ptr<webrtc::VideoEncoderFactory>(
+          new webrtc::VideoEncoderFactoryTemplate<
+              webrtc_media::FfmpegNvencH264EncoderTemplateAdapter,
+              webrtc::OpenH264EncoderTemplateAdapter,
+              webrtc::LibvpxVp8EncoderTemplateAdapter>());
+    }
+    if (mode == "auto" &&
+        webrtc_media::FfmpegNvencEncoder::IsAvailable("hevc_nvenc")) {
+      return std::unique_ptr<webrtc::VideoEncoderFactory>(
+          new webrtc::VideoEncoderFactoryTemplate<
+              webrtc_media::FfmpegNvencH265EncoderTemplateAdapter,
+              webrtc_media::FfmpegNvencH264EncoderTemplateAdapter,
+              webrtc_media::FfmpegH265EncoderTemplateAdapter,
+              webrtc::OpenH264EncoderTemplateAdapter,
+              webrtc::LibvpxVp8EncoderTemplateAdapter>());
+    }
+    if (mode == "auto" &&
+        webrtc_media::FfmpegNvencEncoder::IsAvailable("h264_nvenc")) {
+      return std::unique_ptr<webrtc::VideoEncoderFactory>(
+          new webrtc::VideoEncoderFactoryTemplate<
+              webrtc_media::FfmpegNvencH264EncoderTemplateAdapter,
+              webrtc_media::FfmpegH265EncoderTemplateAdapter,
+              webrtc::OpenH264EncoderTemplateAdapter,
+              webrtc::LibvpxVp8EncoderTemplateAdapter>());
+    }
     // 默认 auto / h265：H265 优先，H264/VP8 兜底；FFmpeg 不可用时自动省略 H265。
     if (mode != "h264_sw" && !mode.empty() &&
         webrtc_media::FfmpegH265Encoder::IsAvailable()) {
@@ -93,6 +129,40 @@ void ConfigureVideoCodecs(webrtc::PeerConnectionFactoryDependencies& deps) {
               webrtc::LibvpxVp8DecoderTemplateAdapter>());
     }
 #if !defined(__aarch64__)
+    if (mode == "h265_nvenc") {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc_media::FfmpegNvdecH265DecoderTemplateAdapter,
+              webrtc_media::FfmpegH265DecoderTemplateAdapter,
+              webrtc::OpenH264DecoderTemplateAdapter,
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
+    if (mode == "h264_nvenc") {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc_media::FfmpegNvdecH264DecoderTemplateAdapter,
+              webrtc::OpenH264DecoderTemplateAdapter,
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
+    if (mode == "auto" &&
+        webrtc_media::FfmpegNvdecDecoder::IsAvailable("hevc_cuvid")) {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc_media::FfmpegNvdecH265DecoderTemplateAdapter,
+              webrtc_media::FfmpegNvdecH264DecoderTemplateAdapter,
+              webrtc_media::FfmpegH265DecoderTemplateAdapter,
+              webrtc::OpenH264DecoderTemplateAdapter,
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
+    if (mode == "auto" &&
+        webrtc_media::FfmpegNvdecDecoder::IsAvailable("h264_cuvid")) {
+      return std::unique_ptr<webrtc::VideoDecoderFactory>(
+          new webrtc::VideoDecoderFactoryTemplate<
+              webrtc_media::FfmpegNvdecH264DecoderTemplateAdapter,
+              webrtc_media::FfmpegH265DecoderTemplateAdapter,
+              webrtc::OpenH264DecoderTemplateAdapter,
+              webrtc::LibvpxVp8DecoderTemplateAdapter>());
+    }
     if (mode != "h264_sw" && !mode.empty() &&
         webrtc_media::FfmpegH265Decoder::IsAvailable()) {
       return std::unique_ptr<webrtc::VideoDecoderFactory>(

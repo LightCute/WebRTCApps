@@ -217,6 +217,14 @@ void ShmVideoSource::run() {
                              : VideoFrameData::Format::kI420;
       frame.width = width;
       frame.height = height;
+      frame.ntp_time_ms = static_cast<int64_t>(head.ntp_time_ms);
+      frame.write_time_ms = head.write_time_ms;
+      frame.frame_id = head.frame_id;
+      frame.decode_done_ms = head.decode_done_ms;
+      frame.recv_first_ms = head.recv_first_ms;
+      frame.recv_last_ms = head.recv_last_ms;
+      frame.decode_start_ms = head.decode_start_ms;
+      frame.decode_finish_ms = head.decode_finish_ms;
       frame.data = std::move(buf);
       const int64_t now = NowMs();
       {

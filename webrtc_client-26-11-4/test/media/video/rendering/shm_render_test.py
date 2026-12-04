@@ -62,6 +62,13 @@ class ShmFrameHeader(ctypes.Structure):
         ("rotation", ctypes.c_uint8),
         ("flags", ctypes.c_uint8),
         ("reserved", ctypes.c_uint8),
+        ("write_time_ms", ctypes.c_uint64),
+        ("frame_id", ctypes.c_uint64),
+        ("decode_done_ms", ctypes.c_uint64),
+        ("recv_first_ms", ctypes.c_uint64),
+        ("recv_last_ms", ctypes.c_uint64),
+        ("decode_start_ms", ctypes.c_uint64),
+        ("decode_finish_ms", ctypes.c_uint64),
     ]
 
 
@@ -96,7 +103,7 @@ def check_abi(name):
         mm = mmap.mmap(fd, size, prot=mmap.PROT_READ)
         try:
             ctl = ShmCtl.from_buffer_copy(mm[:ctypes.sizeof(ShmCtl)])
-            if ctl.magic != 0x57455631 or ctl.version != 4:
+            if ctl.magic != 0x57455631 or ctl.version != 7:
                 fail(f"ABI magic/version 错误: {ctl.magic}/{ctl.version}")
             if ctl.slot_data_bytes != 8 * 1024 * 1024:
                 fail(f"slot_data_bytes 错误: {ctl.slot_data_bytes}")

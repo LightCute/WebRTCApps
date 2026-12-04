@@ -17,6 +17,15 @@ struct VideoFrameData {
   Format format = Format::kI420;
   int width = 0;
   int height = 0;
+  // 写端 ntp_time_ms；0 表示无时间戳。
+  int64_t ntp_time_ms = 0;
+  uint64_t write_time_ms = 0;  // 写端 CLOCK_MONOTONIC 毫秒
+  uint64_t frame_id = 0;
+  uint64_t decode_done_ms = 0;
+  uint64_t recv_first_ms = 0;    // 首包到达（写端单调时钟）
+  uint64_t recv_last_ms = 0;     // 末包到达
+  uint64_t decode_start_ms = 0;  // 解码开始
+  uint64_t decode_finish_ms = 0; // 解码完成
   // I420: data = Y(w*h) + U(cw*ch) + V(cw*ch)，stride_y=w, stride_u/v=cw。
   // NV12: data = Y(w*h) + UV(cw*ch*2)，stride_y=w, stride_u=w。
   std::shared_ptr<const std::vector<uint8_t>> data;

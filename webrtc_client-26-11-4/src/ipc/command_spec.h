@@ -26,7 +26,7 @@ inline const char* const kIceModes[] = {"auto", "host", "srflx", "relay",
 inline const char* const kVideoChannels[] = {"remote", "local", nullptr};
 inline const char* const kAudioFlags[] = {"aec", "ns", "agc", nullptr};
 
-// 41 条命令；21 条带参数，顺序即 argv 位置顺序。
+// 43 条命令；23 条带参数，顺序即 argv 位置顺序。
 inline const std::vector<CommandSpec>& CommandTable() {
   static const std::vector<CommandSpec> kTable = {
       {"register",
@@ -54,6 +54,12 @@ inline const std::vector<CommandSpec>& CommandTable() {
       {"set_bitrate", {{"kbps", ParamType::kInt, true, nullptr}}},
       {"set_framerate", {{"fps", ParamType::kInt, true, nullptr}}},
       {"set_degradation", {{"mode", ParamType::kString, true, nullptr}}},
+      {"set_pc_bitrate",
+       {{"min_kbps", ParamType::kInt, true, nullptr},
+        {"start_kbps", ParamType::kInt, true, nullptr},
+        {"max_kbps", ParamType::kInt, true, nullptr}}},
+      {"set_jitter_min_delay",
+       {{"delay_ms", ParamType::kInt, true, nullptr}}},
       {"get_video_status", {}},
       {"get_video_devices", {}},
       {"set_video_device", {{"id", ParamType::kString, true, nullptr}}},
