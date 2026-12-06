@@ -11,8 +11,9 @@ Shared memory layout (little-endian):
   global header (32 bytes):
     magic, version, slots, slot_size, width, height, stride, reserved
   slot area starts at offset 64. Each slot:
-    slot header (40 bytes):
-      magic, seq, width, height, stride, format, pts_us, size, reserved
+    slot header (48 bytes):
+      magic, seq, width, height, stride, format, pts_us, size, reserved,
+      ver_stride
     NV16 payload: Y plane (stride*height) + UV plane (stride*height)
   seq is odd while writing, even when complete.
 """
@@ -51,7 +52,7 @@ def _set_pdeathsig():
 _set_pdeathsig()
 
 GLOBAL = struct.Struct("<IIIIIIII")
-SLOT = struct.Struct("<IIIIIIQII")
+SLOT = struct.Struct("<IIIIIIQIII")
 GLOBAL_MAGIC = 0x47535431  # "GST1"
 SLOT_MAGIC = 0x544F4C53  # "SLOT"
 SLOT_AREA_OFF = 64
@@ -89,7 +90,7 @@ class Helper:
             self.shm.buf,
             0,
             GLOBAL_MAGIC,
-            1,
+            2,
             a.slots,
             self.slot_size,
             a.width,
@@ -163,7 +164,7 @@ class Helper:
             pts_us = time.monotonic_ns() // 1000
             SLOT.pack_into(
                 self.shm.buf, off, SLOT_MAGIC, seq, w, h, stride, FMT_NV16,
-                pts_us, size, 0,
+                pts_us, size, 0, h,
             )
             data_off = off + SLOT.size
             self.shm.buf[data_off:data_off + y_size] = mi.data[off_y:off_y + y_size]
@@ -172,7 +173,7 @@ class Helper:
             )
             SLOT.pack_into(
                 self.shm.buf, off, SLOT_MAGIC, seq + 1, w, h, stride, FMT_NV16,
-                pts_us, size, 0,
+                pts_us, size, 0, h,
             )
             self.seq += 1
             self.frames += 1

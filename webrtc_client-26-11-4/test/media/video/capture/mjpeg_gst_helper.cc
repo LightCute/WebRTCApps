@@ -57,6 +57,8 @@ struct Options {
   bool rga = false;
   bool dma = false;
   std::string dma_socket;
+  std::string file;  // 测试：用录制视频循环代替摄像头
+  bool loop = false;
 };
 
 struct State {
@@ -73,7 +75,8 @@ struct State {
   GstElement* pipeline = nullptr;
   DmaBufPool* dma_pool = nullptr;
   size_t dma_frame_size = 0;
-  int dma_ver_stride = 0;
+  int out_stride = 0;
+  int ver_stride = 0;
   int dma_server_fd = -1;
   std::thread dma_thread;
   std::atomic<bool> dma_running{false};
@@ -155,6 +158,8 @@ bool ParseArgs(int argc, char** argv, Options* o) {
     else if (a == "--rga") o->rga = true;
     else if (a == "--dma") o->dma = true;
     else if (a == "--dma-socket") o->dma_socket = next();
+    else if (a == "--file") o->file = next();
+    else if (a == "--loop") o->loop = true;
     else if (a == "-h" || a == "--help") {
       std::printf(
           "usage: %s --device /dev/videoN --width W --height H --fps F "
@@ -171,12 +176,15 @@ bool ParseArgs(int argc, char** argv, Options* o) {
 }
 
 bool CreateShm(State* s) {
-  const int max_stride = ((s->opt.width + 31) / 32) * 32;
+  s->out_stride = ((s->opt.width + 31) / 32) * 32;
+  s->ver_stride = (s->opt.height + 15) & ~15;
   if (s->opt.dma) {
     s->max_payload = 0;
     s->slot_size = sizeof(GstShmSlotHeader);
   } else {
-    s->max_payload = static_cast<size_t>(max_stride) * s->opt.height * 2;
+    // NV16 source 上界；NV12 输出只需要 out_stride*ver_stride*3/2。
+    s->max_payload =
+        static_cast<size_t>(s->out_stride) * s->ver_stride * 2;
     s->slot_size = sizeof(GstShmSlotHeader) + s->max_payload;
   }
   s->shm_size = kGstSlotAreaOffset +
@@ -206,7 +214,7 @@ bool CreateShm(State* s) {
   global->slot_size = s->slot_size;
   global->width = s->opt.width;
   global->height = s->opt.height;
-  global->stride = max_stride;
+  global->stride = s->out_stride;
   global->reserved = 0;
   std::printf("helper: shm=%s size=%zu slots=%d slot_size=%u\n",
               path.c_str(), s->shm_size, s->opt.slots, s->slot_size);
@@ -216,11 +224,9 @@ bool CreateShm(State* s) {
 
 bool CreateDma(State* s) {
   if (!s->opt.dma) return true;
-  const int stride = ((s->opt.width + 31) / 32) * 32;
-  // NV12 的 UV 平面按 16 对齐高度存放（2592×1944 这类非 16 对齐高度必需）。
-  s->dma_ver_stride = (s->opt.height + 15) & ~15;
+  // NV12 的 UV 平面按 16 对齐高度存放（1080 -> 1088）。
   s->dma_frame_size =
-      static_cast<size_t>(stride) * s->dma_ver_stride * 3 / 2;
+      static_cast<size_t>(s->out_stride) * s->ver_stride * 3 / 2;
   s->dma_pool = new DmaBufPool();
   if (s->dma_pool->Allocate(s->dma_frame_size) != 0) {
     std::fprintf(stderr, "helper: DMA-BUF pool allocation failed\n");
@@ -327,10 +333,10 @@ void DmaServerLoop(State* s) {
         hs.slot_count = DmaBufPool::kNumSlots;
         hs.width = s->opt.width;
         hs.height = s->opt.height;
-        hs.stride = ((s->opt.width + 31) / 32) * 32;
+        hs.stride = static_cast<uint32_t>(s->out_stride);
         hs.frame_size = s->dma_frame_size;
         hs.format = static_cast<uint32_t>(GstPixelFormat::kNV12DmaBuf);
-        hs.ver_stride = static_cast<uint32_t>(s->dma_ver_stride);
+        hs.ver_stride = static_cast<uint32_t>(s->ver_stride);
         std::strncpy(hs.ack_name, s->ack_name.c_str(),
                      sizeof(hs.ack_name) - 1);
         int fds[DmaBufPool::kNumSlots];
@@ -406,6 +412,15 @@ gboolean BusCall(GstBus*, GstMessage* msg, gpointer user_data) {
       break;
     }
     case GST_MESSAGE_EOS:
+      if (!s->opt.file.empty() && s->opt.loop) {
+        // filesrc 到 EOF 后 seek 回 0，实现真实视频循环。
+        if (gst_element_seek_simple(s->pipeline, GST_FORMAT_TIME,
+                                    GST_SEEK_FLAG_FLUSH, 0)) {
+          std::printf("helper: loop seek 0\n");
+          std::fflush(stdout);
+          break;
+        }
+      }
       std::printf("helper: EOS\n");
       std::fflush(stdout);
       g_main_loop_quit(s->loop);
@@ -436,12 +451,16 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
     gst_sample_unref(sample);
     return GST_FLOW_ERROR;
   }
-  if (GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_NV16) {
-    std::fprintf(stderr, "helper: unexpected format %d\n",
-                 GST_VIDEO_INFO_FORMAT(&info));
+  const GstVideoFormat src_format = GST_VIDEO_INFO_FORMAT(&info);
+  const bool src_nv16 = src_format == GST_VIDEO_FORMAT_NV16;
+  const bool src_nv12_src = src_format == GST_VIDEO_FORMAT_NV12;
+  if (!src_nv16 && !src_nv12_src) {
+    std::fprintf(stderr, "helper: unexpected format %d\n", src_format);
     gst_sample_unref(sample);
     return GST_FLOW_ERROR;
   }
+  const uint32_t rga_src_format =
+      src_nv16 ? RK_FORMAT_YCbCr_422_SP : RK_FORMAT_YCbCr_420_SP;
 
   GstBuffer* buf = gst_sample_get_buffer(sample);
   const GstClockTime pts = GST_BUFFER_PTS(buf);
@@ -454,12 +473,24 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   }
   const int w = GST_VIDEO_INFO_WIDTH(&info);
   const int h = GST_VIDEO_INFO_HEIGHT(&info);
-  const int stride = GST_VIDEO_INFO_PLANE_STRIDE(&info, 0);
-  const int stride_uv = GST_VIDEO_INFO_PLANE_STRIDE(&info, 1);
-  const size_t off_y = GST_VIDEO_INFO_PLANE_OFFSET(&info, 0);
-  const size_t off_uv = GST_VIDEO_INFO_PLANE_OFFSET(&info, 1);
+  // caps 里的 GstVideoInfo 可能仍是紧凑 1080 行；实际 buffer 的
+  // GstVideoMeta 才反映 mppjpegdec 的 1088 行平面布局。
+  const GstVideoMeta* vmeta = gst_buffer_get_video_meta(buf);
+  const int stride = vmeta && vmeta->stride[0] > 0
+                         ? vmeta->stride[0]
+                         : GST_VIDEO_INFO_PLANE_STRIDE(&info, 0);
+  const int stride_uv = vmeta && vmeta->stride[1] > 0
+                            ? vmeta->stride[1]
+                            : GST_VIDEO_INFO_PLANE_STRIDE(&info, 1);
+  const int stride_uv_eff = stride_uv > 0 ? stride_uv : stride;
+  const size_t off_y = vmeta ? vmeta->offset[0]
+                             : GST_VIDEO_INFO_PLANE_OFFSET(&info, 0);
+  const size_t off_uv = vmeta ? vmeta->offset[1]
+                              : GST_VIDEO_INFO_PLANE_OFFSET(&info, 1);
   const size_t y_size = static_cast<size_t>(stride) * h;
-  const size_t uv_size = static_cast<size_t>(stride_uv) * h;
+  const size_t uv_size = static_cast<size_t>(stride_uv_eff) *
+                         (src_nv16 ? h : (h + 1) / 2);
+  const int aligned_h = (h + 15) & ~15;
 
   const uint32_t slot = s->frames % s->opt.slots;
   if (s->opt.dma && s->ack) {
@@ -477,7 +508,8 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   const size_t off = kGstSlotAreaOffset + slot * s->slot_size;
   auto* hdr = reinterpret_cast<GstShmSlotHeader*>(s->shm + off);
   const uint32_t seq = s->seq * 2 + 1;
-  uint32_t fmt = static_cast<uint32_t>(GstPixelFormat::kNV16);
+  uint32_t fmt = static_cast<uint32_t>(
+      src_nv12_src ? GstPixelFormat::kNV12 : GstPixelFormat::kNV16);
   size_t size = y_size + uv_size;
 
   GstMapInfo map;
@@ -486,15 +518,47 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
     return GST_FLOW_ERROR;
   }
 
-  if (s->opt.rga && off_y + y_size <= map.size) {
+  // mppjpegdec 在 1080p 下按 16 对齐分配 NV16 平面（1088 行），但
+  // GstVideoInfo 的 off_uv 仍可能报 1080。用 buffer 实际大小判断源平面
+  // 高度，避免 RGA 从 UV 平面中间开始读，导致顶部细彩条。
+  int src_ver_stride = h;
+  const size_t padded_src =
+      off_y + (static_cast<size_t>(stride) +
+               static_cast<size_t>(stride_uv_eff)) *
+                  aligned_h;
+  if (aligned_h > h && map.size >= padded_src) {
+    src_ver_stride = aligned_h;
+  } else if (stride > 0 && off_uv > off_y &&
+             (off_uv - off_y) % static_cast<size_t>(stride) == 0) {
+    const size_t derived = (off_uv - off_y) / static_cast<size_t>(stride);
+    if (derived >= static_cast<size_t>(h)) {
+      src_ver_stride = static_cast<int>(derived);
+    }
+  }
+  const size_t src_need =
+      off_y + static_cast<size_t>(stride) * src_ver_stride +
+      static_cast<size_t>(stride_uv_eff) *
+          (src_nv16 ? src_ver_stride : (src_ver_stride + 1) / 2);
+  const bool src_ok = src_need <= map.size;
+  static bool layout_logged = false;
+  if (!layout_logged) {
+    layout_logged = true;
+    std::fprintf(stderr,
+                 "helper: layout %dx%d stride=%d/%d off_y=%zu off_uv=%zu "
+                 "map=%zu src_ver=%d out_stride=%d ver_stride=%d meta=%d\n",
+                 w, h, stride, stride_uv_eff, off_y, off_uv, map.size,
+                 src_ver_stride, s->out_stride, s->ver_stride,
+                 vmeta != nullptr ? 1 : 0);
+  }
+  if (s->opt.rga && src_ok) {
     rga_info_t src{};
     src.virAddr = map.data + off_y;
-    src.format = RK_FORMAT_YCbCr_422_SP;
+    src.format = rga_src_format;
     src.rect.width = w;
     src.rect.height = h;
     src.rect.wstride = stride;
-    src.rect.hstride = h;
-    src.rect.format = RK_FORMAT_YCbCr_422_SP;
+    src.rect.hstride = src_ver_stride;
+    src.rect.format = rga_src_format;
     src.mmuFlag = 1;
     src.sync_mode = 1;
     rga_info_t dst{};
@@ -507,8 +571,8 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
     dst.format = RK_FORMAT_YCbCr_420_SP;
     dst.rect.width = w;
     dst.rect.height = h;
-    dst.rect.wstride = stride;
-    dst.rect.hstride = (s->opt.dma && s->dma_pool) ? s->dma_ver_stride : h;
+    dst.rect.wstride = s->out_stride;
+    dst.rect.hstride = s->ver_stride;
     dst.rect.format = dst.format;
     dst.mmuFlag = 1;
     dst.sync_mode = (s->opt.dma && s->dma_pool) ? 0 : 1;
@@ -528,17 +592,18 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
         size = s->dma_frame_size;
       } else {
         fmt = static_cast<uint32_t>(GstPixelFormat::kNV12);
-        size = static_cast<size_t>(stride) * h * 3 / 2;
+        size = static_cast<size_t>(s->out_stride) * s->ver_stride * 3 / 2;
       }
       hdr->magic = kGstSlotMagic;
       hdr->seq = seq;
       hdr->width = w;
       hdr->height = h;
-      hdr->stride = stride;
+      hdr->stride = s->out_stride;
       hdr->format = fmt;
       hdr->pts_us = static_cast<uint64_t>(g_get_monotonic_time());
       hdr->size = static_cast<uint32_t>(size);
       hdr->reserved = (s->opt.dma && s->dma_pool) ? slot : 0;
+      hdr->ver_stride = s->ver_stride;
       std::atomic_thread_fence(std::memory_order_seq_cst);
       hdr->seq = seq + 1;
       if (s->opt.dma && s->ack) {
@@ -580,12 +645,15 @@ GstFlowReturn OnSample(GstAppSink* sink, gpointer user_data) {
   hdr->pts_us = static_cast<uint64_t>(g_get_monotonic_time());
   hdr->size = static_cast<uint32_t>(size);
   hdr->reserved = 0;
+  hdr->ver_stride = static_cast<uint32_t>(h);
   std::atomic_thread_fence(std::memory_order_seq_cst);
   if (!s->opt.no_copy) {
     std::memcpy(s->shm + off + sizeof(GstShmSlotHeader), map.data + off_y,
                 y_size);
     std::memcpy(s->shm + off + sizeof(GstShmSlotHeader) + y_size,
-                map.data + off_uv, uv_size);
+                map.data + off_y +
+                    static_cast<size_t>(stride) * src_ver_stride,
+                uv_size);
   }
   std::atomic_thread_fence(std::memory_order_seq_cst);
   hdr->seq = seq + 1;
@@ -707,14 +775,28 @@ int main(int argc, char** argv) {
 
   const std::string nb =
       opt.num_frames > 0 ? " num-buffers=" + std::to_string(opt.num_frames) : "";
-  const std::string desc =
-      "v4l2src device=" + opt.device + nb +
-      " ! image/jpeg,width=" + std::to_string(opt.width) +
-      ",height=" + std::to_string(opt.height) +
-      ",framerate=" + std::to_string(opt.fps) + "/1" +
-      " ! jpegparse ! mppjpegdec ! video/x-raw,format=NV16" +
-      " ! appsink name=sink emit-signals=true max-buffers=2 drop=true "
-      "sync=false";
+  std::string desc;
+  if (!opt.file.empty()) {
+    // 测试专用：真实录制视频循环，走 MPP 硬解 + videoconvert 到 NV16，
+    // 后续仍走 helper RGA / DMA / MPP 编码，生产摄像头路径不变。
+    desc = "filesrc location=\"" + opt.file + "\" ! qtdemux"
+           " ! h265parse ! mppvideodec"
+           " ! videorate"
+           " ! video/x-raw,format=NV12,width=" +
+           std::to_string(opt.width) + ",height=" +
+           std::to_string(opt.height) + ",framerate=" +
+           std::to_string(opt.fps) + "/1"
+           " ! appsink name=sink emit-signals=true max-buffers=2 drop=true "
+           "sync=" + std::string(opt.file.empty() ? "false" : "true") + ";";
+  } else {
+    desc = "v4l2src device=" + opt.device + nb +
+           " ! image/jpeg,width=" + std::to_string(opt.width) +
+           ",height=" + std::to_string(opt.height) +
+           ",framerate=" + std::to_string(opt.fps) + "/1" +
+           " ! jpegparse ! mppjpegdec ! video/x-raw,format=NV16" +
+           " ! appsink name=sink emit-signals=true max-buffers=2 drop=true "
+           "sync=false";
+  }
   std::printf("helper: pipeline: %s\n", desc.c_str());
   std::fflush(stdout);
 

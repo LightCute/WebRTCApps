@@ -451,7 +451,7 @@ class webrtc_engine : public SignalingClientObserver,
   int video_width_ = 640;
   int video_height_ = 480;
   int video_fps_ = 30;
-  int video_bitrate_kbps_ = 0;   // 0 = 不设上限
+  int video_bitrate_kbps_ = 2000;  // 默认编码器最大码率 2000kbps
   std::string video_degradation_ = "balanced";
   int pc_bitrate_min_kbps_ = -1;
   int pc_bitrate_start_kbps_ = -1;

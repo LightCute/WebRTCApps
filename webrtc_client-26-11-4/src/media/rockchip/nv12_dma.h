@@ -14,7 +14,9 @@ namespace webrtc {
 // are not populated; ToI420() converts from the fd with RGA.
 scoped_refptr<VideoFrameBuffer> CreateNv12DmaBufBuffer(int width,
                                                        int height,
-                                                       int fd);
+                                                       int fd,
+                                                       int stride,
+                                                       int ver_stride);
 
 // Returns the DMA-BUF fd behind an NV12 VideoFrame, or -1 for CPU buffers.
 int GetNv12DmaBufFd(const VideoFrame& frame);

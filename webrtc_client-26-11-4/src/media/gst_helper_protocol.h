@@ -19,7 +19,8 @@ namespace webrtc_media {
 
 constexpr uint32_t kGstShmMagic = 0x47535431;   // "GST1"
 constexpr uint32_t kGstSlotMagic = 0x544F4C53;  // "SLOT"
-constexpr uint32_t kGstShmVersion = 1;
+// v2：slot header 增加 ver_stride。1080p 的 NV12 UV 平面不再靠 height 猜。
+constexpr uint32_t kGstShmVersion = 2;
 constexpr size_t kGstSlotAreaOffset = 64;
 
 enum class GstPixelFormat : uint32_t {
@@ -46,15 +47,16 @@ struct GstShmSlotHeader {
   uint32_t seq;
   uint32_t width;
   uint32_t height;
-  uint32_t stride;
-  uint32_t format;  // GstPixelFormat
+  uint32_t stride;      // 每行字节数
+  uint32_t format;      // GstPixelFormat
   uint64_t pts_us;
   uint32_t size;
-  uint32_t reserved;
+  uint32_t reserved;    // DMA 模式下为 slot 下标
+  uint32_t ver_stride;  // v2：Y/UV 平面高度（1080 -> 1088）
 };
 
 static_assert(sizeof(GstShmGlobal) == 32, "global header ABI");
-static_assert(sizeof(GstShmSlotHeader) == 40, "slot header ABI");
+static_assert(sizeof(GstShmSlotHeader) == 48, "slot header ABI");
 
 }  // namespace webrtc_media
 

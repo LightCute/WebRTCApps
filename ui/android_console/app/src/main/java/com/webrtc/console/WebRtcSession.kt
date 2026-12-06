@@ -3,12 +3,14 @@ package com.webrtc.console
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
+import org.webrtc.HardwareVideoDecoderFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -23,8 +25,12 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoDecoderFactory
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoDecoderFactory
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.AudioSource
@@ -111,12 +117,19 @@ class WebRtcSession(
         local?.setZOrderOnTop(true)
         local?.init(eglContext, null)
         PeerConnectionFactory.initialize(factoryInit)
+        SessionDebug.load(context)
         val adm = JavaAudioDeviceModule.builder(context)
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule()
+        val decoderFactory: VideoDecoderFactory = when (SessionDebug.decoder) {
+            "sw" -> SoftwareVideoDecoderFactory()
+            "hw" -> HardwareVideoDecoderFactory(eglContext)
+            else -> DefaultVideoDecoderFactory(eglContext)
+        }
+        Log.i("WC_EVT", "decoder_factory=${SessionDebug.decoder}")
         factory = PeerConnectionFactory.builder()
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglContext))
+            .setVideoDecoderFactory(decoderFactory)
             .setVideoEncoderFactory(
                 DefaultVideoEncoderFactory(eglContext, true, true))
             .setAudioDeviceModule(adm)
@@ -610,6 +623,71 @@ class WebRtcSession(
         localRenderer?.clearImage()
     }
 
+    // ── 调试观测：远端解码帧时间戳/亮度指纹 ─────────────────────
+    private var traceAttached: VideoTrack? = null
+    private var traceCount = 0L
+    private var traceLastTs = -1L
+
+    private val traceSink = object : VideoSink {
+        override fun onFrame(frame: VideoFrame) {
+            val idx = traceCount++
+            val ts = frame.timestampNs
+            val dt = if (traceLastTs >= 0) ts - traceLastTs else 0L
+            traceLastTs = ts
+            var fp = "-"
+            if (idx % SessionDebug.traceEvery == 0L) {
+                fp = runCatching { fingerprint(frame) }.getOrDefault("err")
+            }
+            Log.i("WC_FRAME", "i=$idx ts=$ts dt=$dt " +
+                "w=${frame.buffer.width} h=${frame.buffer.height} " +
+                "rot=${frame.rotation} fp=$fp")
+        }
+    }
+
+    /** 16x12 亮度网格；纹理帧会触发一次 GPU 读回，仅调试用。 */
+    private fun fingerprint(frame: VideoFrame): String {
+        val buf = frame.buffer
+        val i420 = if (buf is VideoFrame.I420Buffer) buf
+                   else buf.toI420() ?: return "null"
+        try {
+            val y = i420.dataY
+            val stride = i420.strideY
+            val w = i420.width
+            val h = i420.height
+            val gx = 16
+            val gy = 12
+            val sb = StringBuilder(gx * gy * 2)
+            for (j in 0 until gy) {
+                val yy = j * (h - 1) / (gy - 1)
+                for (i in 0 until gx) {
+                    val xx = i * (w - 1) / (gx - 1)
+                    val v = y.get(yy * stride + xx).toInt() and 0xff
+                    sb.append(String.format("%02x", v))
+                }
+            }
+            return sb.toString()
+        } finally {
+            if (i420 !== buf) i420.release()
+        }
+    }
+
+    private fun updateTraceSink() {
+        val t = remoteTrack
+        val old = traceAttached
+        if (old != null && old !== t) {
+            runCatching { old.removeSink(traceSink) }
+            traceAttached = null
+            Log.i("WC_EVT", "trace detach")
+        }
+        if (SessionDebug.frameTrace && t != null && traceAttached !== t) {
+            runCatching {
+                t.addSink(traceSink)
+                traceAttached = t
+                Log.i("WC_EVT", "trace attach")
+            }
+        }
+    }
+
     /** 主画面/PiP 各挂一个 sink；只有一路时主画面显示该路，PiP 隐藏。 */
     private fun applySinks() {
         val main = renderer ?: return
@@ -651,6 +729,11 @@ class WebRtcSession(
             if (mainTrack === local) "local" else "remote",
             pipTrack != null, if (pipTrack === local) "local" else
                 if (pipTrack === remote) "remote" else "")
+        Log.i("WC_EVT", "applySinks main=" +
+            (if (mainTrack === local) "local" else if (mainTrack === remote) "remote" else "none") +
+            " pip=" + (if (pipTrack === local) "local" else if (pipTrack === remote) "remote" else "none") +
+            " remoteRenderOn=$remoteRenderOn")
+        updateTraceSink()
     }
 
     /**
@@ -808,7 +891,11 @@ class WebRtcSession(
         val f = factory ?: return
         val caps = f.getRtpReceiverCapabilities(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) ?: return
-        val order = listOf("H265", "H264", "VP8", "VP9", "AV1")
+        val order = when (SessionDebug.codecPref) {
+            "h264" -> listOf("H264", "H265", "VP8", "VP9", "AV1")
+            "h265" -> listOf("H265", "H264", "VP8", "VP9", "AV1")
+            else -> listOf("H265", "H264", "VP8", "VP9", "AV1")
+        }
         val sorted = caps.codecs.sortedBy { c ->
             order.indexOf(c.name.uppercase()).let { if (it < 0) order.size else it }
         }
@@ -927,6 +1014,7 @@ class WebRtcSession(
             } catch (_: Exception) {
             }
         }
+        Log.i("WC_EVT", "attachRemote old=${old?.id()} new=${track.id()}")
         remoteTrack = track
         remoteActive = true
         lastRemoteDecoded = 0L
@@ -971,6 +1059,7 @@ class WebRtcSession(
                     remoteActive = false
                     renderer?.clearImage()
                     localRenderer?.clearImage()
+                    Log.i("WC_EVT", "remote stalled ${now - lastRemoteFrameAtMs}ms clearImage")
                     listener.onLog(LogCategory.MEDIA,
                         "远端停流（收帧停滞），清屏")
                 }
@@ -990,6 +1079,8 @@ class WebRtcSession(
         }
         val inboundList = ArrayList<Inbound>()
         val outboundList = ArrayList<Outbound>()
+        var inboundRawStats: org.webrtc.RTCStats? = null
+        var inboundRawMax = -1L
         var audioIn = 0L
         var audioOut = 0L
         var level = 0.0
@@ -1012,6 +1103,10 @@ class WebRtcSession(
                             }
                         }
                         lastTickDecoded = decoded
+                        if (decoded > inboundRawMax) {
+                            inboundRawMax = decoded
+                            inboundRawStats = st
+                        }
                         inboundList.add(Inbound(
                             mime(st.members["codecId"]),
                             (st.members["frameWidth"] as? Number)?.toInt() ?: 0,
@@ -1043,6 +1138,21 @@ class WebRtcSession(
                     }
                 }
             }
+        }
+        inboundRawStats?.let { st ->
+            val m = st.members
+            fun g(k: String): Any? = m[k]
+            Log.i("WC_STATS", "fr=${g("framesReceived")} " +
+                "fd=${g("framesDecoded")} fdrop=${g("framesDropped")} " +
+                "key=${g("keyFramesDecoded")} lost=${g("packetsLost")} " +
+                "nack=${g("nackCount")} jit=${g("jitter")} " +
+                "jbDelay=${g("jitterBufferDelay")} " +
+                "jbEmit=${g("jitterBufferEmittedCount")} " +
+                "dec=${g("totalDecodeTime")} " +
+                "proc=${g("totalProcessingDelay")} " +
+                "freeze=${g("freezeCount")} " +
+                "freezeDur=${g("totalFreezesDuration")} " +
+                "impl=${g("decoderImplementation")}")
         }
         // 选中候选对：优先 transport.selectedCandidatePairId，退回 nominated/selected。
         val pairId = stats.values.firstOrNull { it.type == "transport" }

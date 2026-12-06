@@ -61,6 +61,7 @@ static struct {
   MPP_RET (*enc_cfg_init)(MppEncCfg*);
   MPP_RET (*enc_cfg_set_s32)(MppEncCfg, const char*, RK_S32);
   MPP_RET (*enc_cfg_set_u32)(MppEncCfg, const char*, RK_U32);
+  MPP_RET (*enc_cfg_get_s32)(MppEncCfg, const char*, RK_S32*);
   MPP_RET (*enc_cfg_deinit)(MppEncCfg);
 
   // mpp_packet.h
@@ -71,6 +72,7 @@ static struct {
   size_t  (*packet_get_length)(const MppPacket);
   void    (*packet_set_length)(MppPacket, size_t);
   MPP_RET (*packet_set_eos)(MppPacket);
+  MppMeta (*packet_get_meta)(const MppPacket);
 
   // mpp_frame.h
   MPP_RET (*frame_init)(MppFrame*);
@@ -93,6 +95,7 @@ static struct {
 
   // mpp_meta.h
   MPP_RET (*meta_set_packet)(MppMeta, MppMetaKey, MppPacket);
+  MPP_RET (*meta_get_s32)(MppMeta, MppMetaKey, RK_S32*);
 } mpp;
 
 // ── Lazy resolution ─────────────────────────────────────
@@ -126,6 +129,7 @@ bool MppLibLoad() {
   LOAD(enc_cfg_init);
   LOAD(enc_cfg_set_s32);
   LOAD(enc_cfg_set_u32);
+  LOAD(enc_cfg_get_s32);
   LOAD(enc_cfg_deinit);
   LOAD(packet_init);
   LOAD(packet_init_with_buffer);
@@ -134,6 +138,7 @@ bool MppLibLoad() {
   LOAD(packet_get_length);
   LOAD(packet_set_length);
   LOAD(packet_set_eos);
+  LOAD(packet_get_meta);
   LOAD(frame_init);
   LOAD(frame_deinit);
   LOAD(frame_set_width);
@@ -152,6 +157,7 @@ bool MppLibLoad() {
   LOAD(frame_get_buf_size);
   LOAD(frame_get_meta);
   LOAD(meta_set_packet);
+  LOAD(meta_get_s32);
 
   #undef LOAD
 
@@ -220,6 +226,10 @@ MPP_RET mpp_enc_cfg_set_s32(MppEncCfg cfg, const char* name, RK_S32 val) {
 
 MPP_RET mpp_enc_cfg_set_u32(MppEncCfg cfg, const char* name, RK_U32 val) {
   return mpp.enc_cfg_set_u32(cfg, name, val);
+}
+
+MPP_RET mpp_enc_cfg_get_s32(MppEncCfg cfg, const char* name, RK_S32* val) {
+  return mpp.enc_cfg_get_s32(cfg, name, val);
 }
 
 MPP_RET mpp_enc_cfg_deinit(MppEncCfg cfg) {
@@ -324,6 +334,14 @@ MppMeta mpp_frame_get_meta(const MppFrame frame) {
 
 MPP_RET mpp_meta_set_packet(MppMeta meta, MppMetaKey key, MppPacket packet) {
   return mpp.meta_set_packet(meta, key, packet);
+}
+
+MPP_RET mpp_meta_get_s32(MppMeta meta, MppMetaKey key, RK_S32* val) {
+  return mpp.meta_get_s32(meta, key, val);
+}
+
+MppMeta mpp_packet_get_meta(const MppPacket packet) {
+  return mpp.packet_get_meta(packet);
 }
 
 }  // extern "C"

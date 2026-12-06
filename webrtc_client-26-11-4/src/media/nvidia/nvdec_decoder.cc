@@ -13,6 +13,7 @@
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame.h"
 #include "media/h265/ffmpeg_api.h"
+#include "media/h265/ffmpeg_h265_decoder.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/time_utils.h"
@@ -42,8 +43,21 @@ bool FfmpegNvdecDecoder::Configure(const Settings&) {
   ctx_->flags2 |= AV_CODEC_FLAG2_FAST;
   if (api->open2(ctx_, codec, nullptr) < 0) {
     RTC_LOG(LS_ERROR) << "FfmpegNvdecDecoder: avcodec_open2 failed for "
-                      << codec_name_;
+                      << codec_name_ << ", falling back to software";
     api->free_context(&ctx_);
+    ctx_ = nullptr;
+    // NVDEC 对 960x540/640x360 等非 16 对齐高度会 open2 失败；
+    // H265 回退到 FFmpeg 软件解码，保证 PC 预览不黑屏。
+    if (is_h265_) {
+      fallback_ = std::make_unique<FfmpegH265Decoder>();
+      if (fallback_->Configure(Settings{})) {
+        if (callback_ != nullptr) {
+          fallback_->RegisterDecodeCompleteCallback(callback_);
+        }
+        RTC_LOG(LS_INFO) << "FfmpegNvdecDecoder: software HEVC fallback active";
+        return true;
+      }
+    }
     return false;
   }
   frame_ = api->frame_alloc();
@@ -58,6 +72,7 @@ bool FfmpegNvdecDecoder::Configure(const Settings&) {
 
 int32_t FfmpegNvdecDecoder::Decode(const webrtc::EncodedImage& input_image,
                                    int64_t render_time_ms) {
+  if (fallback_) return fallback_->Decode(input_image, render_time_ms);
   FfmpegApi* api = FfmpegApi::Get();
   if (api == nullptr || ctx_ == nullptr || packet_ == nullptr) {
     return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
@@ -153,15 +168,21 @@ bool FfmpegNvdecDecoder::EmitFrame(const webrtc::EncodedImage& input_image,
 int32_t FfmpegNvdecDecoder::RegisterDecodeCompleteCallback(
     webrtc::DecodedImageCallback* callback) {
   callback_ = callback;
+  if (fallback_) fallback_->RegisterDecodeCompleteCallback(callback);
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
 int32_t FfmpegNvdecDecoder::Release() {
   Close();
+  if (fallback_) {
+    fallback_->Release();
+    fallback_.reset();
+  }
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
 webrtc::VideoDecoder::DecoderInfo FfmpegNvdecDecoder::GetDecoderInfo() const {
+  if (fallback_) return fallback_->GetDecoderInfo();
   DecoderInfo info;
   info.implementation_name =
       is_h265_ ? "FFmpeg NVDEC HEVC" : "FFmpeg NVDEC H264";

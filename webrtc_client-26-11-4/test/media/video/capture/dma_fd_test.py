@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-HANDSHAKE = struct.Struct("<IIIIIIQI4x")
+HANDSHAKE = struct.Struct("<IIIIIIIQ64sII")
 MAGIC = 0x444D4131  # "DMA1"
 
 
@@ -67,12 +67,12 @@ def main():
         msg, fds = recv_fds(client)
         if len(msg) < HANDSHAKE.size:
             raise RuntimeError("short handshake %r" % msg)
-        magic, ver, slots, w, h, stride, frame_size, reserved = \
-            HANDSHAKE.unpack(msg[:HANDSHAKE.size])
-        print("handshake magic=%#x ver=%d slots=%d %dx%d stride=%d "
-              "frame_size=%d fds=%d" %
-              (magic, ver, slots, w, h, stride, frame_size, len(fds)),
-              flush=True)
+        (magic, ver, consumer_id, slots, w, h, stride, frame_size, ack_name,
+         fmt, ver_stride) = HANDSHAKE.unpack(msg[:HANDSHAKE.size])
+        print("handshake magic=%#x ver=%d consumer=%d slots=%d %dx%d "
+              "stride=%d ver_stride=%d fmt=%d frame_size=%d fds=%d" %
+              (magic, ver, consumer_id, slots, w, h, stride, ver_stride, fmt,
+               frame_size, len(fds)), flush=True)
         if magic != MAGIC or slots != len(fds) or frame_size <= 0:
             raise RuntimeError("bad handshake")
         time.sleep(2.0)

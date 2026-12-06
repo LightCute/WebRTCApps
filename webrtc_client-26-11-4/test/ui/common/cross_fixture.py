@@ -85,6 +85,9 @@ class CrossCluster:
                 "WEBRTC_HELPER_DIAG": os.environ.get(
                     "WC_HELPER_DIAG", "0"),
             })
+        for key, value in os.environ.items():
+            if key.startswith("WEBRTC_MPP_") or key == "WEBRTC_GST_SOURCE_FILE":
+                self.board.extra_env[key] = value
         self.board.start()
         return self
 

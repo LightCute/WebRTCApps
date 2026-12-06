@@ -49,6 +49,8 @@ class HelperVideoCapturer : public webrtc::test::TestVideoCapturer {
   std::string helper_path_;
   std::string dma_socket_;
   std::vector<int> dma_fds_;
+  int dma_stride_ = 0;
+  int dma_ver_stride_ = 0;
   int dma_client_fd_ = -1;
   DmaAckBlock* dma_ack_ = nullptr;
   int dma_ack_fd_ = -1;

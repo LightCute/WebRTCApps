@@ -1917,12 +1917,16 @@ bool webrtc_engine::SetVideoProfileImpl(int width, int height, int fps) {
     }
     dev = devices.front();
   }
-  // 校验：该设备的采集能力必须覆盖 尺寸+帧率。
-  auto caps = webrtc_media::GetVideoDeviceCapabilities(dev);
-  if (!webrtc_media::IsProfileSupported(caps, width, height, fps)) {
-    RTC_LOG(LS_WARNING) << "SetVideoProfile: unsupported " << width << "x"
-                        << height << "@" << fps << " on " << dev.id;
-    return false;
+  // 测试专用文件输入允许任意测试档位；生产摄像头仍严格校验。
+  const char* source_file = std::getenv("WEBRTC_GST_SOURCE_FILE");
+  const bool file_mode = source_file != nullptr && *source_file != '\0';
+  if (!file_mode) {
+    auto caps = webrtc_media::GetVideoDeviceCapabilities(dev);
+    if (!webrtc_media::IsProfileSupported(caps, width, height, fps)) {
+      RTC_LOG(LS_WARNING) << "SetVideoProfile: unsupported " << width << "x"
+                          << height << "@" << fps << " on " << dev.id;
+      return false;
+    }
   }
 
   if (!video_source_) {

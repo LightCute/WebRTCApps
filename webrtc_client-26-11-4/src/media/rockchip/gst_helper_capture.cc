@@ -67,20 +67,25 @@ std::string HelperPath() {
 
 std::unique_ptr<HelperVideoCapturer> HelperVideoCapturer::Create(
     const VideoDeviceInfo& dev) {
-  if (dev.is_synthetic) {
+  const char* source_file = std::getenv("WEBRTC_GST_SOURCE_FILE");
+  const bool file_mode = source_file != nullptr && *source_file != '\0';
+  if (dev.is_synthetic && !file_mode) {
     return nullptr;
   }
-  const std::vector<VideoFormatCapability> caps =
-      GetVideoDeviceCapabilities(dev);
-  if (EffectivePixelFormat(caps, dev.width, dev.height) != "MJPG") {
-    RTC_LOG(LS_INFO) << "HelperVideoCapturer: " << dev.id
-                     << " has no MJPG for " << dev.width << "x" << dev.height;
-    return nullptr;
-  }
-  const int node = ResolveV4l2Node(dev);
-  if (node < 0) {
-    RTC_LOG(LS_WARNING) << "HelperVideoCapturer: cannot resolve " << dev.id;
-    return nullptr;
+  int node = 0;
+  if (!file_mode) {
+    const std::vector<VideoFormatCapability> caps =
+        GetVideoDeviceCapabilities(dev);
+    if (EffectivePixelFormat(caps, dev.width, dev.height) != "MJPG") {
+      RTC_LOG(LS_INFO) << "HelperVideoCapturer: " << dev.id
+                       << " has no MJPG for " << dev.width << "x" << dev.height;
+      return nullptr;
+    }
+    node = ResolveV4l2Node(dev);
+    if (node < 0) {
+      RTC_LOG(LS_WARNING) << "HelperVideoCapturer: cannot resolve " << dev.id;
+      return nullptr;
+    }
   }
   const std::string helper = HelperPath();
   if (access(helper.c_str(), R_OK) != 0) {
@@ -164,6 +169,7 @@ bool HelperVideoCapturer::SpawnHelper() {
     exe = kPython;
     args.push_back(kPython);
   }
+  const char* source_file = std::getenv("WEBRTC_GST_SOURCE_FILE");
   args.insert(args.end(), {
       helper_path_,
       "--device",
@@ -179,6 +185,11 @@ bool HelperVideoCapturer::SpawnHelper() {
       "--slots",
       "3",
   });
+  if (source_file != nullptr && *source_file != '\0') {
+    args.push_back("--file");
+    args.push_back(source_file);
+    args.push_back("--loop");
+  }
   if (!is_python) {
     args.push_back("--rga");
     if (use_dma_) {
@@ -342,12 +353,22 @@ bool HelperVideoCapturer::ConnectDma() {
   mh.msg_control = cbuf;
   mh.msg_controllen = sizeof(cbuf);
   const ssize_t n = recvmsg(sock, &mh, 0);
+  const uint64_t min_frame_size =
+      static_cast<uint64_t>(hs.stride) * hs.ver_stride * 3 / 2;
   if (n != static_cast<ssize_t>(sizeof(hs)) ||
       hs.magic != kGstDmaMagic || hs.version != kGstDmaVersion ||
       hs.slot_count == 0 || hs.slot_count > 16 || hs.frame_size == 0 ||
-      hs.ack_name[0] == '\0') {
+      hs.ack_name[0] == '\0' || hs.width == 0 || hs.height == 0 ||
+      hs.stride < hs.width || hs.ver_stride < hs.height ||
+      hs.frame_size < min_frame_size) {
     close(sock);
-    RTC_LOG(LS_ERROR) << "HelperVideoCapturer: bad dma handshake";
+    RTC_LOG(LS_ERROR) << "HelperVideoCapturer: bad dma handshake"
+                      << " magic=" << hs.magic << " ver=" << hs.version
+                      << " " << hs.width << "x" << hs.height
+                      << " stride=" << hs.stride
+                      << " ver_stride=" << hs.ver_stride
+                      << " frame_size=" << hs.frame_size
+                      << " min=" << min_frame_size;
     return false;
   }
   for (struct cmsghdr* c = CMSG_FIRSTHDR(&mh); c != nullptr;
@@ -393,10 +414,14 @@ bool HelperVideoCapturer::ConnectDma() {
   }
   dma_consumer_id_ = static_cast<int>(hs.consumer_id);
   dma_client_fd_ = sock;
+  dma_stride_ = static_cast<int>(hs.stride);
+  dma_ver_stride_ = static_cast<int>(hs.ver_stride);
   RTC_LOG(LS_INFO) << "HelperVideoCapturer: consumer " << dma_consumer_id_
                    << " received " << dma_fds_.size()
-                   << " dma fds frame_size=" << hs.frame_size
-                   << " ack=" << ack_path;
+                   << " dma fds " << hs.width << "x" << hs.height
+                   << " stride=" << dma_stride_
+                   << " ver_stride=" << dma_ver_stride_
+                   << " frame_size=" << hs.frame_size << " ack=" << ack_path;
   return true;
 }
 
@@ -470,6 +495,7 @@ void HelperVideoCapturer::ReaderLoop() {
       const uint32_t w = best->width;
       const uint32_t h = best->height;
       const uint32_t stride = best->stride;
+      const uint32_t ver_stride = best->ver_stride != 0 ? best->ver_stride : h;
       const uint32_t size = best->size;
       const bool is_nv16 =
           best->format == static_cast<uint32_t>(GstPixelFormat::kNV16);
@@ -479,13 +505,20 @@ void HelperVideoCapturer::ReaderLoop() {
           best->format == static_cast<uint32_t>(GstPixelFormat::kNV12DmaBuf);
       const bool is_i420_dma =
           best->format == static_cast<uint32_t>(GstPixelFormat::kI420DmaBuf);
+      const bool bad_shm_nv16 =
+          is_nv16 &&
+          size < static_cast<uint64_t>(stride) * h * 2;
+      const bool bad_shm_nv12 =
+          is_nv12 &&
+          (ver_stride < h ||
+           size < static_cast<uint64_t>(stride) * ver_stride * 3 / 2);
       if ((!is_nv16 && !is_nv12 && !is_dma && !is_i420_dma) || w == 0 ||
-          h == 0 || stride < w ||
-          (!is_dma && !is_i420_dma &&
-           size < static_cast<uint64_t>(stride) * h * (is_nv16 ? 2 : 3) / 2)) {
+          h == 0 || stride < w || ver_stride < h || bad_shm_nv16 ||
+          bad_shm_nv12) {
         RTC_LOG(LS_WARNING) << "HelperVideoCapturer: bad frame " << w << "x"
-                            << h << " stride=" << stride << " size=" << size
-                            << " fmt=" << best->format;
+                            << h << " stride=" << stride
+                            << " ver_stride=" << ver_stride
+                            << " size=" << size << " fmt=" << best->format;
         continue;
       }
       if (static_cast<int>(w) != width_ || static_cast<int>(h) != height_) {
@@ -523,8 +556,9 @@ void HelperVideoCapturer::ReaderLoop() {
         if (slot >= dma_fds_.size()) {
           continue;
         }
-        auto buf = webrtc::CreateNv12DmaBufBuffer(width_, height_,
-                                                  dma_fds_[slot]);
+        auto buf = webrtc::CreateNv12DmaBufBuffer(
+            width_, height_, dma_fds_[slot], static_cast<int>(stride),
+            static_cast<int>(ver_stride));
         if (!buf) {
           continue;
         }
@@ -560,7 +594,8 @@ void HelperVideoCapturer::ReaderLoop() {
       } else {
         // Helper already did RGA NV16->NV12 into SHM; copy planes.
         const uint8_t* src_y = data;
-        const uint8_t* src_uv = data + static_cast<size_t>(stride) * height_;
+        const uint8_t* src_uv =
+            data + static_cast<size_t>(stride) * ver_stride;
         for (int y = 0; y < height_; ++y) {
           std::memcpy(nv12->MutableDataY() +
                           static_cast<size_t>(y) * nv12->StrideY(),

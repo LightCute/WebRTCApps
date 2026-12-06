@@ -1,0 +1,78 @@
+[
+  {
+    "case": "base_1500",
+    "env": {},
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/base_1500.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/base_1500.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "stats1",
+    "env": {
+      "WEBRTC_MPP_STATS_TIME": "1"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/stats1.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/stats1.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "maxreenc",
+    "env": {
+      "WEBRTC_MPP_MAX_REENC": "1"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/maxreenc.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/maxreenc.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "tight_cbr",
+    "env": {
+      "WEBRTC_MPP_RC_MIN_PCT": "100",
+      "WEBRTC_MPP_RC_MAX_PCT": "105"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/tight_cbr.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/tight_cbr.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "vbr",
+    "env": {
+      "WEBRTC_MPP_RC_MODE": "0"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/vbr.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/vbr.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "drop1",
+    "env": {
+      "WEBRTC_MPP_DROP_MODE": "1"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/drop1.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/drop1.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  },
+  {
+    "case": "init500",
+    "env": {
+      "WEBRTC_MPP_INIT_BPS": "500000"
+    },
+    "returncode": 2,
+    "json": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/init500.json",
+    "run_log": "/home/light/webrtc/checkout/src/apps/webrtc_client-26-11-4/test/test/perf/results/2026-12-04/rc_matrix/init500.log",
+    "board_log": "/tmp/wc_cross_logs/webrtc_engine_20261204_133726.log",
+    "board_lines": []
+  }
+]

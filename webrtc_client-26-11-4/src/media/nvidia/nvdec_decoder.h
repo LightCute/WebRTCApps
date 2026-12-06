@@ -2,6 +2,7 @@
 #define APPS_WEBRTC_CLIENT_MEDIA_NVIDIA_NVDEC_DECODER_H_
 
 #include <cstdint>
+#include <memory>
 
 #include "api/video_codecs/video_decoder.h"
 
@@ -38,6 +39,7 @@ class FfmpegNvdecDecoder : public webrtc::VideoDecoder {
   AVFrame* frame_ = nullptr;
   AVPacket* packet_ = nullptr;
   webrtc::DecodedImageCallback* callback_ = nullptr;
+  std::unique_ptr<webrtc::VideoDecoder> fallback_;
 };
 
 }  // namespace webrtc_media

@@ -14,7 +14,7 @@ import time
 from multiprocessing.shared_memory import SharedMemory
 
 GLOBAL = struct.Struct("<IIIIIIII")
-SLOT = struct.Struct("<IIIIIIQII")
+SLOT = struct.Struct("<IIIIIIQIII")
 GLOBAL_MAGIC = 0x47535431
 SLOT_MAGIC = 0x544F4C53
 SLOT_AREA_OFF = 64
@@ -73,7 +73,7 @@ def main():
 
         magic, ver, slots, slot_size, gw, gh, gstride, _ = GLOBAL.unpack_from(
             shm.buf, 0)
-        if magic != GLOBAL_MAGIC or ver != 1:
+        if magic != GLOBAL_MAGIC or ver != 2:
             print(f"driver: bad global header magic={magic:#x} ver={ver}",
                   flush=True)
             return 1
@@ -97,8 +97,8 @@ def main():
             for i in range(slots):
                 off = SLOT_AREA_OFF + i * slot_size
                 try:
-                    m, seq, w, h, stride, fmt, pts, size, _r = SLOT.unpack_from(
-                        shm.buf, off)
+                    m, seq, w, h, stride, fmt, pts, size, _r, ver_stride = \
+                        SLOT.unpack_from(shm.buf, off)
                 except struct.error:
                     continue
                 if m != SLOT_MAGIC or seq % 2 != 0 or seq <= last_seq:

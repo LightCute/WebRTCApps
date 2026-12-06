@@ -61,6 +61,16 @@ static bool MppLoad() {
 namespace webrtc {
 
 namespace {
+const char* MppCodecName(MppVideoCodec codec) {
+  return codec == MppVideoCodec::kH265 ? "H265" : "H264";
+}
+
+int MppEnvInt(const char* name, int fallback) {
+  const char* env = std::getenv(name);
+  if (env == nullptr || *env == '\0') return fallback;
+  return std::atoi(env);
+}
+
 bool UseMppI420() {
   static const bool enabled = [] {
     const char* env = std::getenv("WEBRTC_MPP_I420");
@@ -160,6 +170,7 @@ struct MppH264Encoder::Impl {
   int64_t last_rates_ms_ = 0;
   int last_rc_bps_ = -1;
   int last_rc_fps_ = -1;
+  bool input_logged_ = false;
   // 编码输出诊断（每秒汇总；默认只在日志里，不影响码流）。
   int target_bps_ = 0;
   int64_t stat_start_ms_ = 0;
@@ -167,17 +178,82 @@ struct MppH264Encoder::Impl {
   uint64_t stat_bytes_ = 0;
   uint64_t stat_key_frames_ = 0;
   uint64_t stat_key_bytes_ = 0;
+  uint64_t stat_idr_frames_ = 0;  // 包内真实 IDR/IRAP 数量（只读诊断）
+  uint64_t stat_vps_ = 0;
+  uint64_t stat_sps_ = 0;
+  uint64_t stat_pps_ = 0;
+  uint64_t stat_setrates_ = 0;
+  uint64_t stat_fps_chg_ = 0;
+  int64_t last_nal_log_ms_ = 0;
+  int64_t last_cfg_apply_ms_ = 0;
   uint64_t max_frame_bytes_ = 0;
   uint64_t max_key_bytes_ = 0;
   int64_t stat_encode_us_ = 0;
   int64_t max_encode_us_ = 0;
+  int64_t stat_qp_sum_ = 0;
+  int stat_qp_frames_ = 0;
+  int last_rt_bps_ = -1;
 
-  void ReportEncodeStats(size_t len, bool key, int64_t encode_us) {
+  // 扫描编码包里的 Annex-B NAL 类型（只读诊断）。
+  struct NalInfo {
+    bool idr = false;
+    bool vps = false;
+    bool sps = false;
+    bool pps = false;
+    int irap_type = -1;
+  };
+
+  NalInfo ScanNals(const uint8_t* p, size_t n) const {
+    NalInfo info;
+    const bool h265 = codec == MppVideoCodec::kH265;
+    for (size_t i = 0; i + 3 < n; ++i) {
+      size_t sc = 0;
+      if (p[i] == 0 && p[i + 1] == 0) {
+        if (p[i + 2] == 1) {
+          sc = 3;
+        } else if (i + 3 < n && p[i + 2] == 0 && p[i + 3] == 1) {
+          sc = 4;
+        }
+      }
+      if (sc == 0) continue;
+      const size_t off = i + sc;
+      if (off + 2 > n) break;
+      if (h265) {
+        const int t = (p[off] >> 1) & 0x3F;
+        if (t == 32) info.vps = true;
+        if (t == 33) info.sps = true;
+        if (t == 34) info.pps = true;
+        if (t >= 16 && t <= 23) {
+          info.idr = true;
+          info.irap_type = t;  // 16-18 BLA, 19/20 IDR, 21 CRA
+        }
+      } else {
+        const int t = p[off] & 0x1F;
+        if (t == 7) info.sps = true;
+        if (t == 8) info.pps = true;
+        if (t == 5) {
+          info.idr = true;
+          info.irap_type = 5;
+        }
+      }
+      i = off;
+    }
+    return info;
+  }
+
+  void ReportEncodeStats(size_t len, bool key, int64_t encode_us, int qp,
+                         int rt_bps, bool packet_idr) {
     const int64_t now_ms = webrtc::TimeMillis();
     if (stat_start_ms_ == 0) stat_start_ms_ = now_ms;
     ++stat_frames_;
+    if (packet_idr) ++stat_idr_frames_;
     stat_bytes_ += len;
     stat_encode_us_ += encode_us;
+    if (qp >= 0) {
+      stat_qp_sum_ += qp;
+      ++stat_qp_frames_;
+    }
+    if (rt_bps > 0) last_rt_bps_ = rt_bps;
     if (encode_us > max_encode_us_) max_encode_us_ = encode_us;
     if (len > max_frame_bytes_) max_frame_bytes_ = len;
     if (key) {
@@ -187,29 +263,100 @@ struct MppH264Encoder::Impl {
       RTC_LOG(LS_INFO) << "MppEncoder keyframe len=" << len
                        << " key_total=" << stat_key_frames_;
     }
+    if (len > 80000 || encode_us > 20000) {
+      RTC_LOG(LS_WARNING) << "MppEncoder abnormal frame codec="
+                          << MppCodecName(codec) << " " << w << "x" << h
+                          << " len=" << len << " key=" << (key ? 1 : 0)
+                          << " encode_us=" << encode_us
+                          << " target_kbps=" << target_bps_ / 1000;
+    }
     const int64_t elapsed = now_ms - stat_start_ms_;
     if (elapsed < 1000) return;
     const double sec = elapsed / 1000.0;
     RTC_LOG(LS_INFO)
-        << "MppEncoder out fps=" << stat_frames_ / sec
+        << "MppEncoder out codec=" << MppCodecName(codec)
+        << " " << w << "x" << h
+        << " fps=" << stat_frames_ / sec
         << " kbps=" << stat_bytes_ * 8 / 1000.0 / sec
         << " key=" << stat_key_frames_
+        << " idr=" << stat_idr_frames_
+        << " vps/sps/pps=" << stat_vps_ << "/" << stat_sps_ << "/"
+        << stat_pps_
+        << " setrates=" << stat_setrates_
+        << " fps_chg=" << stat_fps_chg_
         << " key_kbps=" << stat_key_bytes_ * 8 / 1000.0 / sec
         << " max_frame=" << max_frame_bytes_
         << " max_key=" << max_key_bytes_
         << " enc_avg_us="
         << (stat_frames_ ? stat_encode_us_ / stat_frames_ : 0)
         << " enc_max_us=" << max_encode_us_
-        << " target_kbps=" << target_bps_ / 1000;
+        << " target_kbps=" << target_bps_ / 1000
+        << " qp_avg="
+        << (stat_qp_frames_ ? stat_qp_sum_ / stat_qp_frames_ : -1)
+        << " rt_bps=" << last_rt_bps_;
     stat_start_ms_ = now_ms;
     stat_frames_ = 0;
     stat_bytes_ = 0;
     stat_key_frames_ = 0;
     stat_key_bytes_ = 0;
+    stat_idr_frames_ = 0;
+    stat_vps_ = 0;
+    stat_sps_ = 0;
+    stat_pps_ = 0;
+    stat_setrates_ = 0;
+    stat_fps_chg_ = 0;
     max_frame_bytes_ = 0;
     max_key_bytes_ = 0;
     stat_encode_us_ = 0;
     max_encode_us_ = 0;
+    stat_qp_sum_ = 0;
+    stat_qp_frames_ = 0;
+    last_rt_bps_ = -1;
+  }
+
+  void LogRcCfg(const char* stage) {
+    if (mpi == nullptr || ctx == nullptr) return;
+    MppEncCfg cfg = nullptr;
+    if (mpp_enc_cfg_init(&cfg) != MPP_OK) return;
+    const MPP_RET ret = mpi->control(ctx, MPP_ENC_GET_CFG, cfg);
+    RK_S32 mode = -1, target = -1, max = -1, min = -1;
+    RK_S32 fps_in = -1, fps_out = -1, qp_init = -1, qp_max = -1;
+    RK_S32 qp_min = -1, max_reenc = -1, stats_time = -1;
+    RK_S32 gop = -1, const_intra = -1, scene_mode = -1, super_mode = -1;
+    RK_S32 max_i_prop = -1, min_i_prop = -1;
+    mpp_enc_cfg_get_s32(cfg, "rc:mode", &mode);
+    mpp_enc_cfg_get_s32(cfg, "rc:bps_target", &target);
+    mpp_enc_cfg_get_s32(cfg, "rc:bps_max", &max);
+    mpp_enc_cfg_get_s32(cfg, "rc:bps_min", &min);
+    mpp_enc_cfg_get_s32(cfg, "rc:fps_in_num", &fps_in);
+    mpp_enc_cfg_get_s32(cfg, "rc:fps_out_num", &fps_out);
+    mpp_enc_cfg_get_s32(cfg, "h265:qp_init", &qp_init);
+    mpp_enc_cfg_get_s32(cfg, "h265:qp_max", &qp_max);
+    mpp_enc_cfg_get_s32(cfg, "h265:qp_min", &qp_min);
+    mpp_enc_cfg_get_s32(cfg, "rc:max_reenc_times", &max_reenc);
+    mpp_enc_cfg_get_s32(cfg, "rc:stats_time", &stats_time);
+    mpp_enc_cfg_get_s32(cfg, "rc:gop", &gop);
+    mpp_enc_cfg_get_s32(cfg,
+        codec == MppVideoCodec::kH265 ? "h265:const_intra" : "h264:const_intra",
+        &const_intra);
+    mpp_enc_cfg_get_s32(cfg, "tune:scene_mode", &scene_mode);
+    mpp_enc_cfg_get_s32(cfg, "rc:super_mode", &super_mode);
+    mpp_enc_cfg_get_s32(cfg, "rc:max_i_prop", &max_i_prop);
+    mpp_enc_cfg_get_s32(cfg, "rc:min_i_prop", &min_i_prop);
+    mpp_enc_cfg_deinit(cfg);
+    RTC_LOG(LS_INFO) << "MppEncoder RC readback " << stage << " ret=" << ret
+                     << " codec=" << MppCodecName(codec) << " " << w << "x"
+                     << h << " mode=" << mode << " target=" << target
+                     << " max=" << max << " min=" << min
+                     << " fps_in/out=" << fps_in << "/" << fps_out
+                     << " qp_init/max/min=" << qp_init << "/" << qp_max
+                     << "/" << qp_min
+                     << " gop=" << gop
+                     << " const_intra=" << const_intra
+                     << " scene_mode=" << scene_mode
+                     << " super_mode=" << super_mode
+                     << " i_prop=" << min_i_prop << "-" << max_i_prop << " max_reenc=" << max_reenc
+                     << " stats_time=" << stats_time;
   }
 
   ~Impl() { RTC_LOG(LS_INFO) << "~Impl() enc"; Release(); }
@@ -253,7 +400,9 @@ struct MppH264Encoder::Impl {
 
     w = codec_config.width;
     h = codec_config.height;
-    hor_stride = ALIGN(w, 8);
+    // 与 helper/DMA 输出的 out_stride 对齐，保证 1080p 等尺寸下
+    // MPP import 的 hor_stride 和 buffer 实际 stride 一致。
+    hor_stride = ALIGN(w, 32);
     ver_stride = ALIGN(h, 16);
     frame_size = hor_stride * ver_stride * 3 / 2;
 //    RTC_LOG(LS_INFO) << "  frame " << w << "x" << h << " stride=" << hor_stride
@@ -308,20 +457,76 @@ struct MppH264Encoder::Impl {
       mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", hor_stride);
       mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", ver_stride);
       mpp_enc_cfg_set_s32(cfg, "prep:format", MPP_FMT_YUV420SP);
-      int bps = codec_config.maxBitrate * 1000;
+      // 不要在 Init 时直接用 WebRTC 的 maxBitrate（常见 2M/60fps）。
+      // MPP 从高 target 向下切到低 target 时 RC 很容易不收敛：
+      // QP 停在 init 值、输出仍是 3–5M，pacer 堆积。
+      // 初始化用一个较低基线，后续 SetRates 只做小幅上/下调整。
+      int bps = 1000000;
+      if (const char* env = std::getenv("WEBRTC_MPP_INIT_BPS")) {
+        const int v = std::atoi(env);
+        if (v > 0) bps = v;
+      } else if (codec_config.maxBitrate > 0) {
+        bps = std::min(static_cast<int>(codec_config.maxBitrate) * 1000, bps);
+      }
       if (bps <= 0) bps = 300000;
+      int init_fps = 30;
+      if (const char* env = std::getenv("WEBRTC_MPP_INIT_FPS")) {
+        const int v = std::atoi(env);
+        if (v > 0) init_fps = v;
+      }
       target_bps_ = bps;
-      const int set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", 1);
+      const int rc_mode = MppEnvInt("WEBRTC_MPP_RC_MODE", 0);
+      const int min_pct = MppEnvInt("WEBRTC_MPP_RC_MIN_PCT", 50);
+      const int max_pct = MppEnvInt("WEBRTC_MPP_RC_MAX_PCT", 120);
+      const int max_reenc = MppEnvInt("WEBRTC_MPP_MAX_REENC", 0);
+      const int stats_time = MppEnvInt("WEBRTC_MPP_STATS_TIME", 0);
+      const int drop_mode = MppEnvInt("WEBRTC_MPP_DROP_MODE", 0);
+      const int set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", rc_mode);
       const int set_target =
           mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
       const int set_max =
-          mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 12 / 10);
+          mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * max_pct / 100);
       const int set_min =
-          mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 2);
-      const int set_gop = mpp_enc_cfg_set_s32(cfg, "rc:gop", 60);
-      const int fps = codec_config.maxFramerate > 0
-                          ? codec_config.maxFramerate
-                          : 30;
+          mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps * min_pct / 100);
+      const int set_gop =
+          mpp_enc_cfg_set_s32(cfg, "rc:gop", MppEnvInt("WEBRTC_MPP_GOP", 60));
+      const int min_i_prop = MppEnvInt("WEBRTC_MPP_MIN_I_PROP", -1);
+      if (min_i_prop >= 0) {
+        mpp_enc_cfg_set_s32(cfg, "rc:min_i_prop", min_i_prop);
+      }
+      const int max_i_prop = MppEnvInt("WEBRTC_MPP_MAX_I_PROP", -1);
+      if (max_i_prop >= 0) {
+        mpp_enc_cfg_set_s32(cfg, "rc:max_i_prop", max_i_prop);
+      }
+      // 诊断/调参：MPP 可能因场景切换等自行插入 IDR。
+      const int scene_mode = MppEnvInt("WEBRTC_MPP_SCENE_MODE", -1);
+      if (scene_mode >= 0) {
+        const int r = mpp_enc_cfg_set_s32(cfg, "tune:scene_mode", scene_mode);
+        RTC_LOG(LS_INFO) << "MppEncoder tune:scene_mode=" << scene_mode
+                         << " ret=" << r;
+      }
+      const int super_mode = MppEnvInt("WEBRTC_MPP_SUPER_MODE", -1);
+      if (super_mode >= 0) {
+        const int r = mpp_enc_cfg_set_s32(cfg, "rc:super_mode", super_mode);
+        RTC_LOG(LS_INFO) << "MppEncoder rc:super_mode=" << super_mode
+                         << " ret=" << r;
+      }
+      const int const_intra = MppEnvInt("WEBRTC_MPP_CONST_INTRA", -1);
+      if (const_intra >= 0) {
+        const char* ci_key = codec == MppVideoCodec::kH265
+                                 ? "h265:const_intra"
+                                 : "h264:const_intra";
+        const int r = mpp_enc_cfg_set_s32(cfg, ci_key, const_intra);
+        RTC_LOG(LS_INFO) << "MppEncoder " << ci_key << "=" << const_intra
+                         << " ret=" << r;
+      }
+      mpp_enc_cfg_set_s32(cfg, "rc:max_reenc_times", max_reenc);
+      mpp_enc_cfg_set_s32(cfg, "rc:stats_time", stats_time);
+      mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", drop_mode);
+      const int fps =
+          codec_config.maxFramerate > 0
+              ? std::min(static_cast<int>(codec_config.maxFramerate), init_fps)
+              : init_fps;
       mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
       mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
       mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
@@ -329,26 +534,29 @@ struct MppH264Encoder::Impl {
       mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
       // 与官方 mpi_rc2_test 对齐：必须给出 QP 范围，否则 MPP 默认画质
       // 过高，rc:bps_target 压不住实际输出。
+      int qp_ret_init = MPP_NOK, qp_ret_max = MPP_NOK;
+      int qp_ret_min = MPP_NOK, qp_ret_max_i = MPP_NOK;
+      int qp_ret_min_i = MPP_NOK;
       if (codec == MppVideoCodec::kH265) {
-        mpp_enc_cfg_set_s32(cfg, "h265:qp_init", 26);
-        mpp_enc_cfg_set_s32(cfg, "h265:qp_max", 51);
-        mpp_enc_cfg_set_s32(cfg, "h265:qp_min", 10);
-        mpp_enc_cfg_set_s32(cfg, "h265:qp_max_i", 46);
-        mpp_enc_cfg_set_s32(cfg, "h265:qp_min_i", 18);
+        qp_ret_init = mpp_enc_cfg_set_s32(cfg, "h265:qp_init", 26);
+        qp_ret_max = mpp_enc_cfg_set_s32(cfg, "h265:qp_max", 51);
+        qp_ret_min = mpp_enc_cfg_set_s32(cfg, "h265:qp_min", 10);
+        qp_ret_max_i = mpp_enc_cfg_set_s32(cfg, "h265:qp_max_i", 46);
+        qp_ret_min_i = mpp_enc_cfg_set_s32(cfg, "h265:qp_min_i", 18);
       } else {
         mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
         mpp_enc_cfg_set_s32(cfg, "h264:level", 40);
         mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
         mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
         mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 1);
-        mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
-        mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
-        mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
-        mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
-        mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
+        qp_ret_init = mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
+        qp_ret_max = mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
+        qp_ret_min = mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
+        qp_ret_max_i = mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
+        qp_ret_min_i = mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
       }
       // 与官方 sample 对齐：默认不在码率溢出时丢帧。
-      mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", 0);
+      mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", drop_mode);
       mpp_enc_cfg_set_u32(cfg, "rc:drop_thd", 20);
       mpp_enc_cfg_set_u32(cfg, "rc:drop_gap", 1);
       mpp_enc_cfg_set_u32(cfg, "rc:debreath_en", 0);
@@ -356,10 +564,17 @@ struct MppH264Encoder::Impl {
       const MPP_RET cfg_ret = mpi->control(ctx, MPP_ENC_SET_CFG, cfg);
       mpp_enc_cfg_deinit(cfg);
       RTC_LOG(LS_INFO) << "MPP ENC_SET_CFG ret=" << cfg_ret
+                       << " codec=" << MppCodecName(codec)
+                       << " " << w << "x" << h
                        << " set_ret mode/target/max/min/gop="
                        << set_mode << "/" << set_target << "/" << set_max
                        << "/" << set_min << "/" << set_gop
+                       << " qp_set_ret init/max/min/max_i/min_i="
+                       << qp_ret_init << "/" << qp_ret_max << "/"
+                       << qp_ret_min << "/" << qp_ret_max_i << "/"
+                       << qp_ret_min_i
                        << " target_bps=" << bps << " fps=" << fps;
+      LogRcCfg("init");
     }
 
     ready = true;
@@ -397,6 +612,8 @@ struct MppH264Encoder::Impl {
       }
     }
     int ys = w * h, uvs = ys / 4;
+    const int aligned_y = hor_stride * ver_stride;
+    const int uv_h = (h + 1) / 2;
 //    RTC_LOG(LS_INFO) << "  EncodeOne: get buf ptr...";
     uint8_t* dst = (uint8_t*)mpp_buffer_get_ptr_with_caller(frm_buf, __func__);
 //    RTC_LOG(LS_INFO) << "  EncodeOne: buf ptr=" << (void*)dst << " ys=" << ys;
@@ -416,6 +633,23 @@ struct MppH264Encoder::Impl {
     if (buf->type() == webrtc::VideoFrameBuffer::Type::kNV12) {
       auto* nv12_buf = static_cast<const webrtc::NV12BufferInterface*>(buf.get());
       int external_fd = GetNv12DmaBufFd(frame);
+      if (!input_logged_) {
+        input_logged_ = true;
+        RTC_LOG(LS_INFO) << "MppEncoder input NV12 " << w << "x" << h
+                         << " fd=" << external_fd
+                         << " StrideY=" << nv12_buf->StrideY()
+                         << " StrideUV=" << nv12_buf->StrideUV()
+                         << " hor=" << hor_stride
+                         << " ver=" << ver_stride;
+        if (external_fd >= 0 &&
+            (nv12_buf->StrideY() != hor_stride ||
+             nv12_buf->StrideUV() != hor_stride)) {
+          RTC_LOG(LS_WARNING) << "MppEncoder DMA stride mismatch buf="
+                              << nv12_buf->StrideY() << "/"
+                              << nv12_buf->StrideUV()
+                              << " mpp=" << hor_stride;
+        }
+      }
       if (external_fd >= 0) {
         // 按 fd 缓存 import 结果：DMA 环有 8 个不同 fd，逐帧 import 会成为瓶颈。
         MppBuffer imported = nullptr;
@@ -438,15 +672,34 @@ struct MppH264Encoder::Impl {
         if (imported) {
           mpp_frame_set_buffer(frm, imported);
         } else {
-//          RTC_LOG(LS_WARNING) << "  DMA-BUF import failed, CPU fallback";
-          memcpy(dst, nv12_buf->DataY(), ys);
-          memcpy(dst + ys, nv12_buf->DataUV(), uvs * 2);
+          RTC_LOG(LS_WARNING) << "MppEncoder DMA-BUF import failed, CPU fallback";
+          for (int row = 0; row < h; ++row) {
+            memcpy(dst + static_cast<size_t>(row) * hor_stride,
+                   nv12_buf->DataY() +
+                       static_cast<size_t>(row) * nv12_buf->StrideY(),
+                   w);
+          }
+          for (int row = 0; row < uv_h; ++row) {
+            memcpy(dst + aligned_y + static_cast<size_t>(row) * hor_stride,
+                   nv12_buf->DataUV() +
+                       static_cast<size_t>(row) * nv12_buf->StrideUV(),
+                   w);
+          }
           mpp_frame_set_buffer(frm, frm_buf);
         }
       } else {
-//        RTC_LOG(LS_INFO) << "  EncodeOne: srcY=" << (void*)nv12_buf->DataY() << " srcUV=" << (void*)nv12_buf->DataUV() << " (NV12 path)";
-        memcpy(dst, nv12_buf->DataY(), ys);
-        memcpy(dst + ys, nv12_buf->DataUV(), uvs * 2);
+        for (int row = 0; row < h; ++row) {
+          memcpy(dst + static_cast<size_t>(row) * hor_stride,
+                 nv12_buf->DataY() +
+                     static_cast<size_t>(row) * nv12_buf->StrideY(),
+                 w);
+        }
+        for (int row = 0; row < uv_h; ++row) {
+          memcpy(dst + aligned_y + static_cast<size_t>(row) * hor_stride,
+                 nv12_buf->DataUV() +
+                     static_cast<size_t>(row) * nv12_buf->StrideUV(),
+                 w);
+        }
         mpp_frame_set_buffer(frm, frm_buf);
       }
     } else {
@@ -479,7 +732,6 @@ struct MppH264Encoder::Impl {
         // I420 layout: Y plane, then U, then V, all with aligned strides.
         const int ys_aligned = hor_stride * ver_stride;
         const int uv_w = (w + 1) / 2;
-        const int uv_h = (h + 1) / 2;
         const int uv_stride = hor_stride / 2;
         uint8_t* dst_y = dst;
         uint8_t* dst_u = dst + ys_aligned;
@@ -571,7 +823,34 @@ frame_ready:
     img._frameType = is_key ? VideoFrameType::kVideoFrameKey
                             : VideoFrameType::kVideoFrameDelta;
     const int64_t encode_us = webrtc::TimeMicros() - encode_t0_us;
-    ReportEncodeStats(len, is_key, encode_us);
+    int qp = -1;
+    int rt_bps = -1;
+    MppMeta pmeta = mpp_packet_get_meta(pkt);
+    if (pmeta != nullptr) {
+      RK_S32 q = -1;
+      RK_S32 b = -1;
+      if (mpp_meta_get_s32(pmeta, KEY_ENC_AVERAGE_QP, &q) == MPP_OK) qp = q;
+      if (mpp_meta_get_s32(pmeta, KEY_ENC_BPS_RT, &b) == MPP_OK) rt_bps = b;
+    }
+    const uint8_t* pkt_data = static_cast<const uint8_t*>(data);
+    const NalInfo nal = ScanNals(pkt_data, len);
+    if (nal.vps) ++stat_vps_;
+    if (nal.sps) ++stat_sps_;
+    if (nal.pps) ++stat_pps_;
+    if (nal.idr) {
+      const int64_t nal_now = webrtc::TimeMillis();
+      if (nal_now - last_nal_log_ms_ >= 1000) {
+        last_nal_log_ms_ = nal_now;
+        char hx[3 * 32 + 1] = {};
+        const size_t hn = len < 32 ? len : 32;
+        for (size_t k = 0; k < hn; ++k) {
+          snprintf(hx + k * 3, 4, "%02x ", pkt_data[k]);
+        }
+        RTC_LOG(LS_INFO) << "MppEncoder idr packet len=" << len
+                         << " nal_type=" << nal.irap_type << " head=" << hx;
+      }
+    }
+    ReportEncodeStats(len, is_key, encode_us, qp, rt_bps, nal.idr);
 
     {
       uint8_t* d = (uint8_t*)data;
@@ -651,52 +930,108 @@ int32_t MppH264Encoder::Release() {
 
 void MppH264Encoder::SetRates(const RateControlParameters& p) {
   if (!impl_ || !impl_->ctx || !impl_->mpi) return;
+  if (MppEnvInt("WEBRTC_MPP_IGNORE_RATES", 0) > 0) return;
   int bps = p.bitrate.get_sum_kbps() * 1000;
   const int fps = static_cast<int>(p.framerate_fps + 0.5);
   // MPP_ENC_SET_CFG 会触发一次 RC 重配置；目标未变化时不要每秒重发，
   // 否则低目标切换后容易出现一帧/一秒的码率突发并推高 pacer。
   if (bps == impl_->last_rc_bps_ && fps == impl_->last_rc_fps_) return;
+  const int deadband = MppEnvInt("WEBRTC_MPP_RC_DEADBAND", 0);
+  if (deadband > 0 && impl_->last_rc_bps_ > 0 &&
+      std::abs(bps - impl_->last_rc_bps_) * 100 <=
+          impl_->last_rc_bps_ * deadband) {
+    return;
+  }
+  // 合并高频码率更新：每次 SET_CFG 都可能强制 IDR，限制下发间隔。
+  const int min_interval_ms =
+      MppEnvInt("WEBRTC_MPP_RATES_MIN_INTERVAL_MS", 0);
+  if (min_interval_ms > 0) {
+    const int64_t now = webrtc::TimeMillis();
+    if (impl_->last_cfg_apply_ms_ > 0 &&
+        now - impl_->last_cfg_apply_ms_ < min_interval_ms) {
+      return;
+    }
+    impl_->last_cfg_apply_ms_ = now;
+  }
+  const int old_bps = impl_->last_rc_bps_;
+  const int old_fps = impl_->last_rc_fps_;
+  ++impl_->stat_setrates_;
+  if (fps != old_fps) ++impl_->stat_fps_chg_;
   impl_->last_rc_bps_ = bps;
   impl_->last_rc_fps_ = fps;
   impl_->target_bps_ = bps;
   MppEncCfg cfg = nullptr;
   mpp_enc_cfg_init(&cfg);
-  const int set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", 1);
+  const int rc_mode = MppEnvInt("WEBRTC_MPP_RC_MODE", 0);
+  const int min_pct = MppEnvInt("WEBRTC_MPP_RC_MIN_PCT", 50);
+  const int max_pct = MppEnvInt("WEBRTC_MPP_RC_MAX_PCT", 120);
+  const int max_reenc = MppEnvInt("WEBRTC_MPP_MAX_REENC", 0);
+  const int stats_time = MppEnvInt("WEBRTC_MPP_STATS_TIME", 0);
+  const int drop_mode = MppEnvInt("WEBRTC_MPP_DROP_MODE", 0);
+  // 默认只更新码率，不带 mode/gop/fps 等键。
+  // 板卡这版 MPP 在带这些键的 SET_CFG 上会强制 IDR（实测 idr 与
+  // SetRates 1:1），WebRTC 高频下发码率时会造成 IDR 风暴；
+  // mode/gop/fps 在 InitEncoder 里配置一次即可。
+  const bool bps_only = MppEnvInt("WEBRTC_MPP_RATES_BPS_ONLY", 1) > 0;
+  int set_mode = -1;
+  int set_gop = -1;
   const int set_target = mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bps);
-  const int set_max = mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * 12 / 10);
-  const int set_min = mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps / 2);
-  const int set_gop = mpp_enc_cfg_set_s32(cfg, "rc:gop", 60);
-  if (fps > 0) {
-    mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
-    mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
-    mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
-    mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
-    mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
-  }
-  if (impl_->codec != MppVideoCodec::kH265) {
-    // H264 在动态码率更新时需要重新带 QP；H265 只放在 InitEncoder，
-    // 每次 SetRates 重发 QP 会干扰其码控（低 BWE 时输出反而冲高）。
-    mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
-    mpp_enc_cfg_set_s32(cfg, "h264:level", 40);
-    mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
-    mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
-    mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 1);
-    mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
-    mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
-    mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
-    mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
-    mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
+  const int set_max =
+      mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bps * max_pct / 100);
+  const int set_min =
+      mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bps * min_pct / 100);
+  if (!bps_only) {
+    set_mode = mpp_enc_cfg_set_s32(cfg, "rc:mode", rc_mode);
+    set_gop =
+        mpp_enc_cfg_set_s32(cfg, "rc:gop", MppEnvInt("WEBRTC_MPP_GOP", 60));
+    const int min_i_prop = MppEnvInt("WEBRTC_MPP_MIN_I_PROP", -1);
+    if (min_i_prop >= 0) {
+      mpp_enc_cfg_set_s32(cfg, "rc:min_i_prop", min_i_prop);
+    }
+    const int max_i_prop = MppEnvInt("WEBRTC_MPP_MAX_I_PROP", -1);
+    if (max_i_prop >= 0) {
+      mpp_enc_cfg_set_s32(cfg, "rc:max_i_prop", max_i_prop);
+    }
+    mpp_enc_cfg_set_s32(cfg, "rc:max_reenc_times", max_reenc);
+    mpp_enc_cfg_set_s32(cfg, "rc:stats_time", stats_time);
+    mpp_enc_cfg_set_u32(cfg, "rc:drop_mode", drop_mode);
+    const bool fixed_fps = MppEnvInt("WEBRTC_MPP_FIXED_FPS", 0) > 0;
+    if (fps > 0 && !fixed_fps) {
+      mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
+      mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
+      mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
+      mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
+      mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
+    }
+    if (impl_->codec != MppVideoCodec::kH265) {
+      // H264 在动态码率更新时需要重新带 QP；H265 只放在 InitEncoder，
+      // 每次 SetRates 重发 QP 会干扰其码控（低 BWE 时输出反而冲高）。
+      mpp_enc_cfg_set_s32(cfg, "h264:profile", 100);
+      mpp_enc_cfg_set_s32(cfg, "h264:level", 40);
+      mpp_enc_cfg_set_s32(cfg, "h264:cabac_en", 1);
+      mpp_enc_cfg_set_s32(cfg, "h264:cabac_idc", 0);
+      mpp_enc_cfg_set_s32(cfg, "h264:trans8x8", 1);
+      mpp_enc_cfg_set_s32(cfg, "h264:qp_init", 26);
+      mpp_enc_cfg_set_s32(cfg, "h264:qp_max", 51);
+      mpp_enc_cfg_set_s32(cfg, "h264:qp_min", 10);
+      mpp_enc_cfg_set_s32(cfg, "h264:qp_max_i", 46);
+      mpp_enc_cfg_set_s32(cfg, "h264:qp_min_i", 18);
+    }
   }
   const MPP_RET cfg_ret = impl_->mpi->control(impl_->ctx, MPP_ENC_SET_CFG, cfg);
   mpp_enc_cfg_deinit(cfg);
   const int64_t now_ms = webrtc::TimeMillis();
   if (now_ms - impl_->last_rates_ms_ >= 1000) {
     impl_->last_rates_ms_ = now_ms;
-    RTC_LOG(LS_INFO) << "MppEncoder SetRates bps=" << bps
-                     << " fps=" << p.framerate_fps
+    RTC_LOG(LS_INFO) << "MppEncoder SetRates codec="
+                     << MppCodecName(impl_->codec) << " "
+                     << impl_->w << "x" << impl_->h
+                     << " bps " << old_bps << "->" << bps
+                     << " fps " << old_fps << "->" << p.framerate_fps
                      << " cfg_ret=" << cfg_ret
                      << " set_ret=" << set_mode << "/" << set_target
                      << "/" << set_max << "/" << set_min << "/" << set_gop;
+    impl_->LogRcCfg("setrates");
   }
 }
 

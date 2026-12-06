@@ -126,9 +126,17 @@ def main():
     ap.add_argument("--recv-only", action="store_true",
                     help="只让板卡发视频，PC 只接收")
     ap.add_argument("--software-render", action="store_true")
+    ap.add_argument("--rc-schedule", default="",
+                    help="连续切档，格式 kbps:秒,kbps:秒,...；"
+                         "会同时设置板卡编码目标和 BWE min/start/max")
     args = ap.parse_args()
 
     w, h, fps = [int(v) for v in args.profile.replace("@", "x").split("x")]
+    rc_schedule = []
+    if args.rc_schedule:
+        for part in args.rc_schedule.split(","):
+            kbps_s, sec_s = part.split(":")
+            rc_schedule.append((int(kbps_s), float(sec_s)))
     if args.codec in ("h264", "h264_nvenc", "h264_sw"):
         os.environ["WEBRTC_VIDEO_CODEC"] = (
             "h264_nvenc" if args.codec == "h264_nvenc" else "h264_sw")
@@ -185,6 +193,14 @@ def main():
                        (args.bwe_min, args.bwe_start, args.bwe_max))
             if pcp.wait_event(board, "video_params", timeout=10) is None:
                 raise RuntimeError("set_pc_bitrate 无回显")
+
+        def apply_rc(kbps):
+            pcp.set_rates(board, kbps, fps)
+            board.send("set_pc_bitrate %d %d %d" % (kbps, kbps, kbps))
+            print("rc switch -> %dk" % kbps, flush=True)
+
+        if rc_schedule:
+            apply_rc(rc_schedule[0][0])
         for c in (pc, board):
             c.send("set_video_stats on 1000")
             c.send("set_audio_stats on 1000")
@@ -238,12 +254,18 @@ def main():
 
         prev_pc_c = counters(prev_pc)
         prev_bd_c = counters(prev_bd)
+        rc_idx = 0
+        rc_switch_at = start + (rc_schedule[0][1] if rc_schedule else 0)
         while time.time() - start < duration:
             time.sleep(min(args.interval, max(0.1, duration -
                                               (time.time() - start))))
             now = time.time()
             dt = now - last
             last = now
+            while (rc_idx + 1 < len(rc_schedule) and now >= rc_switch_at):
+                rc_idx += 1
+                apply_rc(rc_schedule[rc_idx][0])
+                rc_switch_at += rc_schedule[rc_idx][1]
             p_stats = pcp.snapshot(pc)
             b_stats = pcp.snapshot(board)
             pc_c = counters(p_stats)
@@ -264,6 +286,7 @@ def main():
                 "helper": helpers,
                 "pc_ui": ui_remote(pc_ui),
                 "board_ui": ui_remote(board_ui) if board_ui else {},
+                "rc_kbps": rc_schedule[rc_idx][0] if rc_schedule else 0,
             }
             samples.append(sample)
             print("[%5.0fs] pc_in=%.1f board_in=%.1f "
