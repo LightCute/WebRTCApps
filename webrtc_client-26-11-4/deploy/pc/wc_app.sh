@@ -73,6 +73,7 @@ if daemon_alive; then
 else
   rotate "$LOG_DIR/daemon.log"
   XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+    WEBRTC_VIDEO_CODEC="${WEBRTC_VIDEO_CODEC:-h264_sw}" \
     setsid --fork "$ENGINE" --socket_path="$SOCK" --env_file="$ENV_FILE" \
       --log_dir="$LOG_DIR" >"$LOG_DIR/daemon.log" 2>&1 </dev/null
   ready=0

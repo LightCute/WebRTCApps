@@ -66,8 +66,10 @@ class MainActivity : Activity(), UiActions {
     }
     private val persistLoop = object : Runnable {
         override fun run() {
-            writeState()
-            writeEvents()
+            if (SessionDebug.persistLoop) {
+                writeState()
+                writeEvents()
+            }
             uiHandler.postDelayed(this, 1000)
         }
     }

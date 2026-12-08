@@ -17,11 +17,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
+#include "api/scoped_refptr.h"
 #include "api/video/nv12_buffer.h"
 #include "api/video/video_frame.h"
 #include "media/rockchip/i420_dma.h"
@@ -53,6 +56,34 @@ int64_t AbsoluteNtpMs() {
 }
 
 std::atomic<uint32_t> g_shm_counter{0};
+
+// 16x12 亮度指纹（只读诊断）：用于和接收端逐帧指纹对齐。
+std::string GridFingerprint(const webrtc::VideoFrame& frame) {
+  webrtc::scoped_refptr<webrtc::I420BufferInterface> i420 =
+      frame.video_frame_buffer()->ToI420();
+  if (!i420) {
+    return "null";
+  }
+  const uint8_t* y = i420->DataY();
+  const int stride = i420->StrideY();
+  const int w = i420->width();
+  const int h = i420->height();
+  if (w <= 0 || h <= 0) {
+    return "null";
+  }
+  char out[16 * 12 * 2 + 1];
+  int p = 0;
+  for (int j = 0; j < 12; ++j) {
+    const int yy = j * (h - 1) / 11;
+    for (int i = 0; i < 16; ++i) {
+      const int xx = i * (w - 1) / 15;
+      p += snprintf(out + p, sizeof(out) - static_cast<size_t>(p), "%02x",
+                    y[yy * stride + xx]);
+    }
+  }
+  out[p] = 0;
+  return std::string(out);
+}
 
 
 std::string HelperPath() {
@@ -465,6 +496,16 @@ void HelperVideoCapturer::ReaderLoop() {
   uint32_t last_seq = 0;
   bool logged_first = false;
   int restarts = 0;
+  const bool src_trace = std::getenv("WEBRTC_SRC_TRACE") != nullptr;
+  std::atomic<uint64_t> src_idx{0};
+  auto emit = [&](const webrtc::VideoFrame& f) {
+    if (src_trace) {
+      RTC_LOG(LS_INFO) << "WC_SRC i=" << src_idx.fetch_add(1)
+                       << " ts_us=" << f.timestamp_us()
+                       << " fp=" << GridFingerprint(f);
+    }
+    OnFrame(f);
+  };
   while (!stop_) {
     const GstShmSlotHeader* best = nullptr;
     size_t best_off = 0;
@@ -540,7 +581,7 @@ void HelperVideoCapturer::ReaderLoop() {
                 .set_timestamp_us(webrtc::TimeMicros())
                 .set_ntp_time_ms(AbsoluteNtpMs())
                 .build();
-        OnFrame(frame);
+        emit(frame);
         CountFrame();
         if (dma_ack_) DmaAck(dma_ack_, dma_consumer_id_, best->seq);
         if (!logged_first) {
@@ -568,7 +609,7 @@ void HelperVideoCapturer::ReaderLoop() {
                 .set_timestamp_us(webrtc::TimeMicros())
                 .set_ntp_time_ms(AbsoluteNtpMs())
                 .build();
-        OnFrame(frame);
+        emit(frame);
         CountFrame();
         if (dma_ack_) DmaAck(dma_ack_, dma_consumer_id_, best->seq);
         if (!logged_first) {
@@ -615,7 +656,7 @@ void HelperVideoCapturer::ReaderLoop() {
               .set_timestamp_us(webrtc::TimeMicros())
               .set_ntp_time_ms(AbsoluteNtpMs())
               .build();
-      OnFrame(frame);
+      emit(frame);
       CountFrame();
       if (!logged_first) {
         logged_first = true;

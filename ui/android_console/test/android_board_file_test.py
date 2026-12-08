@@ -47,6 +47,11 @@ def main():
                     choices=["auto", "sw", "hw"])
     ap.add_argument("--codec-pref", default="auto",
                     choices=["auto", "h264", "h265"])
+    ap.add_argument("--no-luma", action="store_true")
+    ap.add_argument("--sample-interval", type=float, default=1.0)
+    ap.add_argument("--no-persist", action="store_true")
+    ap.add_argument("--force-codec", default="",
+                    help="强制 MediaCodec 名称，如 c2.android.hevc.decoder")
     args = ap.parse_args()
 
     d = Device(args.serial, "android")
@@ -55,6 +60,8 @@ def main():
         "trace_every": args.trace_every,
         "decoder": args.decoder,
         "codec_pref": args.codec_pref,
+        "persist_loop": not args.no_persist,
+        "force_codec": args.force_codec,
     })
     st = d.connect(args.name)
     if not st or st.get("signaling") != "signed_in":
@@ -107,12 +114,14 @@ def main():
             "height": inbound.get("height"),
             "codec": inbound.get("codec"),
             "fps": inbound.get("fps"),
-            "luma": d.luma() if int(time.time() - start) % 5 == 0 else None,
+            "luma": (None if args.no_luma else
+                         (d.luma() if int(time.time() - start) % 5 == 0
+                          else None)),
         }
         samples.append(rec)
         if rec["luma"] is not None:
             print(rec, flush=True)
-        time.sleep(1)
+        time.sleep(args.sample_interval)
     d.cmd(cmd="hangup")
     d.cmd(cmd="logout")
     if args.out:

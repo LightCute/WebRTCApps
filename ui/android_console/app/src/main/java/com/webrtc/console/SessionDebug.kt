@@ -21,6 +21,10 @@ object SessionDebug {
     @Volatile var traceEvery = 3
     @Volatile var decoder = "auto"
     @Volatile var codecPref = "auto"
+    /** 非空时强制指定 MediaCodec 名称（调试）。 */
+    @Volatile var forceCodec = ""
+    /** 每秒把 state/events 写盘（主线程 IO）。调试时可关闭对照。 */
+    @Volatile var persistLoop = true
 
     fun load(context: Context) {
         runCatching {
@@ -31,8 +35,10 @@ object SessionDebug {
             traceEvery = o.optInt("trace_every", 3).coerceIn(1, 60)
             decoder = o.optString("decoder", "auto")
             codecPref = o.optString("codec_pref", "auto")
+            forceCodec = o.optString("force_codec", "")
+            persistLoop = o.optBoolean("persist_loop", true)
         }.onFailure { Log.w(TAG, "load debug.json failed", it) }
         Log.i(TAG, "frame_trace=$frameTrace every=$traceEvery " +
-            "decoder=$decoder codec_pref=$codecPref")
+            "decoder=$decoder codec_pref=$codecPref persist=$persistLoop")
     }
 }
