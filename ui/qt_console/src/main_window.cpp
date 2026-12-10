@@ -352,11 +352,11 @@ void MainWindow::ConnectSignals() {
           });
   connect(video_panel_, &VideoPanel::remoteRenderToggled, this, [this](bool on) {
     video_stage_->setRemoteRenderEnabled(on);
-    QSettings().setValue("ui/renderRemote", on);
+    QSettings().setValue("ui/renderRemote2", on);
   });
   connect(video_panel_, &VideoPanel::localRenderToggled, this, [this](bool on) {
     video_stage_->setLocalRenderEnabled(on);
-    QSettings().setValue("ui/renderLocal", on);
+    QSettings().setValue("ui/renderLocal2", on);
   });
   connect(audio_panel_, &AudioPanel::commandRequested, this,
           [this](const QString& cmd, const QVariantMap& params) {
@@ -1056,8 +1056,10 @@ void MainWindow::RestoreSettings() {
       settings.value("session/socket", "/tmp/webrtc_engine.sock").toString());
   connection_panel_->setServer(settings.value("session/server").toString());
   connection_panel_->setClientName(settings.value("session/name").toString());
-  const bool render_remote = settings.value("ui/renderRemote", true).toBool();
-  const bool render_local = settings.value("ui/renderLocal", true).toBool();
+  // v2 键：旧版本可能把本端预览持久化成 false（板卡上就出现过），
+  // 导致双向视频时 PiP 永远不显示。换新键默认开启，用户仍可手动关闭。
+  const bool render_remote = settings.value("ui/renderRemote2", true).toBool();
+  const bool render_local = settings.value("ui/renderLocal2", true).toBool();
   video_panel_->setRemoteRenderEnabled(render_remote);
   video_panel_->setLocalRenderEnabled(render_local);
   video_stage_->setRemoteRenderEnabled(render_remote);

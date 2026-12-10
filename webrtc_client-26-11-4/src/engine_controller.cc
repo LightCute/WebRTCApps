@@ -7,7 +7,9 @@
 
 #include "api/data_channel_interface.h"
 #include "api/peer_connection_interface.h"
+#include "api/units/time_delta.h"
 #include "ipc/command_spec.h"
+#include "rtc_base/logging.h"
 #include "rtc_base/thread.h"
 #include "webrtc_engine.h"
 
@@ -17,6 +19,46 @@ EngineController::EngineController(webrtc_engine* engine, UnixSocketServer* serv
       server_(server),
       signal_server_(signal_server),
       signal_port_(signal_port) {}
+
+// ===== 启动自动注册 =====
+
+void EngineController::SetAutoRegister(bool enabled, const std::string& name,
+                                       int retry_ms) {
+  auto_register_enabled_ = enabled;
+  auto_register_name_ = name;
+  auto_register_retry_ms_ = retry_ms > 0 ? retry_ms : 5000;
+}
+
+void EngineController::StartAutoRegister() {
+  if (!auto_register_enabled_) return;
+  if (auto_register_name_.empty()) {
+    RTC_LOG(LS_WARNING)
+        << "auto_register: enabled but WEBRTC_REGISTER_NAME is empty, skip";
+    return;
+  }
+  auto_register_running_ = true;
+  RTC_LOG(LS_INFO) << "auto_register: start, name=" << auto_register_name_
+                   << " retry_ms=" << auto_register_retry_ms_;
+  engine_->signaling_thread()->PostTask([this] { AutoRegisterTick(); });
+}
+
+void EngineController::StopAutoRegister() { auto_register_running_ = false; }
+
+void EngineController::AutoRegisterTick() {
+  if (!auto_register_running_) return;
+  webrtc::Thread* st = engine_->signaling_thread();
+  if (!st) return;
+  if (!engine_->is_signed_in() && !auto_attempt_pending_ &&
+      !auto_register_suppressed_) {
+    auto_attempt_pending_ = true;
+    RTC_LOG(LS_INFO) << "auto_register: connecting " << signal_server_ << ":"
+                     << signal_port_ << " name=" << auto_register_name_;
+    engine_->ConnectToServer(signal_server_, signal_port_,
+                             auto_register_name_);
+  }
+  st->PostDelayedTask([this] { AutoRegisterTick(); },
+                      webrtc::TimeDelta::Millis(auto_register_retry_ms_));
+}
 
 namespace {
 
@@ -245,12 +287,15 @@ void EngineController::OnClientDisconnected(int client_id) {
 // ===== EngineObserver（signaling 线程）=====
 
 void EngineController::OnSignalSignedIn(int my_id) {
+  auto_attempt_pending_ = false;
+  auto_register_suppressed_ = false;
   Json::Value v = Event("signal_client.signed_in");
   v["id"] = my_id;
   Send(SerializeJson(v));
 }
 
 void EngineController::OnSignalDisconnected() {
+  auto_attempt_pending_ = false;
   Send(SerializeJson(Event("signal_client.disconnected")));
 }
 
@@ -290,6 +335,9 @@ void EngineController::OnCallEnded(int from) {
 
 void EngineController::OnSignalError(const std::string& code,
                                      const std::string& msg) {
+  // 连接失败 / 注册被拒：清除进行中标记，下一轮 tick 再试。
+  // name_taken 时服务器保持连接，下一轮 ConnectToServer 会先关旧连接。
+  auto_attempt_pending_ = false;
   Json::Value v = Event("signal_client.error");
   v["code"] = code;
   v["msg"] = msg;
@@ -1224,12 +1272,15 @@ void EngineController::Dispatch(const std::vector<std::string>& args,
       int p = 0;
       if (std::istringstream(arg(3)) >> p) port = p;
     }
+    auto_register_suppressed_ = false;  // 手动注册恢复自动重连
     engine_->ConnectToServer(server, port, name);
   } else if (cmd == "signal_disconnect") {
     if (!engine_->is_signed_in()) {
       ctx.Reject("not_signed_in", "not signed in");
       return;
     }
+    // 用户主动断开：暂停自动重连，直到手动 register 或重启 daemon。
+    auto_register_suppressed_ = true;
     engine_->DisconnectSignal();
   } else if (cmd == "call") {
     const int peer = arg_int(1);

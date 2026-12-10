@@ -13,6 +13,44 @@ data class RemoteProfile(val width: Int, val height: Int, val fps: Int,
         else "${width}x${height}@${fps}"
 }
 
+/** 网络窗口用的实时统计（每秒刷新；码率由会话层按字节增量计算）。 */
+data class NetStats(
+    val inVideoKbps: Double = 0.0,
+    val outVideoKbps: Double = 0.0,
+    val inVideoBytes: Long = 0,
+    val outVideoBytes: Long = 0,
+    val inVideoPackets: Long = 0,
+    val outVideoPackets: Long = 0,
+    val inVideoLost: Long = 0,
+    val inVideoNack: Long = 0,
+    val inJitterMs: Double = 0.0,
+    val inJbDelayMs: Double = 0.0,
+    val inFreezeCount: Long = 0,
+    val inFreezeMs: Double = 0.0,
+    val videoDelayMs: Double = 0.0,
+    val decoderImpl: String = "",
+    val inAudioKbps: Double = 0.0,
+    val outAudioKbps: Double = 0.0,
+    val inAudioPackets: Long = 0,
+    val outAudioPackets: Long = 0,
+    val inAudioLost: Long = 0,
+    val inAudioNack: Long = 0,
+    val inAudioJitterMs: Double = 0.0,
+    val rttMs: Double = -1.0,
+    val localCand: String = "",
+    val remoteCand: String = "",
+    val dtlsState: String = "",
+    val localAddress: String = "",
+    val localPort: Int = 0,
+    val localRelated: String = "",
+    val localRelatedPort: Int = 0,
+    val remoteAddress: String = "",
+    val remotePort: Int = 0,
+    val remoteRelated: String = "",
+    val remoteRelatedPort: Int = 0,
+    val protocol: String = ""
+)
+
 /**
  * 全局可观测状态：UI 展示 + `state.json` 转储（adb 自动化断言用）。
  * version=1 是 P1；version=2 增加本地音视频、上行、机器人、远端全量。
@@ -21,14 +59,20 @@ class AppState private constructor() {
     @Volatile var signaling: String = "idle"
     @Volatile var myId: Int = -1
     @Volatile var lastError: String = ""
-    @Volatile var iceMode: String = "relay"
+    @Volatile var iceMode: String = "auto"
     @Volatile var uiRole: String = "controller"
     @Volatile var uiLayout: String = "tablet"
-    @Volatile var uiScreen: String = "video"
+    /** home（设备卡片首页）/ video（通话页）/ config（旧 Tab 调试页）。 */
+    @Volatile var uiScreen: String = "home"
+    @Volatile var uiBallsOpen: Boolean = false
+    /** 通话页浮层："" | network | settings。 */
+    @Volatile var uiOverlay: String = ""
+    @Volatile var uiHomeCards: Int = 0
     @Volatile var uiTab: String = "连接"
     @Volatile var uiMainStream: String = "remote"
     @Volatile var uiPipVisible: Boolean = false
     @Volatile var uiPipRect: String = "0,0,0,0"
+    @Volatile var uiBallRect: String = "0,0,0,0"
     /** 是否在视频预览页左下角显示摇杆（机器人 Tab 里开关）。 */
     @Volatile var showVideoJoystick: Boolean = true
     @Volatile var uiVideoStickVisible: Boolean = false
@@ -45,7 +89,7 @@ class AppState private constructor() {
     @Volatile var localCandidateType: String = ""
     @Volatile var remoteCandidateType: String = ""
     @Volatile var remoteActive: Boolean = true
-    @Volatile var iceTransport: String = "relay"
+    @Volatile var iceTransport: String = "auto"
 
     @Volatile var dcState: String = "closed"
     @Volatile var lastDcMessage: String = ""
@@ -92,6 +136,9 @@ class AppState private constructor() {
     @Volatile var audioOutPackets: Long = 0
     @Volatile var audioLevel: Double = 0.0
 
+    /** 网络窗口统计（会话层每秒推送）。 */
+    @Volatile var net: NetStats = NetStats()
+
     // 远端设备
     @Volatile var remoteReady: Boolean = false
     @Volatile var remoteVideoOn: Boolean = false
@@ -124,6 +171,8 @@ class AppState private constructor() {
     @Volatile var rcDone: Boolean = false
     @Volatile var rcCode: String = ""
     @Volatile var rcMsg: String = ""
+    /** 对端是否实现了远端控制 agent：null=未探测，false=Android 对端（不可控）。 */
+    @Volatile var remoteAgent: Boolean? = null
 
     // 机器人
     @Volatile var robotEnabled: Boolean = false
@@ -138,6 +187,8 @@ class AppState private constructor() {
     @Volatile var firstFrameAtMs: Long = 0
 
     val roster = CopyOnWriteArrayList<RosterPeer>()
+    /** 当前有本地缩略图的设备名（首页卡片重建时刷新）。 */
+    val thumbNames = CopyOnWriteArrayList<String>()
 
     fun setProfiles(list: List<RemoteProfile>) {
         profileList.clear()
@@ -169,12 +220,16 @@ class AppState private constructor() {
         audioInPackets = 0
         audioOutPackets = 0
         audioLevel = 0.0
+        net = NetStats()
+        uiBallsOpen = false
+        uiOverlay = ""
         rcLastId = -1
         rcLastOp = ""
         rcOk = false
         rcDone = false
         rcCode = ""
         rcMsg = ""
+        remoteAgent = null
         videoFrames = 0
         firstFrameAtMs = 0
         remoteReady = false
@@ -195,6 +250,9 @@ class AppState private constructor() {
             .put("layout", uiLayout).put("screen", uiScreen)
             .put("tab", uiTab).put("mainStream", uiMainStream)
             .put("pipVisible", uiPipVisible).put("pipRect", uiPipRect)
+            .put("ballRect", uiBallRect)
+            .put("ballsOpen", uiBallsOpen).put("overlay", uiOverlay)
+            .put("homeCards", uiHomeCards)
             .put("videoJoystick", showVideoJoystick)
             .put("videoStickVisible", uiVideoStickVisible)
             .put("videoStickRect", uiVideoStickRect)
@@ -246,9 +304,55 @@ class AppState private constructor() {
             .put("inPackets", audioInPackets)
             .put("outPackets", audioOutPackets)
             .put("level", audioLevel))
+        val n = net
+        root.put("net", JSONObject()
+            .put("inVideoKbps", n.inVideoKbps)
+            .put("outVideoKbps", n.outVideoKbps)
+            .put("inVideoBytes", n.inVideoBytes)
+            .put("outVideoBytes", n.outVideoBytes)
+            .put("inVideoPackets", n.inVideoPackets)
+            .put("outVideoPackets", n.outVideoPackets)
+            .put("inVideoLost", n.inVideoLost)
+            .put("inVideoNack", n.inVideoNack)
+            .put("inJitterMs", n.inJitterMs)
+            .put("inJbDelayMs", n.inJbDelayMs)
+            .put("inFreezeCount", n.inFreezeCount)
+            .put("inFreezeMs", n.inFreezeMs)
+            .put("videoDelayMs", n.videoDelayMs)
+            .put("decoderImpl", n.decoderImpl)
+            .put("inAudioKbps", n.inAudioKbps)
+            .put("outAudioKbps", n.outAudioKbps)
+            .put("inAudioPackets", n.inAudioPackets)
+            .put("outAudioPackets", n.outAudioPackets)
+            .put("inAudioLost", n.inAudioLost)
+            .put("inAudioNack", n.inAudioNack)
+            .put("inAudioJitterMs", n.inAudioJitterMs)
+            .put("rttMs", n.rttMs)
+            .put("localCand", n.localCand)
+            .put("remoteCand", n.remoteCand)
+            .put("dtlsState", n.dtlsState)
+            .put("localAddress", n.localAddress)
+            .put("localPort", n.localPort)
+            .put("localRelated", n.localRelated)
+            .put("localRelatedPort", n.localRelatedPort)
+            .put("remoteAddress", n.remoteAddress)
+            .put("remotePort", n.remotePort)
+            .put("remoteRelated", n.remoteRelated)
+            .put("remoteRelatedPort", n.remoteRelatedPort)
+            .put("protocol", n.protocol)
+            .put("dataLost", 0))
+        val cards = JSONArray()
+        for (p in roster) {
+            if (p.id <= 0 || p.id == myId) continue
+            cards.put(JSONObject().put("id", p.id).put("name", p.name)
+                .put("online", true)
+                .put("thumb", thumbNames.contains(p.name)))
+        }
+        root.put("home", JSONObject().put("cards", cards))
         root.put("rc", JSONObject().put("lastId", rcLastId)
             .put("lastOp", rcLastOp).put("ok", rcOk).put("done", rcDone)
             .put("code", rcCode).put("msg", rcMsg).put("ready", remoteReady)
+            .put("agentSupported", remoteAgent ?: JSONObject.NULL)
             .put("video", JSONObject().put("on", remoteVideoOn)
                 .put("device", remoteVideoDevice)
                 .put("width", remoteWidth).put("height", remoteHeight)

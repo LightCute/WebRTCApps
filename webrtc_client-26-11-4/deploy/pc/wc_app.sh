@@ -75,7 +75,7 @@ else
   XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
     WEBRTC_VIDEO_CODEC="${WEBRTC_VIDEO_CODEC:-h264_sw}" \
     setsid --fork "$ENGINE" --socket_path="$SOCK" --env_file="$ENV_FILE" \
-      --log_dir="$LOG_DIR" >"$LOG_DIR/daemon.log" 2>&1 </dev/null
+      --auto_register --log_dir="$LOG_DIR" >"$LOG_DIR/daemon.log" 2>&1 </dev/null
   ready=0
   for _ in $(seq 1 75); do
     if [ -S "$SOCK" ]; then ready=1; break; fi

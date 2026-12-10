@@ -1,6 +1,7 @@
 #ifndef APPS_PEERCONNECTION_WEBRTC_CLIENT_ENGINE_CONTROLLER_H_
 #define APPS_PEERCONNECTION_WEBRTC_CLIENT_ENGINE_CONTROLLER_H_
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,12 @@ class EngineController : public UnixSocketObserver, public EngineObserver {
  public:
   EngineController(webrtc_engine* engine, UnixSocketServer* server,
             const std::string& signal_server, int signal_port);
+
+  // 启动自动注册信令：enabled=true 且 name 非空时，signaling 线程每
+  // retry_ms 检查一次，未登录且无进行中的尝试就发起注册。
+  void SetAutoRegister(bool enabled, const std::string& name, int retry_ms);
+  void StartAutoRegister();
+  void StopAutoRegister();
 
   // UnixSocketObserver（io 线程回调，须快速返回）
   void OnClientConnected(int client_id) override;
@@ -130,11 +137,21 @@ class EngineController : public UnixSocketObserver, public EngineObserver {
   void SendError(const std::string& code, const std::string& msg);
   void SendIceConfig();  // 回显当前 ICE 配置
 
+  // 自动注册（signaling 线程内执行）。
+  void AutoRegisterTick();
+
   webrtc_engine* engine_;
   UnixSocketServer* server_;
   std::string signal_server_;
   int signal_port_;
   std::vector<PeerInfo> peers_;
+
+  bool auto_register_enabled_ = false;
+  std::string auto_register_name_;
+  int auto_register_retry_ms_ = 5000;
+  std::atomic<bool> auto_register_running_{false};
+  bool auto_attempt_pending_ = false;     // signaling 线程
+  bool auto_register_suppressed_ = false; // signaling 线程：手动断开后暂停
 };
 
 #endif  // APPS_PEERCONNECTION_WEBRTC_CLIENT_ENGINE_CONTROLLER_H_

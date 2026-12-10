@@ -17,6 +17,16 @@ class CameraController(private val context: Context) {
         }
     }
 
+    /** 默认摄像头：优先前置，设备没有前置时退回第一个。 */
+    fun frontDevice(): NamedId? {
+        val enumerator = Camera2Enumerator(context)
+        val front = enumerator.deviceNames.firstOrNull {
+            enumerator.isFrontFacing(it)
+        }
+        if (front != null) return NamedId(front, friendlyName(front))
+        return devices().firstOrNull()
+    }
+
     fun profiles(deviceName: String): List<RemoteProfile> {
         val manager =
             context.getSystemService(Context.CAMERA_SERVICE) as CameraManager

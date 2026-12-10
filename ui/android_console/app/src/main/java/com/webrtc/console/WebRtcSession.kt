@@ -1,6 +1,10 @@
 package com.webrtc.console
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.YuvImage
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -36,6 +40,7 @@ import org.webrtc.VideoTrack
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 
 /**
@@ -57,6 +62,7 @@ class WebRtcSession(
         fun onRemoteVideo(track: VideoTrack)
         fun onFirstFrame(width: Int, height: Int)
         fun onVideoStats(inner: Inbound, outer: Outbound)
+        fun onNetworkStats(net: NetStats)
         fun onCandidatePair(localType: String, remoteType: String)
         fun onAudioStats(inboundPackets: Long, outboundPackets: Long,
                          level: Double)
@@ -95,6 +101,34 @@ class WebRtcSession(
     @Volatile private var lastRemoteFrameAtMs = 0L
     @Volatile private var lastRemoteDecoded = 0L
     @Volatile private var lastTickDecoded = 0L
+
+    // 首页缩略图：每 ~30 帧把当前帧降采样拷贝成 NV21（不持有解码帧，
+    // 否则会占住解码器输出缓冲池导致收帧停住）。
+    private class ThumbFrame(val nv21: ByteArray, val w: Int, val h: Int)
+    @Volatile private var latestThumb: ThumbFrame? = null
+    private var thumbTick = 0L
+    private val thumbSink = object : VideoSink {
+        override fun onFrame(frame: VideoFrame) {
+            if (thumbTick++ % 30 != 0L) return
+            runCatching {
+                val buf = frame.buffer
+                val i420 = if (buf is VideoFrame.I420Buffer) buf
+                           else buf.toI420() ?: return@runCatching
+                try {
+                    latestThumb = downsampleNv21(i420, 320)
+                } finally {
+                    if (i420 !== buf) i420.release()
+                }
+            }
+        }
+    }
+
+    // 网络窗口码率：按字节差/时间差分。
+    private var lastNetAtMs = 0L
+    private var lastInVideoBytes = -1L
+    private var lastOutVideoBytes = -1L
+    private var lastInAudioBytes = -1L
+    private var lastOutAudioBytes = -1L
 
     private var capturer: CameraVideoCapturer? = null
     private var captureHelper: SurfaceTextureHelper? = null
@@ -161,30 +195,40 @@ class WebRtcSession(
         pc = connection
         remoteDescriptionSet = false
         dc = null
-        if (withDataChannel) {
-            dc = connection.createDataChannel("chat", DataChannel.Init())
-                .also { channel ->
-                    observeDc(channel)
-                    // 立即上报初始状态，避免重建后 UI 残留旧 DC 的 open。
-                    listener.onDcState(channel.state().name)
-                }
-        }
+        if (withDataChannel) createChatChannel(connection)
         return connection
+    }
+
+    private fun createChatChannel(connection: PeerConnection) {
+        dc = connection.createDataChannel("chat", DataChannel.Init())
+            .also { channel ->
+                observeDc(channel)
+                // 立即上报初始状态，避免重建后 UI 残留旧 DC 的 open。
+                listener.onDcState(channel.state().name)
+            }
     }
 
     /** 首轮呼叫：建立 PC + DC + recvonly 视频 transceiver，然后发 offer。 */
     fun startCall(): Boolean {
         closePeerConnection()
         pendingCandidates.clear()
-        val connection = createConnection() ?: return false
+        val connection = createConnection(withDataChannel = false) ?: return false
         val transceiver = connection.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(
                 RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
         preferH265(transceiver)
+        // 固定 m-line 顺序为 [video, audio, application]：先加媒体 transceiver，
+        // 再建 DataChannel（libwebrtc 总把 data 段放在 offer 最后）。
+        // 这样通话中重建 PC（切 ICE）时能复刻同样的顺序，对端不会拒绝 reoffer。
+        connection.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
+            RtpTransceiver.RtpTransceiverInit(
+                RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
         if (videoTrack != null || audioTrack != null) {
             addTracksToPc()
         }
+        createChatChannel(connection)
         createOffer(renegotiation = false)
         return true
     }
@@ -224,6 +268,8 @@ class WebRtcSession(
             ?.toList()
             ?.ifEmpty { listOf("application", "video") }
             ?: listOf("application", "video")
+        listener.onLog(LogCategory.SIGNAL,
+            "rebuild m-order=${order.joinToString(",")}")
         // 远端 track 归旧 PC 的 receiver 所有，交给 oldPc.dispose() 释放；
         // 这里提前 dispose 会在 transceiver dispose 时二次释放并 abort。
         remoteTrack?.let { track ->
@@ -575,9 +621,11 @@ class WebRtcSession(
 
     fun applySenderParams(bitrateKbps: Int, fps: Int, degradation: String) {
         val connection = pc ?: return
-        val sender = connection.senders.firstOrNull {
-            it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND
-        } ?: return
+        val sender = runCatching {
+            connection.senders.firstOrNull {
+                it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND
+            }
+        }.getOrNull() ?: return
         val params = sender.parameters
         if (params.encodings.isEmpty()) return
         for (enc in params.encodings) {
@@ -621,6 +669,59 @@ class WebRtcSession(
     fun clearRenderers() {
         renderer?.clearImage()
         localRenderer?.clearImage()
+    }
+
+    /**
+     * 取最新降采样快照生成首页缩略图（NV21 → JPEG → Bitmap）。
+     */
+    fun captureThumbnail(): Bitmap? {
+        val t = latestThumb ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            YuvImage(t.nv21, ImageFormat.NV21, t.w, t.h, null)
+                .compressToJpeg(android.graphics.Rect(0, 0, t.w, t.h), 70, out)
+            val bytes = out.toByteArray()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (e: Exception) {
+            Log.w("WC_EVT", "thumbnail failed: ${e.message}")
+            null
+        }
+    }
+
+    /** I420 抽样降采样成 NV21（在解码回调里立即完成，不保留 I420Buffer）。 */
+    private fun downsampleNv21(i420: VideoFrame.I420Buffer,
+                              maxWidth: Int): ThumbFrame? {
+        val srcW = i420.width
+        val srcH = i420.height
+        if (srcW < 2 || srcH < 2) return null
+        var step = (srcW + maxWidth - 1) / maxWidth
+        if (step < 1) step = 1
+        val outW = ((srcW / step) / 2) * 2
+        val outH = ((srcH / step) / 2) * 2
+        if (outW < 2 || outH < 2) return null
+        val y = i420.dataY
+        val u = i420.dataU
+        val v = i420.dataV
+        val sy = i420.strideY
+        val su = i420.strideU
+        val sv = i420.strideV
+        val nv21 = ByteArray(outW * outH * 3 / 2)
+        var idx = 0
+        for (j in 0 until outH) {
+            val srcRow = (j * step) * sy
+            for (i in 0 until outW) {
+                nv21[idx++] = y.get(srcRow + i * step)
+            }
+        }
+        for (j in 0 until outH / 2) {
+            val cy = j * step
+            for (i in 0 until outW / 2) {
+                val cx = i * step
+                nv21[idx++] = v.get(cy * sv + cx)
+                nv21[idx++] = u.get(cy * su + cx)
+            }
+        }
+        return ThumbFrame(nv21, outW, outH)
     }
 
     // ── 调试观测：远端解码帧时间戳/亮度指纹 ─────────────────────
@@ -791,8 +892,18 @@ class WebRtcSession(
             listener.onLog(LogCategory.CONNECTION, "closePeerConnection: $reason")
         }
         resetLocalMedia()
-        remoteTrack?.let { t -> renderer?.let { t.removeSink(it) } }
+        remoteTrack?.let { t ->
+            // 轨道可能已随旧 PC 释放，removeSink 会抛 IllegalStateException。
+            runCatching { renderer?.let { t.removeSink(it) } }
+            runCatching { localRenderer?.let { t.removeSink(it) } }
+            runCatching { t.removeSink(thumbSink) }
+        }
         remoteTrack = null
+        latestThumb = null
+        lastInVideoBytes = -1
+        lastOutVideoBytes = -1
+        lastInAudioBytes = -1
+        lastOutAudioBytes = -1
         applySinks()
         clearRenderers()
         dc?.let { runCatching { it.unregisterObserver() } }
@@ -865,6 +976,12 @@ class WebRtcSession(
                 connection.setLocalDescription(
                     object : SimpleSdpObserver() {
                         override fun onSetSuccess() {
+                            val ml = desc.description.lineSequence()
+                                .filter { it.startsWith("m=") }
+                                .map { it.substringBefore(' ') }
+                                .joinToString(",")
+                            listener.onLog(LogCategory.SIGNAL,
+                                "local ${if (renegotiation) "reoffer" else "offer"} m=$ml")
                             listener.onLocalSdp(
                                 if (renegotiation) "reoffer" else "offer",
                                 desc.description)
@@ -1014,7 +1131,11 @@ class WebRtcSession(
             } catch (_: Exception) {
             }
         }
-        Log.i("WC_EVT", "attachRemote old=${old?.id()} new=${track.id()}")
+        val oldId = runCatching { old?.id() }.getOrNull()
+        val newId = runCatching { track.id() }.getOrNull()
+        Log.i("WC_EVT", "attachRemote old=$oldId new=$newId")
+        if (old != null) runCatching { old.removeSink(thumbSink) }
+        runCatching { track.addSink(thumbSink) }
         remoteTrack = track
         remoteActive = true
         lastRemoteDecoded = 0L
@@ -1086,6 +1207,12 @@ class WebRtcSession(
         var level = 0.0
         var localCandType = ""
         var remoteCandType = ""
+        var videoOutStats: org.webrtc.RTCStats? = null
+        var videoOutMax = -1L
+        var audioInStats: org.webrtc.RTCStats? = null
+        var audioInMaxPackets = -1L
+        var audioOutStats: org.webrtc.RTCStats? = null
+        var audioOutMaxPackets = -1L
         for ((_, st) in stats) {
             when (st.type) {
                 "inbound-rtp" -> when (st.members["kind"]) {
@@ -1118,12 +1245,22 @@ class WebRtcSession(
                     "audio" -> {
                         audioIn = (st.members["packetsReceived"] as? Number)
                             ?.toLong() ?: 0
+                        if (audioIn > audioInMaxPackets) {
+                            audioInMaxPackets = audioIn
+                            audioInStats = st
+                        }
                         level = (st.members["audioLevel"] as? Number)
                             ?.toDouble() ?: 0.0
                     }
                 }
                 "outbound-rtp" -> when (st.members["kind"]) {
                     "video" -> {
+                        val encoded = (st.members["framesEncoded"] as? Number)
+                            ?.toLong() ?: 0
+                        if (encoded > videoOutMax) {
+                            videoOutMax = encoded
+                            videoOutStats = st
+                        }
                         outboundList.add(Outbound(
                             mime(st.members["codecId"]),
                             (st.members["frameWidth"] as? Number)?.toInt() ?: 0,
@@ -1133,8 +1270,13 @@ class WebRtcSession(
                                 ?.toDouble() ?: 0.0))
                     }
                     "audio" -> {
-                        audioOut = (st.members["packetsSent"] as? Number)
+                        val sent = (st.members["packetsSent"] as? Number)
                             ?.toLong() ?: 0
+                        if (sent > audioOutMaxPackets) {
+                            audioOutMaxPackets = sent
+                            audioOutStats = st
+                        }
+                        audioOut = sent
                     }
                 }
             }
@@ -1163,13 +1305,15 @@ class WebRtcSession(
                     (it.members["nominated"] == true ||
                         it.members["selected"] == true)
             }
+        val localCandId = pair?.members?.get("localCandidateId") as? String
+        val remoteCandId = pair?.members?.get("remoteCandidateId") as? String
+        fun candField(id: String?, key: String): Any? =
+            id?.let { stats[it]?.members?.get(key) }
         if (pair != null) {
-            localCandType = (pair.members["localCandidateId"] as? String)
-                ?.let { id -> stats[id]?.members?.get("candidateType") as? String }
-                ?: ""
-            remoteCandType = (pair.members["remoteCandidateId"] as? String)
-                ?.let { id -> stats[id]?.members?.get("candidateType") as? String }
-                ?: ""
+            localCandType =
+                candField(localCandId, "candidateType") as? String ?: ""
+            remoteCandType =
+                candField(remoteCandId, "candidateType") as? String ?: ""
         }
 
         // 同一媒体可能有多条 outbound-rtp（RTX/RED 也报 kind=video），
@@ -1187,6 +1331,79 @@ class WebRtcSession(
         if (localCandType.isNotEmpty() || remoteCandType.isNotEmpty()) {
             listener.onCandidatePair(localCandType, remoteCandType)
         }
+
+        // ---- 网络窗口统计：字节/包/丢包/NACK/jitter/延时/RTT/DTLS ----
+        fun num(m: Map<String, Any>?, k: String): Long =
+            (m?.get(k) as? Number)?.toLong() ?: 0L
+        fun dbl(m: Map<String, Any>?, k: String): Double =
+            (m?.get(k) as? Number)?.toDouble() ?: 0.0
+        val vm = inboundRawStats?.members
+        val om = videoOutStats?.members
+        val aim = audioInStats?.members
+        val aom = audioOutStats?.members
+        val inVideoBytes = num(vm, "bytesReceived")
+        val outVideoBytes = num(om, "bytesSent")
+        val inAudioBytes = num(aim, "bytesReceived")
+        val outAudioBytes = num(aom, "bytesSent")
+        val nowMs = System.currentTimeMillis()
+        val dtMs = if (lastNetAtMs > 0) (nowMs - lastNetAtMs).coerceAtLeast(1)
+                   else 0L
+        fun kbps(cur: Long, last: Long): Double =
+            if (last >= 0 && dtMs > 0 && cur >= last)
+                (cur - last) * 8.0 / dtMs else 0.0
+        val framesDecoded = num(vm, "framesDecoded")
+        val procDelay = dbl(vm, "totalProcessingDelay")
+        val jbEmitted = num(vm, "jitterBufferEmittedCount")
+        val jbDelay = dbl(vm, "jitterBufferDelay")
+        val rttSec = dbl(pair?.members, "currentRoundTripTime")
+        val dtls = stats.values.firstOrNull { it.type == "transport" }
+            ?.members?.get("dtlsState") as? String ?: ""
+        listener.onNetworkStats(NetStats(
+            inVideoKbps = kbps(inVideoBytes, lastInVideoBytes),
+            outVideoKbps = kbps(outVideoBytes, lastOutVideoBytes),
+            inVideoBytes = inVideoBytes,
+            outVideoBytes = outVideoBytes,
+            inVideoPackets = num(vm, "packetsReceived"),
+            outVideoPackets = num(om, "packetsSent"),
+            inVideoLost = num(vm, "packetsLost"),
+            inVideoNack = num(vm, "nackCount"),
+            inJitterMs = dbl(vm, "jitter") * 1000.0,
+            inJbDelayMs = if (jbEmitted > 0) jbDelay / jbEmitted * 1000.0
+                          else 0.0,
+            inFreezeCount = num(vm, "freezeCount"),
+            inFreezeMs = dbl(vm, "totalFreezesDuration") * 1000.0,
+            videoDelayMs = if (framesDecoded > 0)
+                procDelay / framesDecoded * 1000.0 else 0.0,
+            decoderImpl = vm?.get("decoderImplementation") as? String ?: "",
+            inAudioKbps = kbps(inAudioBytes, lastInAudioBytes),
+            outAudioKbps = kbps(outAudioBytes, lastOutAudioBytes),
+            inAudioPackets = num(aim, "packetsReceived"),
+            outAudioPackets = num(aom, "packetsSent"),
+            inAudioLost = num(aim, "packetsLost"),
+            inAudioNack = num(aim, "nackCount"),
+            inAudioJitterMs = dbl(aim, "jitter") * 1000.0,
+            rttMs = if (rttSec > 0) rttSec * 1000.0 else -1.0,
+            localCand = localCandType,
+            remoteCand = remoteCandType,
+            dtlsState = dtls,
+            localAddress = candField(localCandId, "address") as? String ?: "",
+            localPort = (candField(localCandId, "port") as? Number)?.toInt() ?: 0,
+            localRelated = candField(localCandId, "relatedAddress") as? String ?: "",
+            localRelatedPort =
+                (candField(localCandId, "relatedPort") as? Number)?.toInt() ?: 0,
+            remoteAddress = candField(remoteCandId, "address") as? String ?: "",
+            remotePort =
+                (candField(remoteCandId, "port") as? Number)?.toInt() ?: 0,
+            remoteRelated =
+                candField(remoteCandId, "relatedAddress") as? String ?: "",
+            remoteRelatedPort =
+                (candField(remoteCandId, "relatedPort") as? Number)?.toInt() ?: 0,
+            protocol = candField(localCandId, "protocol") as? String ?: ""))
+        lastNetAtMs = nowMs
+        lastInVideoBytes = inVideoBytes
+        lastOutVideoBytes = outVideoBytes
+        lastInAudioBytes = inAudioBytes
+        lastOutAudioBytes = outAudioBytes
     }
 
     private fun iceServers(): List<PeerConnection.IceServer> {

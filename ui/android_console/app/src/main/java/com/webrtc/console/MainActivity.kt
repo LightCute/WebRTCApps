@@ -20,17 +20,21 @@ class MainActivity : Activity(), UiActions {
     private val state = AppState.get()
     private val uiHandler = Handler(Looper.getMainLooper())
     private lateinit var sessionBar: SessionBarView
-    private lateinit var rootLayout: LinearLayout
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var homePane: FrameLayout
+    private lateinit var callPane: FrameLayout
+    private lateinit var configPane: LinearLayout
     private lateinit var contentRow: LinearLayout
-    private lateinit var configFloat: Button
     private lateinit var videoInfo: android.widget.TextView
     private lateinit var tabsPane: LinearLayout
     private lateinit var logPane: LinearLayout
     private lateinit var logFilter: android.widget.Spinner
     private lateinit var logView: TextView
-    private lateinit var videoPane: FrameLayout
     private lateinit var remoteView: SurfaceViewRenderer
     private lateinit var localView: SurfaceViewRenderer
+    private lateinit var homeView: HomeView
+    private lateinit var panels: CallPanels
+    private lateinit var thumbs: ThumbStore
     /** 视频预览页左下角摇杆（仅 controller 角色创建）。 */
     private lateinit var videoStick: JoystickView
     private lateinit var tabStrip: LinearLayout
@@ -54,6 +58,12 @@ class MainActivity : Activity(), UiActions {
     private var autoReconnectTried = false
     private val pendingOps = HashMap<Int, Pair<String, JSONObject?>>()
     private var pendingOffer = ""
+    private var lastThumbAt = 0L
+    private var incomingDialog: android.widget.LinearLayout? = null
+    /** 控制端：每通电话只自动开一次媒体。 */
+    private var autoMediaDone = false
+    /** 远端控制能力探测代号（DC 每次打开递增，屏蔽过期定时器）。 */
+    private var agentProbeToken = 0
 
     private val refreshLoop = object : Runnable {
         override fun run() {
@@ -61,6 +71,9 @@ class MainActivity : Activity(), UiActions {
             sessionBar.update(state)
             refreshLogPane()
             refreshVideoInfo()
+            homeView.rebuild(state, thumbs)
+            panels.refresh(state)
+            maybeCaptureThumbnail()
             uiHandler.postDelayed(this, 1000)
         }
     }
@@ -99,42 +112,32 @@ class MainActivity : Activity(), UiActions {
         super.onCreate(savedInstanceState)
         installCrashHandler()
         setContentView(R.layout.activity_main)
-        val root = findViewById<android.view.ViewGroup>(android.R.id.content)
-            .getChildAt(0) as LinearLayout
+        rootLayout = findViewById(R.id.root)
+        homePane = findViewById(R.id.homePane)
+        callPane = findViewById(R.id.callPane)
+        configPane = findViewById(R.id.configPane)
+        homeView = HomeView(this)
+        homePane.addView(homeView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        thumbs = ThumbStore(this)
+
         sessionBar = SessionBarView(this)
-        root.addView(sessionBar, 0, LinearLayout.LayoutParams(
+        configPane.addView(sessionBar, 0, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT))
         tabsPane = findViewById(R.id.tabsPane)
         logPane = findViewById(R.id.logPane)
         logFilter = findViewById(R.id.logFilter)
         logView = findViewById(R.id.logView)
-        videoPane = findViewById(R.id.videoPane)
         remoteView = findViewById(R.id.videoView)
         localView = findViewById(R.id.localVideoView)
         tabStrip = findViewById(R.id.tabStrip)
         tabContent = findViewById(R.id.tabContent)
-        rootLayout = root
-        contentRow = videoPane.parent as LinearLayout
+        contentRow = findViewById(R.id.contentRow)
         videoInfo = findViewById(R.id.videoInfo)
-        configFloat = findViewById(R.id.configFloat) ?: Button(this).apply {
-            text = "配置"
-            textSize = 12f
-            alpha = 0.75f
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            visibility = android.view.View.GONE
-            setOnClickListener { setPhoneScreen(true) }
-        }.also { cf ->
-            videoPane.addView(cf, android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.TOP or android.view.Gravity.END)
-                .apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
-        }
         videoInfo.visibility = android.view.View.VISIBLE
-        localView.setOnClickListener { session.swapMainStream() }
+        installPipDrag()
 
         state.showVideoJoystick = getSharedPreferences(PREFS, MODE_PRIVATE)
             .getBoolean(KEY_VIDEO_STICK, true)
@@ -143,7 +146,7 @@ class MainActivity : Activity(), UiActions {
                 stick.onAxis = { x, z -> robotAxis(x, z) }
                 stick.onRelease = { robotAxis(0, 0) }
                 stick.visibility = android.view.View.GONE
-                videoPane.addView(stick, FrameLayout.LayoutParams(
+                callPane.addView(stick, FrameLayout.LayoutParams(
                     dp(150), dp(150),
                     android.view.Gravity.BOTTOM or android.view.Gravity.START)
                     .apply { setMargins(dp(16), 0, 0, dp(16)) })
@@ -156,13 +159,14 @@ class MainActivity : Activity(), UiActions {
             { cat, msg -> EventLog.add(cat, msg) })
         robot.setSpeed(state.robotSpeed)
         session = WebRtcSession(this, SessionListener())
-        // 单画布：无远端时主画布显示本端预览；PiP 暂时隐藏（渲染链路待修）。
+        // 主画布显示远端；本端视频开启时作为右下角 PiP。
         localView.visibility = android.view.View.GONE
         session.start(remoteView, localView, state.iceMode)
 
         state.videoDevices.clear()
         state.videoDevices.addAll(camera.devices())
-        state.videoDevices.firstOrNull()?.let { dev ->
+        // 默认前置摄像头；没有前置时退回第一个。
+        (camera.frontDevice() ?: state.videoDevices.firstOrNull())?.let { dev ->
             state.localVideoDevice = dev.id
             state.setProfiles(camera.profiles(dev.id))
             camera.defaultProfile(dev.id)?.let {
@@ -198,10 +202,20 @@ class MainActivity : Activity(), UiActions {
         rootLayout.setPadding(0, 0, 0, 0)
         contentRow.setPadding(0, 0, 0, 0)
         tabContent.setPadding(dp(6), 0, dp(6), 0)
-        configFloat.setOnClickListener { setPhoneScreen(true) }
+
+        panels = CallPanels(this, callHost)
+        callPane.addView(panels, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        panels.onBallsChanged = { open -> state.uiBallsOpen = open }
+        panels.onOverlayChanged = { name -> state.uiOverlay = name }
+        homeView.onCall = { peer -> call(peer) }
+        homeView.onAdvanced = { showScreen("config") }
+        homeView.onRefresh = { refreshRoster() }
+        homeView.onReconnect = { connect(lastServer, lastName) }
 
         sessionBar.onChipClick = { idx ->
-            if (!phoneConfig) setPhoneScreen(true)
+            if (!phoneConfig) showScreen("config")
             selectTab(idx)
         }
         sessionBar.onLogToggle = { on ->
@@ -213,7 +227,7 @@ class MainActivity : Activity(), UiActions {
             }
         }
         sessionBar.onTabsToggle = { _ ->
-            setPhoneScreen(!phoneConfig)
+            showScreen(if (phoneConfig) "video" else "config")
         }
         logFilter.adapter = android.widget.ArrayAdapter(this,
             android.R.layout.simple_spinner_item,
@@ -223,14 +237,25 @@ class MainActivity : Activity(), UiActions {
         applyVideoJoystick()
         state.logPaneVisible = false
         sessionBar.setLogVisible(false)
-        setPhoneScreen(false)
 
         buildTabs()
         selectTab(0)
         uiHandler.post(refreshLoop)
         uiHandler.post(persistLoop)
         EventLog.add(LogCategory.CONNECTION, "app started")
+        showScreen("home")
+
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        prefs.getString("server", null)?.let { if (it.isNotEmpty()) lastServer = it }
+        val savedName = prefs.getString("name", null)
+        // 首次安装按设备生成唯一注册名，避免两台安卓都叫 android_min 冲突。
+        lastName = if (!savedName.isNullOrEmpty()) savedName else defaultDeviceName()
         handleIntent(intent)
+        // 启动即连信令：首页直接显示在线设备卡片。
+        if (intent.getStringExtra("cmd") == null &&
+            state.signaling != "signed_in" && state.signaling != "connecting") {
+            connect(lastServer, lastName)
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -273,49 +298,152 @@ class MainActivity : Activity(), UiActions {
     /** 视频页摇杆：按开关显示；机器人未启用时半透明提示推了没用。 */
     private fun applyVideoJoystick() {
         if (!::videoStick.isInitialized) return
-        videoStick.visibility = if (state.showVideoJoystick)
-            android.view.View.VISIBLE else android.view.View.GONE
+        val onCallScreen = state.uiScreen == "video" || state.uiScreen == "call"
+        // 对端是 Android（无控制 agent）时摇杆无意义，直接隐藏。
+        val controllable = state.remoteAgent != false
+        videoStick.visibility =
+            if (state.showVideoJoystick && onCallScreen && controllable)
+                android.view.View.VISIBLE else android.view.View.GONE
         videoStick.alpha = if (state.robotEnabled) 0.85f else 0.4f
     }
 
-    /** 手机：视频全屏 / 配置全屏 两个界面。 */
-    private fun setPhoneScreen(config: Boolean) {
-        // 多指操作中途换页 / 摇杆被隐藏时，兜底把轴值归零，避免残留运动。
-        if (config && ::robot.isInitialized) robotAxis(0, 0)
-        phoneConfig = config
-        state.uiScreen = if (config) "config" else "video"
-        val showVideo = !config
-        videoPane.visibility = if (showVideo) android.view.View.VISIBLE
-        else android.view.View.GONE
-        tabsPane.visibility = if (showVideo) android.view.View.GONE
-        else android.view.View.VISIBLE
-        val vp = videoPane.layoutParams as LinearLayout.LayoutParams
-        val tp = tabsPane.layoutParams as LinearLayout.LayoutParams
-        if (config) {
-            vp.weight = 0f
-            vp.width = 0
-            tp.weight = 0f
-            tp.width = LinearLayout.LayoutParams.MATCH_PARENT
-        } else {
-            vp.weight = 0f
-            vp.width = LinearLayout.LayoutParams.MATCH_PARENT
-            tp.weight = 0f
-            tp.width = 0
-        }
-        logPane.visibility = if (config && state.logPaneVisible)
+    /**
+     * 三界面切换：home（设备卡片）/ video（通话全屏）/ config（旧 Tab）。
+     * "video" 保持旧状态名，兼容既有自动化断言。
+     */
+    private fun showScreen(screen: String) {
+        val target = if (screen == "call") "video" else screen
+        if (target != "video" && ::robot.isInitialized) robotAxis(0, 0)
+        state.uiScreen = target
+        phoneConfig = target == "config"
+        homePane.visibility = if (target == "home")
             android.view.View.VISIBLE else android.view.View.GONE
-        state.tabsPaneVisible = config
-        if (config) {
+        callPane.visibility = if (target == "video")
+            android.view.View.VISIBLE else android.view.View.GONE
+        configPane.visibility = if (target == "config")
+            android.view.View.VISIBLE else android.view.View.GONE
+        logPane.visibility = if (target == "config" && state.logPaneVisible)
+            android.view.View.VISIBLE else android.view.View.GONE
+        state.tabsPaneVisible = target == "config"
+        if (target == "config") {
             sessionBar.visibility = android.view.View.VISIBLE
             sessionBar.setTabsToggleText("视频")
             sessionBar.setTabsToggleVisible(true)
-            configFloat.visibility = android.view.View.GONE
         } else {
             sessionBar.visibility = android.view.View.GONE
-            configFloat.text = "配置"
-            configFloat.visibility = android.view.View.VISIBLE
         }
-        sessionBar.setTabsVisible(true)
+        if (target != "video" && ::panels.isInitialized) {
+            panels.setOverlay("")
+            panels.setBallsOpen(false)
+        }
+        if (target == "home") homeView.rebuild(state, thumbs)
+        applyVideoJoystick()
+    }
+
+    private fun setPhoneScreen(config: Boolean) {
+        showScreen(if (config) "config" else "video")
+    }
+
+    /** 通话页浮层回调。 */
+    private val callHost = object : CallHost {
+        override fun hangup() {
+            this@MainActivity.hangup()
+        }
+
+        override fun openDebug() {
+            showScreen("config")
+            if (state.uiScreen == "config") selectTab(tabIndex)
+        }
+
+        override fun setAudioBoth(on: Boolean) {
+            if (on) {
+                if (!state.localAudioOn) toggleLocalAudio()
+                if (state.dcState == "open" && !state.remoteAudioOn)
+                    remoteOp("audio.on")
+            } else {
+                if (state.localAudioOn) toggleLocalAudio()
+                if (state.dcState == "open" && state.remoteAudioOn)
+                    remoteOp("audio.off")
+            }
+        }
+
+        override fun setLocalVideo(on: Boolean) {
+            if (on != state.localVideoOn) toggleLocalVideo()
+        }
+
+        override fun selectLocalDevice(id: String) {
+            this@MainActivity.selectLocalDevice(id)
+        }
+
+        override fun applyLocalProfile(p: RemoteProfile) {
+            this@MainActivity.applyLocalProfile(p)
+        }
+
+        override fun remoteOp(op: String, params: JSONObject?) {
+            this@MainActivity.remoteOp(op, params)
+        }
+    }
+
+    /**
+     * PiP 可拖动：移动超过 8dp 视为拖动（限制在通话页内），
+     * 轻点仍保持原来的"切换主/次画面"行为。
+     */
+    private fun installPipDrag() {
+        val threshold = dp(8)
+        var downRawX = 0f
+        var downRawY = 0f
+        var startX = 0f
+        var startY = 0f
+        var moved = false
+        localView.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downRawX = e.rawX
+                    downRawY = e.rawY
+                    startX = v.x
+                    startY = v.y
+                    moved = false
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downRawX
+                    val dy = e.rawY - downRawY
+                    if (!moved && (kotlin.math.abs(dx) > threshold ||
+                            kotlin.math.abs(dy) > threshold)) {
+                        moved = true
+                    }
+                    if (moved) {
+                        val maxX = (callPane.width - v.width)
+                            .coerceAtLeast(0).toFloat()
+                        val maxY = (callPane.height - v.height)
+                            .coerceAtLeast(0).toFloat()
+                        v.x = (startX + dx).coerceIn(0f, maxX)
+                        v.y = (startY + dy).coerceIn(0f, maxY)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    if (!moved) session.swapMainStream()
+                }
+            }
+            true
+        }
+    }
+
+    /** 首次安装的默认注册名：角色_型号_ANDROID_ID 尾号（两台设备不会重名）。 */
+    private fun defaultDeviceName(): String {
+        val role = if (BuildConfig.APP_ROLE == "call") "phone" else "pad"
+        val model = android.os.Build.MODEL.orEmpty()
+            .replace(Regex("[^A-Za-z0-9]"), "").take(10)
+        val androidId = try {
+            android.provider.Settings.Secure.getString(
+                contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val tail = androidId.takeLast(4).ifEmpty {
+            (System.currentTimeMillis() % 10000).toString()
+        }
+        return if (model.isNotEmpty()) "${role}_${model}_$tail" else "${role}_$tail"
     }
 
     private fun dp(value: Int): Int = (value *
@@ -386,13 +514,14 @@ class MainActivity : Activity(), UiActions {
                 if (localOn) state.outboundFps else 0.0)
         state.uiMainStream = session.mainStream()
         state.uiPipVisible = localView.visibility == android.view.View.VISIBLE
+        if (::panels.isInitialized) state.uiBallRect = panels.mainBallRect()
         val loc = IntArray(2)
         localView.getLocationOnScreen(loc)
         state.uiPipRect = "%d,%d,%d,%d".format(loc[0], loc[1],
             localView.width, localView.height)
         if (::videoStick.isInitialized &&
             videoStick.visibility == android.view.View.VISIBLE &&
-            videoPane.visibility == android.view.View.VISIBLE) {
+            callPane.visibility == android.view.View.VISIBLE) {
             val sloc = IntArray(2)
             videoStick.getLocationOnScreen(sloc)
             state.uiVideoStickVisible = true
@@ -476,17 +605,26 @@ class MainActivity : Activity(), UiActions {
                 setVideoJoystick(intent.getBooleanExtra("on", true))
             "screen" -> {
                 val target = intent.getStringExtra("value") ?: "video"
-                setPhoneScreen(target == "config")
+                showScreen(if (target == "call") "video" else target)
             }
             "tab" -> {
-                if (!phoneConfig) setPhoneScreen(true)
+                if (!phoneConfig) showScreen("config")
                 selectTab(intent.getIntExtra("index", 0))
+            }
+            "balls" -> {
+                if (!phoneConfig) showScreen("video")
+                panels.setBallsOpen(intent.getBooleanExtra("on", true))
+            }
+            "overlay" -> {
+                val name = intent.getStringExtra("value") ?: ""
+                if (!phoneConfig) showScreen("video")
+                panels.setOverlay(name)
             }
             "pane" -> {
                 val on = intent.getBooleanExtra("on", true)
                 when (intent.getStringExtra("name")) {
                     "log" -> {
-                        if (!phoneConfig) setPhoneScreen(true)
+                        if (!phoneConfig) showScreen("config")
                         state.logPaneVisible = on
                         logPane.visibility = if (on) android.view.View.VISIBLE
                         else android.view.View.GONE
@@ -508,6 +646,7 @@ class MainActivity : Activity(), UiActions {
                 setRemoteRender(intent.getBooleanExtra("on", true))
             "dc_text" ->
                 sendDcText(intent.getStringExtra("text") ?: "")
+            "thumb" -> captureThumbnailNow()
             "reject" -> rejectIncoming()
             "freeze" -> {
                 val on = intent.getBooleanExtra("on", true)
@@ -543,11 +682,138 @@ class MainActivity : Activity(), UiActions {
         remoteOp(op, if (params.length() == 0) null else params)
     }
 
+    // ------------------------------------------------------ 缩略图 / 来电弹窗
+
+    private fun peerName(id: Int): String =
+        state.roster.firstOrNull { it.id == id }?.name ?: "peer_$id"
+
+    /** 通话中每 10s 抓一帧远端画面，存成该设备的首页缩略图。 */
+    private fun maybeCaptureThumbnail() {
+        if (state.callState != "connected" && state.callState != "calling") return
+        val now = System.currentTimeMillis()
+        if (now - lastThumbAt < 10_000L) return
+        captureThumbnailNow()
+    }
+
+    private fun captureThumbnailNow() {
+        val peer = state.callPeerId
+        if (peer <= 0) return
+        val bmp = session.captureThumbnail() ?: return
+        thumbs.save(peerName(peer), bmp)
+        lastThumbAt = System.currentTimeMillis()
+        state.thumbNames.clear()
+        for (p in state.roster) if (thumbs.has(p.name)) state.thumbNames.add(p.name)
+        EventLog.add(LogCategory.MEDIA, "缩略图已保存: ${peerName(peer)}")
+    }
+
+    private fun showIncomingDialog(from: Int) {
+        if (incomingDialog != null) return
+        val dim = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setBackgroundColor(android.graphics.Color.parseColor("#AA000000"))
+            isClickable = true
+        }
+        val card = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            setPadding(dp(28), dp(20), dp(28), dp(20))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(android.graphics.Color.parseColor("#131A22"))
+                setStroke(dp(1), android.graphics.Color.parseColor("#2A3B4D"))
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "来电"
+            textSize = 16f
+            setTextColor(android.graphics.Color.parseColor("#8B98A5"))
+        })
+        card.addView(TextView(this).apply {
+            text = peerName(from) + "  #$from"
+            textSize = 22f
+            setTextColor(android.graphics.Color.WHITE)
+            setPadding(0, dp(6), 0, dp(16))
+        })
+        val row = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+        }
+        row.addView(Button(this).apply {
+            text = "拒绝"
+            textSize = 15f
+            setOnClickListener { rejectIncoming() }
+        }, LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { setMargins(dp(6), 0, dp(6), 0) })
+        row.addView(Button(this).apply {
+            text = "接听"
+            textSize = 15f
+            setOnClickListener { answerIncoming() }
+        }, LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { setMargins(dp(6), 0, dp(6), 0) })
+        card.addView(row)
+        dim.addView(card, LinearLayout.LayoutParams(
+            dp(380), ViewGroup.LayoutParams.WRAP_CONTENT))
+        rootLayout.addView(dim, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT))
+        incomingDialog = dim
+    }
+
+    private fun dismissIncoming() {
+        incomingDialog?.let { rootLayout.removeView(it) }
+        incomingDialog = null
+    }
+
+    /**
+     * 通话建立后自动开媒体（每通电话一次）：
+     * - 控制端（controller）：本端前置 720p@30 + 音频，稳定后再用 rc 让被控端
+     *   开 480p@30 视频 + 音频；
+     * - 被控端（call，如安卓手机）：自己开本端前置 720p@30 + 音频，
+     *   不依赖 rc（Android 端没有远端控制 agent）。
+     */
+    private fun maybeAutoStartMedia() {
+        if (autoMediaDone) return
+        if (state.callState != "connected" || state.dcState != "open") return
+        autoMediaDone = true
+        val isCallRole = BuildConfig.APP_ROLE == "call"
+        EventLog.add(LogCategory.MEDIA,
+            "自动开媒体（${if (isCallRole) "被控端" else "控制端"}）")
+        // 1) 先完成本端音视频的 reoffer。若立刻发 rc，板卡会同时开媒体并
+        //    reoffer，双方 offer 撞车（glare）后媒体协商会卡死。
+        if (!state.localAudioOn) toggleLocalAudio()
+        (camera.frontDevice() ?: state.videoDevices.firstOrNull())?.let { front ->
+            if (state.localVideoDevice != front.id) selectLocalDevice(front.id)
+        }
+        val p720 = state.profiles().firstOrNull {
+            it.width == 1280 && it.height == 720 && it.fps == 30
+        }
+        if (p720 != null && (state.localWidth != p720.width ||
+                state.localHeight != p720.height ||
+                state.localFps != p720.fps)) {
+            applyLocalProfile(p720)
+        }
+        if (!state.localVideoOn) toggleLocalVideo()
+        if (isCallRole) return
+        // 2) 控制端：等本端 reoffer 稳定后再让被控端开媒体（音频 + 480p@30）。
+        uiHandler.postDelayed({
+            if (state.callState != "connected" || state.dcState != "open") {
+                return@postDelayed
+            }
+            if (state.remoteAgent == false) return@postDelayed
+            if (!state.remoteAudioOn) remoteOp("audio.on")
+            remoteOp("video.profile", JSONObject().put("width", 640)
+                .put("height", 480).put("fps", 30))
+            remoteOp("video.on")
+        }, 1500)
+    }
+
     // ------------------------------------------------------------ UiActions
 
     override fun connect(server: String, name: String) {
         lastServer = server
         lastName = name
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString("server", server).putString("name", name).apply()
         session.closePeerConnection("connect")
         audio.stopCommunicationMode()
         state.localVideoOn = false
@@ -584,9 +850,13 @@ class MainActivity : Activity(), UiActions {
         state.callPeerId = peer
         state.callState = "calling"
         state.lastSdpType = ""
+        autoMediaDone = false
         if (!session.startCall()) {
             state.callState = "idle"
             EventLog.add(LogCategory.ERROR, "startCall 失败")
+        } else {
+            showScreen("video")
+            lastThumbAt = 0L
         }
     }
 
@@ -597,11 +867,16 @@ class MainActivity : Activity(), UiActions {
         state.callPeerId = from
         state.callState = "connected"
         state.incomingFrom = -1
+        autoMediaDone = false
         if (!session.startAnswer(pendingOffer)) {
             state.callState = "idle"
             EventLog.add(LogCategory.ERROR, "startAnswer 失败")
+        } else {
+            showScreen("video")
+            lastThumbAt = 0L
         }
         pendingOffer = ""
+        dismissIncoming()
     }
 
     override fun rejectIncoming() {
@@ -610,23 +885,47 @@ class MainActivity : Activity(), UiActions {
         pendingOffer = ""
         state.incomingFrom = -1
         state.callState = "idle"
+        dismissIncoming()
         EventLog.add(LogCategory.CONNECTION, "拒绝来电")
     }
 
     override fun hangup() {
         val peer = state.callPeerId
-        disableRobotControl("hangup")
-        session.closePeerConnection("hangup")
+        if (peer > 0) signaling.send(SignalingMessages.leave())
+        endCallLocally("hangup", forceHome = true)
+    }
+
+    /**
+     * 统一通话收尾：挂断、对端离开、信令断开、ICE 失败都走这里。
+     * 在通话中：抓缩略图 → 拆 PC → 停音频/清媒体状态 → 回首页。
+     */
+    private fun endCallLocally(reason: String, forceHome: Boolean = false) {
+        val wasInCall = state.callState == "incoming" ||
+            state.callState == "calling" || state.callState == "connected" ||
+            state.callPeerId > 0 || state.incomingFrom > 0
+        if (!wasInCall && !forceHome) {
+            if (state.uiScreen == "video") showScreen("home")
+            return
+        }
+        disableRobotControl(reason)
+        captureThumbnailNow()
+        dismissIncoming()
+        session.closePeerConnection(reason)
         audio.stopCommunicationMode()
         state.localVideoOn = false
         state.localAudioOn = false
         state.localPreview = false
         robot.onDcClosed()
-        if (peer > 0) signaling.send(SignalingMessages.leave())
+        pendingOffer = ""
+        state.incomingFrom = -1
         state.callState = "ended"
         state.pcIce = "closed"
         state.dcState = "closed"
-        EventLog.add(LogCategory.CONNECTION, "hangup")
+        autoMediaDone = false
+        state.remoteAgent = null
+        agentProbeToken++
+        showScreen("home")
+        EventLog.add(LogCategory.CONNECTION, "通话结束: $reason")
     }
 
     override fun setIceMode(mode: String) {
@@ -784,6 +1083,11 @@ class MainActivity : Activity(), UiActions {
     }
 
     override fun remoteOp(op: String, params: JSONObject?) {
+        if (state.remoteAgent == false) {
+            EventLog.add(LogCategory.DC,
+                "rc $op 跳过：对端不支持远端控制（Android 客户端）")
+            return
+        }
         val error = RemoteProtocol.validate(op, params)
         if (error != null) {
             EventLog.add(LogCategory.ERROR, "rc $op: $error")
@@ -800,6 +1104,15 @@ class MainActivity : Activity(), UiActions {
             EventLog.add(LogCategory.ERROR, "机器人控制未启用：DC 未打开")
             android.widget.Toast.makeText(this,
                 "请先建立通话并等 DC 打开",
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (on && state.remoteAgent == false) {
+            state.robotEnabled = false
+            EventLog.add(LogCategory.ERROR,
+                "机器人控制未启用：对端不支持远端控制")
+            android.widget.Toast.makeText(this,
+                "对端是 Android 客户端，没有机器人代理",
                 android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -876,6 +1189,12 @@ class MainActivity : Activity(), UiActions {
             RemoteProtocol.isResponse(rc) -> {
                 val id = rc.optInt("id", -1)
                 val pending = pendingOps.remove(id)
+                if (pending?.first == "hello") {
+                    state.remoteAgent = true
+                    EventLog.add(LogCategory.DC, "对端支持远端控制 agent")
+                    if (::panels.isInitialized) panels.refresh(state)
+                    applyVideoJoystick()
+                }
                 val ok = rc.optBoolean("ok", false)
                 state.rcDone = true
                 state.rcOk = ok
@@ -932,6 +1251,8 @@ class MainActivity : Activity(), UiActions {
             state.signaling = "error"
             state.lastError = reason
             EventLog.add(LogCategory.ERROR, "signaling 断开: $reason")
+            // 信令没了通话不可能继续：拆掉本端状态并回首页。
+            endCallLocally("signaling 断开")
         }
     }
 
@@ -953,6 +1274,7 @@ class MainActivity : Activity(), UiActions {
             is SignalEvent.Answer -> {
                 session.setRemoteAnswer(event.sdp)
                 state.callState = "connected"
+                maybeAutoStartMedia()
             }
             is SignalEvent.Candidate -> session.addRemoteCandidate(
                 IceCandidate(event.sdpMid, event.sdpMLineIndex, event.candidate))
@@ -968,6 +1290,7 @@ class MainActivity : Activity(), UiActions {
                     pendingOffer = event.sdp
                     state.incomingFrom = event.from
                     state.callState = "incoming"
+                    showIncomingDialog(event.from)
                     EventLog.add(LogCategory.CONNECTION,
                         "来电 from ${event.from}")
                 } else {
@@ -996,16 +1319,7 @@ class MainActivity : Activity(), UiActions {
 
     private fun onPeerLeft(from: Int) {
         if (state.callPeerId == from || state.incomingFrom == from) {
-            disableRobotControl("peer left $from")
-            session.closePeerConnection("peer left $from")
-            audio.stopCommunicationMode()
-            state.localVideoOn = false
-            state.localAudioOn = false
-            state.localPreview = false
-            robot.onDcClosed()
-            state.callState = "ended"
-            state.pcIce = "closed"
-            state.dcState = "closed"
+            endCallLocally("peer left $from")
         }
         EventLog.add(LogCategory.CONNECTION, "peer $from 离开")
     }
@@ -1034,6 +1348,7 @@ class MainActivity : Activity(), UiActions {
             runOnUiThread {
                 state.pcIce = s
                 EventLog.add(LogCategory.CONNECTION, "pc $s")
+                if (s == "FAILED") endCallLocally("ice failed")
             }
         }
 
@@ -1042,8 +1357,23 @@ class MainActivity : Activity(), UiActions {
                 state.dcState = s.lowercase()
                 EventLog.add(LogCategory.DC, "dc $s")
                 if (state.dcState == "open") {
+                    // 能力探测：板卡/PC 会立刻回 hello；Android 对端没人回。
+                    state.remoteAgent = null
+                    val token = ++agentProbeToken
                     sendRc("hello", null)
                     sendRc("list", null)
+                    uiHandler.postDelayed({
+                        if (token == agentProbeToken &&
+                            state.dcState == "open" &&
+                            state.remoteAgent == null) {
+                            state.remoteAgent = false
+                            EventLog.add(LogCategory.DC,
+                                "对端无远端控制 agent（Android 客户端）")
+                            panels.refresh(state)
+                            applyVideoJoystick()
+                        }
+                    }, 1500)
+                    maybeAutoStartMedia()
                 } else if (state.dcState == "closed") {
                     disableRobotControl("DC 已关闭")
                 }
@@ -1094,6 +1424,10 @@ class MainActivity : Activity(), UiActions {
                     state.firstFrameAtMs = System.currentTimeMillis()
                 }
             }
+        }
+
+        override fun onNetworkStats(net: NetStats) {
+            runOnUiThread { state.net = net }
         }
 
         override fun onCandidatePair(localType: String, remoteType: String) {

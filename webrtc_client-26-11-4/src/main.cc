@@ -35,6 +35,22 @@ int ParseIntFlag(int argc, char* argv[], const char* name, int def) {
   return std::atoi(ParseStrFlag(argc, argv, name, std::to_string(def)).c_str());
 }
 
+// 布尔开关：--flag 或 --flag=0/1/true/false；缺省 false。
+// 用 ParseStrFlag 会误吞后面的 --xxx 参数，所以单独实现。
+bool HasFlag(int argc, char* argv[], const char* name) {
+  const std::string bare = std::string("--") + name;
+  const std::string prefix = bare + "=";
+  for (int i = 1; i < argc; i++) {
+    const std::string a = argv[i];
+    if (a == bare) return true;
+    if (a.rfind(prefix, 0) == 0) {
+      const std::string v = a.substr(prefix.size());
+      return !(v.empty() || v == "0" || v == "false" || v == "no");
+    }
+  }
+  return false;
+}
+
 std::string MakeLogFilePath(const std::string& log_dir) {
   mkdir(log_dir.c_str(), 0755);
   std::time_t now = std::time(nullptr);
@@ -140,18 +156,33 @@ int main(int argc, char* argv[]) {
   }
   engine.ConfigureIce(ice_cfg);
 
+  // 自动注册：仅当显式传 --auto_register 时启用（避免测试默认加载 .env
+  // 时误连生产信令）；名字/重试间隔来自 .env，可用 flag 覆盖。
+  const bool auto_register = HasFlag(argc, argv, "auto_register");
+  const std::string register_name =
+      Get("WEBRTC_REGISTER_NAME", ParseStrFlag(argc, argv, "register_name", ""),
+          "");
+  int register_retry_ms = std::atoi(
+      Get("WEBRTC_REGISTER_RETRY_MS",
+          ParseStrFlag(argc, argv, "register_retry_ms", ""), "5000")
+          .c_str());
+  if (register_retry_ms < 1000) register_retry_ms = 1000;
+
   UnixSocketServer server(socket_path);
   EngineController controller(&engine, &server, signal_server, signal_port);
+  controller.SetAutoRegister(auto_register, register_name, register_retry_ms);
   engine.RegisterObserver(&controller);
   server.AddObserver(&controller);
 
   server.Start();
+  controller.StartAutoRegister();
   RTC_LOG(LS_INFO) << "unix socket: " << socket_path
                    << ", signal server: " << signal_server << ":"
                    << signal_port;
 
   server.Wait();  // 阻塞直到 quit 命令
 
+  controller.StopAutoRegister();
   server.Stop();
   engine.Stop();
   return 0;

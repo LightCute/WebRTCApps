@@ -199,13 +199,16 @@ def run_device(d, label):
     # 会话栏的「视频」按钮（避开 Tab 条里同名的视频 Tab）
     d.tap_text_where("视频", lambda b: b[1] < 300 and b[2] > b[0],
                      contains=False)
-    time.sleep(0.8)
+    st = d.wait(lambda s: s.get("ui", {}).get("screen") == "video",
+                timeout=5, label="video-screen") or {}
     check("%s 视频全屏" % label,
-          (d.state() or {}).get("ui", {}).get("screen") == "video")
-    d.tap_text("配置", contains=False)
-    time.sleep(0.6)
+          st.get("ui", {}).get("screen") == "video")
+    # UI 收敛后通话页不再有「配置」角标按钮，改用等价入口回配置页。
+    d.cmd(cmd="screen", value="config")
+    st = d.wait(lambda s: s.get("ui", {}).get("screen") == "config",
+                timeout=5, label="config-screen") or {}
     check("%s 返回配置界面" % label,
-          (d.state() or {}).get("ui", {}).get("screen") == "config")
+          st.get("ui", {}).get("screen") == "config")
 
     # ---- controller 专属：远端/机器人 Tab 可见
     if role == "controller":
