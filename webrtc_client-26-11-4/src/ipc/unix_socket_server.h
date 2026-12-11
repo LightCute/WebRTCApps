@@ -37,6 +37,10 @@ class UnixSocketServer {
   // 发送到指定客户端（client_id 由连接时分配）。
   void SendToClient(int client_id, const std::string& data);
   void Broadcast(const std::string& data);
+  // 原始字节广播：不追加换行、非阻塞（对端慢/断开就丢），用于 PCM 等裸流。
+  void BroadcastRaw(const void* data, size_t size);
+  // 当前连接数（原始流发送前用于跳过无人监听的开销）。
+  size_t ClientCount();
 
   // 观察者注册（建议在 Start() 之前调用，避免与 io 线程并发）。
   void AddObserver(UnixSocketObserver* observer);

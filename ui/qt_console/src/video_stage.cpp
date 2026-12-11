@@ -1,11 +1,15 @@
 #include "video_stage.h"
 
 #include <QDateTime>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QLineEdit>
 #include <QOpenGLContext>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSurfaceFormat>
@@ -20,6 +24,105 @@
 #include "dma_buf_source.h"
 #include "video_canvas.h"
 #include "video_view.h"
+
+/** 视频字幕：白字黑边，最多 2 行，居中。 */
+class SubtitleLabel : public QWidget {
+ public:
+  explicit SubtitleLabel(QWidget* parent) : QWidget(parent) {
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+    setVisible(false);
+  }
+
+  void SetCaption(const QString& text, bool asr) {
+    text_ = text;
+    asr_ = asr;
+    update();
+  }
+  void Clear() {
+    text_.clear();
+    update();
+  }
+  QString Text() const { return text_; }
+
+  int PreferredHeight(int width) const {
+    return LinesFor(width).size() * LineHeight() + Padding() * 2;
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    if (text_.isEmpty()) return;
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    QFont f = Font();
+    p.setFont(f);
+    QFontMetrics fm(f);
+    const int lh = fm.lineSpacing();
+    const auto lines = LinesFor(width());
+    int y = Padding();
+    for (const QString& line : lines) {
+      QPainterPath path;
+      const qreal x = (width() - fm.horizontalAdvance(line)) / 2.0;
+      path.addText(x, y + fm.ascent(), f, line);
+      QPen stroke(QColor(0, 0, 0, asr_ ? 220 : 255));
+      stroke.setWidthF(asr_ ? 3.5 : 4.5);
+      stroke.setJoinStyle(Qt::RoundJoin);
+      stroke.setCapStyle(Qt::RoundCap);
+      p.setPen(stroke);
+      p.setBrush(Qt::NoBrush);
+      p.drawPath(path);
+      p.setPen(Qt::NoPen);
+      p.setBrush(QColor(255, 255, 255, asr_ ? 218 : 255));
+      p.drawPath(path);
+      y += lh;
+    }
+  }
+
+ private:
+  QFont Font() const {
+    QFont f = font();
+    f.setPixelSize(asr_ ? 22 : 28);
+    f.setBold(!asr_);
+    return f;
+  }
+  int Padding() const { return asr_ ? 6 : 8; }
+  int LineHeight() const { return QFontMetrics(Font()).lineSpacing(); }
+
+  QStringList LinesFor(int width) const {
+    QFont f = Font();
+    QFontMetrics fm(f);
+    const int max_w = std::max(40, width - Padding() * 2);
+    QStringList out;
+    QString cur;
+    bool truncated = false;
+    for (const QChar ch : text_) {
+      if (ch == '\n') {
+        out << cur;
+        cur.clear();
+        if (out.size() >= 2) { truncated = true; break; }
+        continue;
+      }
+      const QString cand = cur + ch;
+      if (fm.horizontalAdvance(cand) > max_w && !cur.isEmpty()) {
+        out << cur;
+        cur = QString(ch);
+        if (out.size() >= 2) { truncated = true; break; }
+      } else {
+        cur = cand;
+      }
+    }
+    if (!truncated && !cur.isEmpty()) out << cur;
+    if (out.size() > 2) out = out.mid(0, 2);
+    if (truncated && !out.isEmpty()) {
+      out.last() = fm.elidedText(out.last() + QStringLiteral("…"),
+                                 Qt::ElideRight, max_w);
+    }
+    return out;
+  }
+
+  QString text_;
+  bool asr_ = false;
+};
 
 namespace {
 
@@ -144,6 +247,61 @@ VideoStage::VideoStage(QWidget* parent) : QWidget(parent) {
     emit copyRequested(EffectiveLocalIsMain() ? local_shm_ : remote_shm_);
   });
 
+  // ---- 字幕：显示（顶部 text / 底部 asr）+ 输入条 ----
+  caption_top_ = new SubtitleLabel(this);
+  caption_bottom_ = new SubtitleLabel(this);
+  caption_button_ = new QPushButton(QStringLiteral("字幕"), controls_);
+  caption_button_->setObjectName(QStringLiteral("captionButton"));
+  caption_button_->setFlat(true);
+  caption_button_->setStyleSheet(
+      "QPushButton { color:#C9D1D9; border:1px solid #3A4656;"
+      " border-radius:4px; padding:1px 8px; }"
+      "QPushButton:hover { background:#1D252F; }");
+  controls_layout->addWidget(caption_button_);
+
+  caption_bar_ = new QWidget(this);
+  caption_bar_->setObjectName(QStringLiteral("captionBar"));
+  caption_bar_->setStyleSheet(
+      "QWidget#captionBar { background:rgba(11,14,18,220);"
+      " border:1px solid #3A4656; border-radius:8px; }");
+  auto* bar_layout = new QHBoxLayout(caption_bar_);
+  bar_layout->setContentsMargins(8, 4, 8, 4);
+  bar_layout->setSpacing(6);
+  caption_edit_ = new QLineEdit(caption_bar_);
+  caption_edit_->setObjectName(QStringLiteral("captionEdit"));
+  caption_edit_->setPlaceholderText(QStringLiteral("输入字幕（≤200字），回车发送"));
+  caption_edit_->setStyleSheet(
+      "QLineEdit { color:#E6EDF3; background:#0D1117;"
+      " border:1px solid #3A4656; border-radius:4px; padding:2px 6px; }");
+  auto* caption_send_ = new QPushButton(QStringLiteral("发送"), caption_bar_);
+  caption_send_->setFlat(true);
+  caption_send_->setStyleSheet(
+      "QPushButton { color:#C9D1D9; border:1px solid #3A4656;"
+      " border-radius:4px; padding:1px 10px; }"
+      "QPushButton:hover { background:#1D252F; }");
+  bar_layout->addWidget(caption_edit_, 1);
+  bar_layout->addWidget(caption_send_);
+  caption_bar_->hide();
+
+  connect(caption_button_, &QPushButton::clicked, this, [this] {
+    caption_bar_->setVisible(!caption_bar_->isVisible());
+    if (caption_bar_->isVisible()) {
+      caption_edit_->setFocus();
+      caption_edit_->selectAll();
+    }
+    UpdateLayout();
+  });
+  auto send_caption = [this] {
+    const QString text = caption_edit_->text().trimmed();
+    if (text.isEmpty()) return;
+    emit captionSubmitted(text.left(200));
+    caption_edit_->clear();
+    caption_bar_->hide();
+    UpdateLayout();
+  };
+  connect(caption_send_, &QPushButton::clicked, this, send_caption);
+  connect(caption_edit_, &QLineEdit::returnPressed, this, send_caption);
+
   UpdateVisibility();
   UpdateLayout();
 }
@@ -240,6 +398,62 @@ QString VideoStage::mainChannel() const {
 void VideoStage::swapViews() {
   local_is_main_ = !local_is_main_;
   UpdateVisibility();
+  UpdateLayout();
+}
+
+void VideoStage::ShowTextCaption(const QString& text) {
+  if (!caption_top_) return;
+  caption_top_text_ = text.left(200);
+  caption_top_->SetCaption(caption_top_text_, false);
+  caption_top_->setVisible(!caption_top_text_.isEmpty());
+  const int gen = ++caption_top_gen_;
+  QTimer::singleShot(30000, this, [this, gen] {
+    if (gen != caption_top_gen_) return;
+    caption_top_text_.clear();
+    caption_top_->Clear();
+    caption_top_->hide();
+    UpdateLayout();
+  });
+  UpdateLayout();
+}
+
+void VideoStage::ShowAsrCaption(const QString& text) {
+  if (!caption_bottom_) return;
+  caption_bottom_text_ = text.left(200);
+  caption_bottom_->SetCaption(
+      caption_bottom_text_.isEmpty()
+          ? QString()
+          : QStringLiteral("识别：") + caption_bottom_text_,
+      true);
+  caption_bottom_->setVisible(!caption_bottom_text_.isEmpty());
+  const int gen = ++caption_bottom_gen_;
+  QTimer::singleShot(30000, this, [this, gen] {
+    if (gen != caption_bottom_gen_) return;
+    caption_bottom_text_.clear();
+    caption_bottom_->Clear();
+    caption_bottom_->hide();
+    UpdateLayout();
+  });
+  UpdateLayout();
+}
+
+void VideoStage::ClearCaptions() {
+  ++caption_top_gen_;
+  ++caption_bottom_gen_;
+  caption_top_text_.clear();
+  caption_bottom_text_.clear();
+  if (caption_top_) {
+    caption_top_->Clear();
+    caption_top_->hide();
+  }
+  if (caption_bottom_) {
+    caption_bottom_->Clear();
+    caption_bottom_->hide();
+  }
+  if (caption_bar_) {
+    caption_bar_->hide();
+    caption_edit_->clear();
+  }
   UpdateLayout();
 }
 
@@ -418,9 +632,33 @@ void VideoStage::UpdateLayout() {
   pip_tag_->adjustSize();
   pip_tag_->move(pip_rect.left() + 8, pip_rect.top() + 8);
 
+  // 字幕几何：顶部 text、底部 asr；输入条出现时底部字幕上移。
+  int bar_h = 0;
+  const bool bar_visible = caption_bar_ && caption_bar_->isVisible();
+  if (caption_bar_) {
+    const int bar_w = std::min(640, static_cast<int>(area.width() * 0.7));
+    bar_h = caption_bar_->sizeHint().height();
+    caption_bar_->setGeometry((area.width() - bar_w) / 2,
+                              area.height() - bar_h - 16, bar_w, bar_h);
+  }
+  const int caption_w = static_cast<int>(area.width() * 0.86);
+  if (caption_top_ && caption_top_->isVisible()) {
+    caption_top_->setGeometry((area.width() - caption_w) / 2, 14, caption_w,
+                              caption_top_->PreferredHeight(caption_w));
+  }
+  if (caption_bottom_ && caption_bottom_->isVisible()) {
+    const int ch = caption_bottom_->PreferredHeight(caption_w);
+    const int cy = area.height() - (bar_visible ? bar_h + 8 : 0) - ch - 20;
+    caption_bottom_->setGeometry((area.width() - caption_w) / 2, cy,
+                                 caption_w, ch);
+  }
+
   if (!canvas_widget_->isHidden()) canvas_widget_->raise();
   if (!pip_frame_->isHidden()) pip_frame_->raise();
   if (!pip_tag_->isHidden()) pip_tag_->raise();
+  if (caption_top_ && caption_top_->isVisible()) caption_top_->raise();
+  if (caption_bottom_ && caption_bottom_->isVisible()) caption_bottom_->raise();
+  if (bar_visible) caption_bar_->raise();
   status_label_->raise();
   controls_->raise();
 

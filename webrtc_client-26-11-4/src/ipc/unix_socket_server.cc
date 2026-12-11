@@ -81,6 +81,31 @@ void UnixSocketServer::Broadcast(const std::string& data) {
   }
 }
 
+void UnixSocketServer::BroadcastRaw(const void* data, size_t size) {
+  if (data == nullptr || size == 0) return;
+  std::lock_guard<std::mutex> lock(send_mutex_);
+  const char* p = static_cast<const char*>(data);
+  for (const auto& kv : clients_) {
+    const int fd = kv.second.fd;
+    size_t left = size;
+    const char* cur = p;
+    while (left > 0) {
+      ssize_t n = send(fd, cur, left, MSG_DONTWAIT | MSG_NOSIGNAL);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        break;  // EAGAIN/EPIPE：丢帧，绝不阻塞音频线程
+      }
+      cur += n;
+      left -= static_cast<size_t>(n);
+    }
+  }
+}
+
+size_t UnixSocketServer::ClientCount() {
+  std::lock_guard<std::mutex> lock(send_mutex_);
+  return clients_.size();
+}
+
 void UnixSocketServer::SendLine(int fd, const std::string& line) {
   std::string msg = line + "\n";
   while (!msg.empty()) {

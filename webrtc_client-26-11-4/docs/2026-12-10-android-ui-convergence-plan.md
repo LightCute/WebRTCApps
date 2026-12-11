@@ -23,6 +23,46 @@
   回归 `ipc_signaling_test.py`、`ipc_disconnect_test.py`、`ui_connect_test.py` 通过。
 - 实测：板卡 `elf`、PC `pc` 启动即在线，roster 互见。
 
+## 字幕功能（2026-12-11，阶段一 + 阶段二已实现）
+
+### 协议
+DataChannel JSON：`{"cap":{"v":1,"seq":N,"text":"...","kind":"text|asr"}}`
+- `text`：输入框字幕 → 对端**顶部**显示（30s 隐藏）；
+- `asr`：对端 ASR 对"我"说话的识别回显 → 对端**底部**显示（"识别："前缀、85% 透明，30s 隐藏）；
+- ≤200 字符、≤2KB、非法忽略；与 rc/robot 并存（cap 优先解析）。
+
+### Android
+- 通话页第 5 个功能球「字幕」→ 输入面板，发送 + 本端顶部回显；
+- `StrokeTextView`（白字黑边），顶部/底部两个槽位，30s 各自隐藏；
+- `state.json ui.caption{top,bottom}`；调试 intent `cmd=subtitle` / `cmd=caption_show`。
+
+### Qt（板卡 + PC）
+- `SubtitleLabel`（QPainterPath 描边），顶部 text / 底部 asr；视频页「字幕」按钮 + 输入条；
+- `data_channel_msg` 里解析 cap；`--state-json` 输出 `subtitle{top,bottom}`；ui.log 记录 `subtitle <kind> <text>`；
+- 本地 `QLocalServer /tmp/wc_subtitle.sock` 接收 ASR 结果，显示底部并通过 DC 回传对端（kind=asr）。
+
+### 引擎远端音频 tap（阶段二）
+- 环境变量 `WEBRTC_REMOTE_AUDIO_TAP=/tmp/wc_remote_audio.sock`（板卡 .env 已加，PC 默认关）；
+- `RemoteAudioTap` 挂远端 AudioTrack sink：downmix 单声道，48k→16k 分组平均（整数比），
+  其它比率线性插值；1s 环形缓冲；
+- 复用 `UnixSocketServer`，新增 `BroadcastRaw()`（原始字节、MSG_DONTWAIT、无客户端跳过）；
+- 只在收到的远端音频轨上挂/摘，本地麦克风/播放不进 tap（已实测板卡本地播放不产生字幕）。
+
+### ASR 服务
+- `voice_assistant/remote_asr_caption.py`：读 PCM socket → 能量 VAD（0.3s 尾静音、9.5s 上限、250ms 下限）
+  → SenseVoice RKNN（模型沿用 `ai_demo/sensevoice_rknn`）→ 字幕 socket；
+- 纯标点/噪声结果过滤；Qt 启动时常驻空闲（模型按需加载）。
+
+### 实测（2026-12-11）
+- 文本双向：安卓→板卡、板卡→安卓均显示正确（顶部/底部、30s 隐藏）；
+- ASR 端到端：PC 虚拟麦克风（null-sink + remap source）播放 zh05.wav → 板卡识别
+  `播放一首。` / `周杰伦的歌。`，板卡底部显示且 PC UI 收到 `subtitle "asr"`；
+- 板卡本地播放同一 wav 不产生 ASR 字幕（tap 只取远端音频）。
+- 确定性测试方法：
+  `pactl load-module module-null-sink sink_name=captest` +
+  `module-remap-source master=captest.monitor source_name=captest_mic` →
+  `set_audio_device captest_mic` → `paplay --device=captest zh05.wav`；测试后恢复 `default` 并卸载模块。
+
 ## 板卡 UI 本地 PiP 修复（2026-12-10）
 
 - 根因 1：板卡 Qt 设置持久化 `ui/renderLocal=false`，本地预览源从未启动。

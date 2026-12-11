@@ -1,9 +1,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <memory>
 #include <string>
 #include <sys/stat.h>
 
+#include "audio_tap.h"
 #include "engine_controller.h"
 #include "ice_config.h"
 #include "rtc_base/logging.h"
@@ -147,7 +149,23 @@ int main(int argc, char* argv[]) {
   LogMessage::SetLogToStderr(false);
   LogMessage::AddLogToStream(&log_sink, LS_INFO);
 
+  // 远端音频 tap（ASR 用）：空则不启动。优先 env 文件，其次进程环境变量。
+  std::string audio_tap_socket =
+      Get("WEBRTC_REMOTE_AUDIO_TAP",
+          ParseStrFlag(argc, argv, "remote_audio_tap", ""), "");
+  if (audio_tap_socket.empty()) {
+    const char* e = std::getenv("WEBRTC_REMOTE_AUDIO_TAP");
+    if (e != nullptr) audio_tap_socket = e;
+  }
+  std::unique_ptr<RemoteAudioTap> audio_tap;
+  if (!audio_tap_socket.empty()) {
+    audio_tap = std::make_unique<RemoteAudioTap>(audio_tap_socket);
+    audio_tap->Start();
+    RTC_LOG(LS_INFO) << "remote audio tap: " << audio_tap_socket;
+  }
+
   webrtc_engine engine;
+  engine.SetRemoteAudioTap(audio_tap.get());
   engine.SetShmName(shm_name);
   engine.SetLocalShmName(shm_name_local);
   if (!engine.Start()) {

@@ -29,6 +29,7 @@ interface CallHost {
     fun selectLocalDevice(id: String)
     fun applyLocalProfile(p: RemoteProfile)
     fun remoteOp(op: String, params: JSONObject?)
+    fun sendCaption(text: String)
 }
 
 /**
@@ -47,6 +48,8 @@ class CallPanels(c: Context, private val host: CallHost) : FrameLayout(c) {
     private val dim: FrameLayout
     private val networkCard: LinearLayout
     private val settingsCard: LinearLayout
+    private val captionCard: LinearLayout
+    private val captionEdit = android.widget.EditText(ctx)
     private class TableCells(val row: android.widget.TableRow,
                              val down: TextView, val up: TextView,
                              val loss: TextView)
@@ -102,6 +105,11 @@ class CallPanels(c: Context, private val host: CallHost) : FrameLayout(c) {
         })
         ballsColumn.addView(ball("设置", Color.parseColor("#8957E5")) {
             setBallsOpen(false); setOverlay("settings")
+        }, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
+            setMargins(0, dp(8), 0, 0)
+        })
+        ballsColumn.addView(ball("字幕", Color.parseColor("#1A7F37")) {
+            setBallsOpen(false); setOverlay("caption")
         }, LinearLayout.LayoutParams(dp(58), dp(58)).apply {
             setMargins(0, dp(8), 0, 0)
         })
@@ -226,6 +234,42 @@ class CallPanels(c: Context, private val host: CallHost) : FrameLayout(c) {
             cardWidth(), ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER))
 
+        // 文本字幕输入
+        captionCard = card()
+        captionCard.addView(cardTitle("字幕") { setOverlay("") })
+        val capRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(2), dp(12), dp(12))
+        }
+        captionEdit.apply {
+            hint = "输入字幕（≤200字）"
+            textSize = 13f
+            isSingleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#6E7A86"))
+        }
+        capRow.addView(captionEdit, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        capRow.addView(Button(ctx).apply {
+            text = "发送"
+            textSize = 13f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(14), dp(2), dp(14), dp(2))
+            setOnClickListener {
+                val text = captionEdit.text.toString()
+                host.sendCaption(text)
+                captionEdit.setText("")
+            }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        captionCard.addView(capRow)
+        dim.addView(captionCard, LayoutParams(
+            cardWidth(), ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER))
+
         audioSwitch.setOnCheckedChangeListener { _, on ->
             if (!syncing) host.setAudioBoth(on)
         }
@@ -275,12 +319,27 @@ class CallPanels(c: Context, private val host: CallHost) : FrameLayout(c) {
     }
 
     fun setOverlay(name: String) {
-        val target = if (name == "network" || name == "settings") name else ""
+        val target =
+            if (name == "network" || name == "settings" || name == "caption")
+                name else ""
         dim.visibility = if (target.isEmpty()) View.GONE else View.VISIBLE
         networkCard.visibility =
             if (target == "network") View.VISIBLE else View.GONE
         settingsCard.visibility =
             if (target == "settings") View.VISIBLE else View.GONE
+        captionCard.visibility =
+            if (target == "caption") View.VISIBLE else View.GONE
+        val imm = ctx.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
+            as android.view.inputmethod.InputMethodManager
+        if (target == "caption") {
+            captionEdit.post {
+                captionEdit.requestFocus()
+                imm.showSoftInput(captionEdit,
+                    android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        } else {
+            imm.hideSoftInputFromWindow(captionEdit.windowToken, 0)
+        }
         onOverlayChanged(target)
     }
 

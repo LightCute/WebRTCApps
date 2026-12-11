@@ -91,6 +91,13 @@ class MainWindow : public QMainWindow {
   void RegisterFromBar();
   void AppendLocalLog(const QString& event, const QString& msg);
 
+  // 字幕
+  void HandleCaption(const QString& text, const QString& kind);
+  void SendCaption(const QString& text, const QString& kind, bool local_echo);
+  void HandleLocalAsr(const QString& text);
+  void StartSubtitleServer();
+  void StartCaptionAsr();
+
   void RestoreSettings();
   void SaveSettings();
   void closeEvent(QCloseEvent* event) override;
@@ -98,6 +105,10 @@ class MainWindow : public QMainWindow {
 
   BackendClient* backend_ = nullptr;
   AppState* app_state_ = nullptr;
+  class QLocalServer* subtitle_server_ = nullptr;
+  class QProcess* asr_process_ = nullptr;
+  QString subtitle_socket_;
+  int caption_seq_ = 0;
   SessionBar* session_bar_ = nullptr;
   ConnectionPanel* connection_panel_ = nullptr;
   VideoPanel* video_panel_ = nullptr;

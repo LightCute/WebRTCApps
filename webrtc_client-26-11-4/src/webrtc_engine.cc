@@ -244,6 +244,10 @@ void webrtc_engine::RegisterObserver(EngineObserver* observer) {
   engine_observer_ = observer;
 }
 
+void webrtc_engine::SetRemoteAudioTap(webrtc::AudioTrackSinkInterface* sink) {
+  remote_audio_tap_ = sink;
+}
+
 void webrtc_engine::ConfigureIce(const IceConfig& cfg) {
   ice_config_ = cfg;
   rtc_configuration_.servers.clear();
@@ -2896,6 +2900,10 @@ void webrtc_engine::ClosePeerConnection() {
   pending_switch_mode_.reset();
   video_switch_in_progress_ = false;
   StopRemoteShmRendering(false, true);  // PC 将要销毁：不 RemoveSink，段保留
+  if (remote_audio_sink_track_ != nullptr && remote_audio_tap_ != nullptr) {
+    remote_audio_sink_track_->RemoveSink(remote_audio_tap_);
+  }
+  remote_audio_sink_track_ = nullptr;
   data_channel_ = nullptr;
   if (peer_connection_) {
     peer_connection_->Close();
@@ -2945,6 +2953,10 @@ void webrtc_engine::ReleasePeerConnection() {
   video_switch_in_progress_ = false;
   // PC 将要销毁：停 remote 发布、段保留；local 预览继续（source 保留）。
   StopRemoteShmRendering(false, true);
+  if (remote_audio_sink_track_ != nullptr && remote_audio_tap_ != nullptr) {
+    remote_audio_sink_track_->RemoveSink(remote_audio_tap_);
+  }
+  remote_audio_sink_track_ = nullptr;
   data_channel_ = nullptr;
   if (peer_connection_) {
     peer_connection_->Close();
@@ -3191,6 +3203,14 @@ void webrtc_engine::OnAddTrack(
   }
   if (track->kind() == MediaStreamTrackInterface::kAudioKind) {
     RTC_LOG(LS_INFO) << "OnAddTrack: remote audio";
+    if (remote_audio_tap_ != nullptr) {
+      // 只在收到的远端音频轨上挂 sink（与麦克风/本地播放无关）。
+      auto audio_track =
+          webrtc::scoped_refptr<webrtc::AudioTrackInterface>(
+              static_cast<webrtc::AudioTrackInterface*>(track.get()));
+      audio_track->AddSink(remote_audio_tap_);
+      remote_audio_sink_track_ = audio_track;
+    }
     if (engine_observer_) {
       engine_observer_->OnRemoteAudioStarted();
     }
@@ -3221,6 +3241,10 @@ void webrtc_engine::OnRemoveTrack(scoped_refptr<RtpReceiverInterface> receiver) 
   }
   if (track->kind() == MediaStreamTrackInterface::kAudioKind) {
     RTC_LOG(LS_INFO) << "OnRemoveTrack: remote audio";
+    if (remote_audio_sink_track_ != nullptr && remote_audio_tap_ != nullptr) {
+      remote_audio_sink_track_->RemoveSink(remote_audio_tap_);
+    }
+    remote_audio_sink_track_ = nullptr;
     if (engine_observer_) {
       engine_observer_->OnRemoteAudioStopped();
     }

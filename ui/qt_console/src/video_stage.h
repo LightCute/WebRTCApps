@@ -6,8 +6,10 @@
 
 class QFrame;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTimer;
+class SubtitleLabel;
 class ShmVideoSource;
 class DmaBufSource;
 class VideoCanvas;
@@ -68,8 +70,16 @@ class VideoStage : public QWidget {
     return gl_mode_ ? QStringLiteral("opengl") : QStringLiteral("software");
   }
 
+  // 字幕：顶部=对端文本字幕；底部=对端 ASR 识别回显。30 秒自动隐藏。
+  void ShowTextCaption(const QString& text);
+  void ShowAsrCaption(const QString& text);
+  void ClearCaptions();
+  QString TextCaption() const { return caption_top_text_; }
+  QString AsrCaption() const { return caption_bottom_text_; }
+
  signals:
   void copyRequested(const QString& text);
+  void captionSubmitted(const QString& text);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -101,6 +111,15 @@ class VideoStage : public QWidget {
   QWidget* controls_ = nullptr;
   QPushButton* swap_button_ = nullptr;
   QPushButton* copy_button_ = nullptr;
+  QPushButton* caption_button_ = nullptr;
+  QWidget* caption_bar_ = nullptr;
+  QLineEdit* caption_edit_ = nullptr;
+  SubtitleLabel* caption_top_ = nullptr;
+  SubtitleLabel* caption_bottom_ = nullptr;
+  QString caption_top_text_;
+  QString caption_bottom_text_;
+  int caption_top_gen_ = 0;
+  int caption_bottom_gen_ = 0;
   QTimer* tick_timer_ = nullptr;
 
   QString remote_shm_;

@@ -74,6 +74,8 @@ class webrtc_engine : public SignalingClientObserver,
   void RegisterObserver(EngineObserver* observer);
   // 配置 ICE（STUN/TURN + 传输模式），须在首次 call 前调用。
   void ConfigureIce(const IceConfig& cfg);
+  // 远端音频 tap（PCM 统计/ASR 用）；sink 由调用方持有，须在引擎 Stop 后释放。
+  void SetRemoteAudioTap(webrtc::AudioTrackSinkInterface* sink);
   // 运行时切换 ICE 模式（空闲时用，下次 call 生效；只改 mode，server 沿用）。
   void SetIceTransports(const std::string& mode);
   // 通话中切换本端 ICE 模式 + 重建 PC 重新连接（通知对端 switch_ice，
@@ -481,6 +483,8 @@ class webrtc_engine : public SignalingClientObserver,
   bool audio_switch_in_progress_ = false;
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source_;
   webrtc::scoped_refptr<webrtc::AudioTrackInterface> audio_track_;
+  webrtc::AudioTrackSinkInterface* remote_audio_tap_ = nullptr;
+  webrtc::scoped_refptr<webrtc::AudioTrackInterface> remote_audio_sink_track_;
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> audio_sender_;
   std::string audio_device_id_;                       // 选中的稳定 id（Pulse source name / "default"）
   std::string audio_device_name_;                     // 选中的录音设备描述（空=系统默认）

@@ -255,6 +255,8 @@ rtc_executable("webrtc_engine_main") {
     "src/main.cc",
     "src/engine_controller.cc",
     "src/engine_controller.h",
+    "src/audio_tap.cc",
+    "src/audio_tap.h",
     "src/ipc/unix_socket_server.cc",
     "src/ipc/unix_socket_server.h",
   ]

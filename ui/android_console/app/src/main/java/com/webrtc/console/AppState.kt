@@ -94,6 +94,12 @@ class AppState private constructor() {
     @Volatile var dcState: String = "closed"
     @Volatile var lastDcMessage: String = ""
 
+    // 字幕：顶部=对端文本字幕，底部=对端 ASR 识别回显（各自 30s 隐藏）
+    @Volatile var captionTop: String = ""
+    @Volatile var captionTopAt: Long = 0
+    @Volatile var captionBottom: String = ""
+    @Volatile var captionBottomAt: Long = 0
+
     // 本端
     @Volatile var localVideoOn: Boolean = false
     @Volatile var localVideoDevice: String = ""
@@ -230,6 +236,10 @@ class AppState private constructor() {
         rcCode = ""
         rcMsg = ""
         remoteAgent = null
+        captionTop = ""
+        captionTopAt = 0
+        captionBottom = ""
+        captionBottomAt = 0
         videoFrames = 0
         firstFrameAtMs = 0
         remoteReady = false
@@ -253,6 +263,10 @@ class AppState private constructor() {
             .put("ballRect", uiBallRect)
             .put("ballsOpen", uiBallsOpen).put("overlay", uiOverlay)
             .put("homeCards", uiHomeCards)
+            .put("caption", JSONObject().put("top", captionTop)
+                .put("topAgeMs", ageOf(captionTopAt))
+                .put("bottom", captionBottom)
+                .put("bottomAgeMs", ageOf(captionBottomAt)))
             .put("videoJoystick", showVideoJoystick)
             .put("videoStickVisible", uiVideoStickVisible)
             .put("videoStickRect", uiVideoStickRect)
@@ -391,6 +405,9 @@ class AppState private constructor() {
         })
         return root.toString()
     }
+
+    private fun ageOf(at: Long): Long =
+        if (at <= 0) -1 else System.currentTimeMillis() - at
 
     private fun arr(list: List<NamedId>): JSONArray {
         val out = JSONArray()

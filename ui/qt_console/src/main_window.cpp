@@ -24,7 +24,12 @@
 #include <QListView>
 #include <QPushButton>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QFile>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
@@ -143,6 +148,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
           [this] { SetTabsPaneVisible(!tabs_visible_); });
   RestoreSettings();
   ApplyState();
+  StartSubtitleServer();
+  StartCaptionAsr();
 }
 
 void MainWindow::BuildUi() {
@@ -190,6 +197,10 @@ void MainWindow::BuildUi() {
 void MainWindow::BuildVideoStage() {
   video_stage_ = new VideoStage(this);
   video_stage_->setObjectName(QStringLiteral("videoStage"));
+  connect(video_stage_, &VideoStage::captionSubmitted, this,
+          [this](const QString& text) {
+            SendCaption(text, QStringLiteral("text"), true);
+          });
 }
 
 void MainWindow::BuildTabs() {
@@ -453,6 +464,23 @@ void MainWindow::OnEvent(const QJsonObject& event) {
   // rc 协议消息优先消费，不进入聊天日志；普通 data_channel_msg 原样处理。
   if (name == "data_channel_msg") {
     const QString text = event.value("text").toString();
+    // 字幕协议优先：{"cap":{"v":1,"text":...,"kind":"text|asr"}}
+    const QJsonDocument cap_doc = QJsonDocument::fromJson(text.toUtf8());
+    if (cap_doc.isObject() && cap_doc.object().contains(QStringLiteral("cap"))) {
+      const QJsonObject cap =
+          cap_doc.object().value(QStringLiteral("cap")).toObject();
+      if (cap.value(QStringLiteral("v")).toInt() == 1) {
+        const QString cap_text =
+            cap.value(QStringLiteral("text")).toString().left(200);
+        const QString cap_kind =
+            cap.value(QStringLiteral("kind")).toString(
+                QStringLiteral("text"));
+        if (!cap_text.isEmpty()) {
+          HandleCaption(cap_text, cap_kind);
+          return;
+        }
+      }
+    }
     if (remote_controller_ != nullptr &&
         remote_controller_->HandleDcMessage(text)) {
       return;
@@ -690,6 +718,101 @@ void MainWindow::OnRawCommand(const QString& line, bool jsonMode) {
   SendCommand(cmd, params);
 }
 
+void MainWindow::HandleCaption(const QString& text, const QString& kind) {
+  qInfo() << "subtitle" << kind << text;
+  if (kind == QStringLiteral("asr")) {
+    video_stage_->ShowAsrCaption(text);
+    AppendLocalLog(QStringLiteral("subtitle.asr"),
+                   QStringLiteral("识别: %1").arg(text));
+  } else {
+    video_stage_->ShowTextCaption(text);
+    AppendLocalLog(QStringLiteral("subtitle.text"),
+                   QStringLiteral("字幕: %1").arg(text));
+  }
+  ScheduleStateWrite();
+}
+
+void MainWindow::SendCaption(const QString& text, const QString& kind,
+                             bool local_echo) {
+  const QString clean = text.left(200);
+  if (clean.isEmpty()) return;
+  QJsonObject cap;
+  cap[QStringLiteral("v")] = 1;
+  cap[QStringLiteral("seq")] = ++caption_seq_;
+  cap[QStringLiteral("text")] = clean;
+  cap[QStringLiteral("kind")] = kind;
+  QJsonObject root;
+  root[QStringLiteral("cap")] = cap;
+  SendCommand(QStringLiteral("data_channel_msg"),
+              {{QStringLiteral("text"),
+                QString::fromUtf8(
+                    QJsonDocument(root).toJson(QJsonDocument::Compact))}});
+  if (local_echo) HandleCaption(clean, kind);
+}
+
+void MainWindow::HandleLocalAsr(const QString& text) {
+  const QString clean = text.trimmed().left(200);
+  if (clean.isEmpty()) return;
+  HandleCaption(clean, QStringLiteral("asr"));   // 本端底部显示
+  SendCaption(clean, QStringLiteral("asr"), false);  // 回传对端确认
+}
+
+void MainWindow::StartSubtitleServer() {
+  subtitle_socket_ = qEnvironmentVariable(
+      "WEBRTC_SUBTITLE_SOCKET", "/tmp/wc_subtitle.sock");
+  QLocalServer::removeServer(subtitle_socket_);
+  subtitle_server_ = new QLocalServer(this);
+  connect(subtitle_server_, &QLocalServer::newConnection, this, [this] {
+    while (QLocalSocket* sock = subtitle_server_->nextPendingConnection()) {
+      connect(sock, &QLocalSocket::readyRead, this, [this, sock] {
+        while (sock->canReadLine()) {
+          const QByteArray line = sock->readLine().trimmed();
+          const QJsonDocument doc = QJsonDocument::fromJson(line);
+          if (!doc.isObject()) continue;
+          const QString text =
+              doc.object().value(QStringLiteral("text")).toString();
+          if (!text.isEmpty()) HandleLocalAsr(text);
+        }
+      });
+      connect(sock, &QLocalSocket::disconnected, sock,
+              &QObject::deleteLater);
+    }
+  });
+  if (!subtitle_server_->listen(subtitle_socket_)) {
+    qWarning() << "subtitle server listen failed" << subtitle_socket_
+               << subtitle_server_->errorString();
+  }
+}
+
+void MainWindow::StartCaptionAsr() {
+  const QString script = qEnvironmentVariable(
+      "WEBRTC_CAPTION_ASR",
+      "/home/elf/voice_assistant/remote_asr_caption.py");
+  if (!QFile::exists(script)) return;  // PC 上不启动
+  QString python = qEnvironmentVariable(
+      "VOICE_PYTHON", "/home/elf/miniconda3/envs/tts/bin/python");
+  if (!QFile::exists(python)) python = QStringLiteral("/usr/bin/python3");
+  asr_process_ = new QProcess(this);
+  asr_process_->setProcessChannelMode(QProcess::MergedChannels);
+  const QString pcm_socket = qEnvironmentVariable(
+      "WEBRTC_REMOTE_AUDIO_TAP", "/tmp/wc_remote_audio.sock");
+  connect(asr_process_, &QProcess::readyRead, this, [this] {
+    const QByteArray out = asr_process_->readAll().trimmed();
+    if (!out.isEmpty()) {
+      qInfo().noquote() << "caption_asr:" << QString::fromUtf8(out);
+    }
+  });
+  connect(asr_process_,
+          QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+          [](int code, QProcess::ExitStatus) {
+            qWarning() << "caption_asr exited" << code;
+          });
+  asr_process_->start(python,
+                      {script, QStringLiteral("--pcm-socket"), pcm_socket,
+                       QStringLiteral("--caption-socket"), subtitle_socket_});
+  qInfo() << "caption_asr start" << python << script << pcm_socket;
+}
+
 void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
   if (!backend_->sendCommand(cmd, params)) {
     AppendLocalLog(QStringLiteral("local.error"),
@@ -759,6 +882,11 @@ void MainWindow::AppendLocalLog(const QString& event, const QString& msg) {
 
 MainWindow::~MainWindow() {
   if (robot_agent_ != nullptr) robot_agent_->Shutdown();
+  if (asr_process_ != nullptr) {
+    asr_process_->terminate();
+    if (!asr_process_->waitForFinished(1500)) asr_process_->kill();
+  }
+  if (subtitle_server_ != nullptr) subtitle_server_->close();
 }
 
 void MainWindow::HandleRobotEvent(const QJsonObject& event) {
@@ -905,6 +1033,13 @@ QJsonObject MainWindow::BuildStateJson() const {
   audio_stats["ageMs"] = stats_controller_->audioAgeMs();
   audio["stats"] = audio_stats;
   root["audio"] = audio;
+
+  QJsonObject subtitle;
+  subtitle["top"] = video_stage_ != nullptr ? video_stage_->TextCaption()
+                                            : QString();
+  subtitle["bottom"] = video_stage_ != nullptr ? video_stage_->AsrCaption()
+                                               : QString();
+  root["subtitle"] = subtitle;
 
   QJsonObject ui;
   ui["tab"] = tabs_ != nullptr ? tabs_->currentIndex() : 0;

@@ -35,6 +35,9 @@ class MainActivity : Activity(), UiActions {
     private lateinit var homeView: HomeView
     private lateinit var panels: CallPanels
     private lateinit var thumbs: ThumbStore
+    private lateinit var captionTopView: StrokeTextView
+    private lateinit var captionBottomView: StrokeTextView
+    private var captionSeq = 0
     /** 视频预览页左下角摇杆（仅 controller 角色创建）。 */
     private lateinit var videoStick: JoystickView
     private lateinit var tabStrip: LinearLayout
@@ -71,6 +74,7 @@ class MainActivity : Activity(), UiActions {
             sessionBar.update(state)
             refreshLogPane()
             refreshVideoInfo()
+            updateCaptions()
             homeView.rebuild(state, thumbs)
             panels.refresh(state)
             maybeCaptureThumbnail()
@@ -202,6 +206,39 @@ class MainActivity : Activity(), UiActions {
         rootLayout.setPadding(0, 0, 0, 0)
         contentRow.setPadding(0, 0, 0, 0)
         tabContent.setPadding(dp(6), 0, dp(6), 0)
+
+        captionTopView = StrokeTextView(this).apply {
+            textSize = 20f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = android.view.View.GONE
+        }
+        callPane.addView(captionTopView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL)
+            .apply {
+                setMargins(dp(32), dp(16), dp(32), 0)
+                width = (resources.displayMetrics.widthPixels * 0.86).toInt()
+            })
+        captionBottomView = StrokeTextView(this).apply {
+            textSize = 16f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = android.view.View.GONE
+        }
+        callPane.addView(captionBottomView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL)
+            .apply {
+                setMargins(dp(32), 0, dp(32), dp(24))
+                width = (resources.displayMetrics.widthPixels * 0.86).toInt()
+            })
 
         panels = CallPanels(this, callHost)
         callPane.addView(panels, FrameLayout.LayoutParams(
@@ -382,6 +419,10 @@ class MainActivity : Activity(), UiActions {
         override fun remoteOp(op: String, params: JSONObject?) {
             this@MainActivity.remoteOp(op, params)
         }
+
+        override fun sendCaption(text: String) {
+            this@MainActivity.sendCaption(text)
+        }
     }
 
     /**
@@ -533,6 +574,58 @@ class MainActivity : Activity(), UiActions {
         }
     }
 
+    /** 顶部文本字幕 / 底部 ASR 回显，各自 30 秒后自动隐藏。 */
+    private fun updateCaptions() {
+        val now = System.currentTimeMillis()
+        if (state.captionTop.isNotEmpty() && now - state.captionTopAt > 30_000L) {
+            state.captionTop = ""
+        }
+        if (state.captionBottom.isNotEmpty() &&
+            now - state.captionBottomAt > 30_000L) {
+            state.captionBottom = ""
+        }
+        captionTopView.text = state.captionTop
+        captionTopView.visibility = if (state.captionTop.isEmpty())
+            android.view.View.GONE else android.view.View.VISIBLE
+        captionBottomView.text =
+            if (state.captionBottom.isEmpty()) "" else "识别：${state.captionBottom}"
+        captionBottomView.visibility = if (state.captionBottom.isEmpty())
+            android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    /** 收到 DataChannel 字幕（kind=text 顶部 / kind=asr 底部）。 */
+    private fun handleCaption(cap: CaptionProtocol.Caption) {
+        val now = System.currentTimeMillis()
+        if (cap.kind == "asr") {
+            state.captionBottom = cap.text
+            state.captionBottomAt = now
+        } else {
+            state.captionTop = cap.text
+            state.captionTopAt = now
+        }
+        EventLog.add(LogCategory.DC, "字幕(${cap.kind}): ${cap.text}")
+        updateCaptions()
+    }
+
+    /** 本地发送文本字幕：DC 发送 + 本端顶部回显。 */
+    fun sendCaption(text: String) {
+        val clean = CaptionProtocol.sanitize(text)
+        if (clean.isEmpty()) return
+        if (state.dcState != "open") {
+            EventLog.add(LogCategory.ERROR, "字幕发送失败：DC 未打开")
+            return
+        }
+        val seq = ++captionSeq
+        if (!session.sendDc(CaptionProtocol.build(seq, clean))) {
+            EventLog.add(LogCategory.ERROR, "字幕发送失败")
+            return
+        }
+        state.captionTop = clean
+        state.captionTopAt = System.currentTimeMillis()
+        updateCaptions()
+        EventLog.add(LogCategory.DC, "字幕发送: $clean")
+    }
+
     private fun refreshLogPane() {
         val cats = LogCategory.values()
         val idx = logFilter.selectedItemPosition
@@ -647,6 +740,10 @@ class MainActivity : Activity(), UiActions {
             "dc_text" ->
                 sendDcText(intent.getStringExtra("text") ?: "")
             "thumb" -> captureThumbnailNow()
+            "subtitle" -> sendCaption(intent.getStringExtra("text") ?: "")
+            "caption_show" -> handleCaption(CaptionProtocol.Caption(
+                0, CaptionProtocol.sanitize(intent.getStringExtra("text") ?: ""),
+                intent.getStringExtra("kind") ?: "text"))
             "reject" -> rejectIncoming()
             "freeze" -> {
                 val on = intent.getBooleanExtra("on", true)
@@ -1383,6 +1480,11 @@ class MainActivity : Activity(), UiActions {
         override fun onDcMessage(text: String) {
             runOnUiThread {
                 state.lastDcMessage = text
+                val cap = CaptionProtocol.parse(text)
+                if (cap != null) {
+                    handleCaption(cap)
+                    return@runOnUiThread
+                }
                 if (text.contains("\"robot\"")) handleRobot(text)
                 else handleRc(text)
             }
