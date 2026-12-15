@@ -1,0 +1,23 @@
+{
+  "source": "alsa_input.platform-nau8822-sound.stereo-fallback",
+  "sample_rate": 16000,
+  "max_seconds": 20,
+  "language": "zh",
+  "use_itn": true,
+  "vad": "fsmn",
+  "vad_model_dir": "/home/elf/ai_demo/sensevoice_rknn",
+  "max_segment_seconds": 9.5,
+  "encoder": "/home/elf/ai_demo/sensevoice_rknn/sense-voice-encoder.rknn",
+  "embedding": "/home/elf/ai_demo/sensevoice_rknn/embedding.npy",
+  "bpe": "/home/elf/ai_demo/sensevoice_rknn/chn_jpn_yue_eng_ko_spectok.bpe.model",
+  "cmvn": "/home/elf/ai_demo/sensevoice_rknn/am.mvn",
+  "tts": {
+    "engine": "sherpa",
+    "model_dir": "/home/elf/ai_demo/tts_vits_zh_ll",
+    "voice": 0,
+    "speed": 1.0,
+    "num_threads": 4,
+    "sink": "alsa_output.platform-nau8822-sound.stereo-fallback",
+    "out_wav": "/tmp/tts_last.wav"
+  }
+}

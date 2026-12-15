@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <memory>
+#include <csignal>
 #include <string>
 #include <sys/stat.h>
 
@@ -66,6 +67,7 @@ std::string MakeLogFilePath(const std::string& log_dir) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+  signal(SIGPIPE, SIG_IGN);  // 客户端瞬断写 socket 不应杀进程
   // 配置优先级：命令行 flag > .env 文件 > 默认值。
   std::string env_file = ParseStrFlag(argc, argv, "env_file", ".env");
   auto env = LoadEnvFile(env_file);

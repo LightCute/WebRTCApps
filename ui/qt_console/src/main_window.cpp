@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <QCheckBox>
+#include <QJsonArray>
 #include <QClipboard>
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -9,6 +11,7 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QTextCursor>
 #include <QTextEdit>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -28,7 +31,9 @@
 #include <QKeyEvent>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLocalSocket>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QFile>
 #include <QSaveFile>
 #include <QScreen>
@@ -238,6 +243,7 @@ void MainWindow::BuildTabs() {
     remote_panel_->setObjectName(QStringLiteral("remoteDevicesPanel"));
     add_scrolled(remote_panel_, QStringLiteral("远端设备"));
   }
+  BuildAssistantTab();
 }
 
 void MainWindow::BuildBottomPane(QVBoxLayout* layout) {
@@ -461,6 +467,17 @@ void MainWindow::ConnectSignals() {
 
 void MainWindow::OnEvent(const QJsonObject& event) {
   const QString name = event.value("event").toString();
+  // 语音助手与通话互斥：来电/接通即暂停，挂断/失败恢复。
+  if (name == "signal_client.incoming_call") {
+    SetAssistantCallActive(true);
+  } else if (name == "peer_connection.state") {
+    const QString st = event.value("state").toString();
+    if (st == "connected") SetAssistantCallActive(true);
+    else if (st == "closed" || st == "failed")
+      SetAssistantCallActive(false);
+  } else if (name == "signal_client.call_ended") {
+    SetAssistantCallActive(false);
+  }
   // rc 协议消息优先消费，不进入聊天日志；普通 data_channel_msg 原样处理。
   if (name == "data_channel_msg") {
     const QString text = event.value("text").toString();
@@ -785,6 +802,7 @@ void MainWindow::StartSubtitleServer() {
 }
 
 void MainWindow::StartCaptionAsr() {
+  if (asr_process_ != nullptr) return;  // 幂等：已在运行
   const QString script = qEnvironmentVariable(
       "WEBRTC_CAPTION_ASR",
       "/home/elf/voice_assistant/remote_asr_caption.py");
@@ -804,13 +822,305 @@ void MainWindow::StartCaptionAsr() {
   });
   connect(asr_process_,
           QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-          [](int code, QProcess::ExitStatus) {
+          [this](int code, QProcess::ExitStatus) {
             qWarning() << "caption_asr exited" << code;
+            // 清空指针：之后关闭助手时会重新拉起（StartCaptionAsr 幂等）。
+            if (asr_process_ != nullptr) {
+              asr_process_->deleteLater();
+              asr_process_ = nullptr;
+            }
           });
   asr_process_->start(python,
                       {script, QStringLiteral("--pcm-socket"), pcm_socket,
                        QStringLiteral("--caption-socket"), subtitle_socket_});
   qInfo() << "caption_asr start" << python << script << pcm_socket;
+}
+
+
+// ============================ 语音助手（板卡） ============================
+
+bool MainWindow::AssistantAvailable() const {
+  return QFile::exists(QStringLiteral("/home/elf/voice_assistant/voice_chat.py"));
+}
+
+void MainWindow::BuildAssistantTab() {
+  if (!AssistantAvailable()) return;
+  assistant_control_socket_ = QStringLiteral("/tmp/voice_chat.sock");
+  assistant_tab_ = new QWidget(this);
+  auto* lay = new QVBoxLayout(assistant_tab_);
+  lay->setContentsMargins(12, 10, 12, 10);
+  lay->setSpacing(6);
+  assistant_toggle_ = new QCheckBox(
+      QStringLiteral("启用语音助手（唤醒词：你好小伴 / 小伴小伴）"),
+      assistant_tab_);
+  assistant_status_ = new QLabel(QStringLiteral("状态：未启动"), assistant_tab_);
+  assistant_detail_ = new QLabel(QString(), assistant_tab_);
+  assistant_detail_->setWordWrap(true);
+  assistant_detail_->setStyleSheet("color:#8B98A5;");
+  assistant_log_ = new QTextEdit(assistant_tab_);
+  assistant_log_->setReadOnly(true);
+  assistant_log_->setPlaceholderText(QStringLiteral("最近对话"));
+  assistant_clear_ = new QPushButton(QStringLiteral("清空会话"), assistant_tab_);
+  assistant_compact_ = new QPushButton(QStringLiteral("压缩上下文"), assistant_tab_);
+  auto* row = new QHBoxLayout();
+  row->addWidget(assistant_clear_);
+  row->addWidget(assistant_compact_);
+  row->addStretch(1);
+  lay->addWidget(assistant_toggle_);
+  lay->addWidget(assistant_status_);
+  lay->addWidget(assistant_detail_);
+  lay->addLayout(row);
+  lay->addWidget(assistant_log_, 1);
+  tabs_->addTab(assistant_tab_, QStringLiteral("助手"));
+
+  connect(assistant_toggle_, &QCheckBox::toggled, this, [this](bool on) {
+    if (assistant_call_active_ && on) {
+      assistant_toggle_->blockSignals(true);
+      assistant_toggle_->setChecked(false);
+      assistant_toggle_->blockSignals(false);
+      return;
+    }
+    assistant_enabled_ = on;
+    QSettings().setValue("assistant/enabled", on);
+    if (on) {
+      assistant_restarts_ = 0;
+      StartAssistant();
+    } else {
+      StopAssistant();
+      StartCaptionAsr();
+    }
+  });
+  connect(assistant_clear_, &QPushButton::clicked, this, [this] {
+    SendAssistant({{"cmd", "reset"}});
+    assistant_history_count_ = -1;
+    assistant_log_->clear();
+  });
+  connect(assistant_compact_, &QPushButton::clicked, this, [this] {
+    SendAssistant({{"cmd", "compact"}});
+  });
+
+  assistant_timer_ = new QTimer(this);
+  assistant_timer_->setInterval(1000);
+  connect(assistant_timer_, &QTimer::timeout, this,
+          &MainWindow::RefreshAssistant);
+  assistant_timer_->start();
+}
+
+void MainWindow::StartAssistant() {
+  if (!AssistantAvailable()) return;
+  // 字幕 ASR 与语音助手共用 asr_server.py（同一份 SenseVoice），可同时运行。
+  if (assistant_sock_ == nullptr) {
+    assistant_sock_ = new QLocalSocket(this);
+    connect(assistant_sock_, &QLocalSocket::readyRead, this,
+            &MainWindow::OnAssistantData);
+    connect(assistant_sock_, &QLocalSocket::errorOccurred, this,
+            [this](QLocalSocket::LocalSocketError) {
+              qWarning() << "assistant socket error"
+                         << assistant_sock_->errorString();
+            });
+    connect(assistant_sock_, &QLocalSocket::connected, this, [this] {
+      qInfo() << "assistant socket connected";
+    });
+  }
+  if (assistant_sock_->state() != QLocalSocket::ConnectedState) {
+    assistant_sock_->abort();
+    assistant_sock_->connectToServer(assistant_control_socket_);
+  }
+  if (assistant_proc_ == nullptr) {
+    assistant_proc_ = new QProcess(this);
+    assistant_proc_->setProcessChannelMode(QProcess::MergedChannels);
+    QProcessEnvironment envp = QProcessEnvironment::systemEnvironment();
+    envp.insert("HOME", "/home/elf");
+    envp.insert("XDG_RUNTIME_DIR", "/run/user/1000");
+    assistant_proc_->setProcessEnvironment(envp);
+    connect(assistant_proc_,
+            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus) {
+              qWarning() << "voice_chat exited" << code;
+              assistant_proc_->deleteLater();
+              assistant_proc_ = nullptr;
+              if (assistant_enabled_ && !assistant_call_active_ &&
+                  assistant_restarts_ < 3) {
+                ++assistant_restarts_;
+                QTimer::singleShot(2000, this, &MainWindow::StartAssistant);
+              } else if (assistant_status_ != nullptr) {
+                assistant_status_->setText(QStringLiteral("状态：已退出"));
+              }
+            });
+    const QString py = QStringLiteral("/home/elf/miniconda3/envs/tts/bin/python");
+    const QString script =
+        QStringLiteral("/home/elf/voice_assistant/voice_chat.py");
+    assistant_proc_->start(py, {script, "--backend", "auto",
+                                "--state-file", "/tmp/voice_chat_state.json",
+                                "--session-dir",
+                                "/home/elf/voice_assistant/sessions",
+                                "--control-socket",
+                                assistant_control_socket_});
+    assistant_owned_ = true;
+    qInfo() << "voice_chat start";
+    if (assistant_status_ != nullptr) {
+      assistant_status_->setText(QStringLiteral("状态：启动中…"));
+    }
+  }
+}
+
+void MainWindow::StopAssistant() {
+  if (assistant_sock_ != nullptr &&
+      assistant_sock_->state() == QLocalSocket::ConnectedState) {
+    SendAssistant({{"cmd", "stop"}});
+    assistant_sock_->flush();
+    assistant_sock_->waitForBytesWritten(200);
+  }
+  if (assistant_sock_ != nullptr) {
+    assistant_sock_->abort();
+    assistant_sock_->deleteLater();
+    assistant_sock_ = nullptr;
+  }
+  if (assistant_proc_ != nullptr && assistant_owned_) {
+    if (!assistant_proc_->waitForFinished(1500)) {
+      assistant_proc_->terminate();
+      if (!assistant_proc_->waitForFinished(1500)) assistant_proc_->kill();
+    }
+  }
+  assistant_owned_ = false;
+  if (assistant_status_ != nullptr) {
+    assistant_status_->setText(QStringLiteral("状态：未启动"));
+    assistant_detail_->clear();
+  }
+}
+
+void MainWindow::SendAssistant(const QJsonObject& req) {
+  if (assistant_sock_ == nullptr ||
+      assistant_sock_->state() != QLocalSocket::ConnectedState) {
+    return;
+  }
+  const QByteArray line =
+      QJsonDocument(req).toJson(QJsonDocument::Compact) + "\n";
+  assistant_sock_->write(line);
+  assistant_sock_->flush();
+}
+
+void MainWindow::OnAssistantData() {
+  if (assistant_sock_ == nullptr) return;
+  assistant_buf_ += assistant_sock_->readAll();
+  while (true) {
+    const int idx = assistant_buf_.indexOf('\n');
+    if (idx < 0) break;
+    const QByteArray line = assistant_buf_.left(idx);
+    assistant_buf_.remove(0, idx + 1);
+    const QJsonDocument doc = QJsonDocument::fromJson(line);
+    if (!doc.isObject()) continue;
+    const QJsonObject obj = doc.object();
+    if (!obj.value("ok").toBool(false)) continue;
+    if (obj.contains("state")) {
+      const QString state = obj.value("state").toString();
+      static QString last_state;
+      if (state != last_state) { last_state = state;
+        qInfo() << "assistant state" << state; }
+      assistant_state_ = state;
+      QString label = state;
+      if (state == "STANDBY") label = QStringLiteral("待机（监听唤醒词）");
+      else if (state == "ACTIVE") label = QStringLiteral("会话中");
+      else if (state == "PAUSED") {
+        label = obj.value("paused_reason").toString() == "call"
+                    ? QStringLiteral("通话中已暂停")
+                    : QStringLiteral("已暂停");
+      }
+      if (assistant_status_ != nullptr) {
+        assistant_status_->setText(QStringLiteral("状态：") + label);
+      }
+      const QString backend = obj.value("llm_backend").toString();
+      const int turns = obj.value("turn_count").toInt();
+      const int mem_mb = obj.value("mem_available_kb").toInt() / 1024;
+      const bool unloaded = obj.value("llm_unloaded").toBool(false);
+      if (assistant_detail_ != nullptr) {
+        assistant_detail_->setText(
+            QStringLiteral("后端：%1 · 轮次：%2 · 可用内存：%3MB%4")
+                .arg(backend.isEmpty() ? QStringLiteral("-") : backend)
+                .arg(turns)
+                .arg(mem_mb)
+                .arg(unloaded ? QStringLiteral(" · 本地模型已卸载") : QString()));
+      }
+      if (assistant_call_active_ && state != QStringLiteral("PAUSED")) {
+        PauseAssistant(QStringLiteral("call"));
+      }
+      const int tc = obj.value("transcript_count").toInt(-1);
+      if (tc >= 0 && tc != assistant_history_count_) {
+        SendAssistant({{"cmd", "history"}});
+      }
+    }
+    if (obj.contains("turns")) {
+      const QJsonArray turns = obj.value("turns").toArray();
+      assistant_history_count_ = turns.size();
+      QString text;
+      for (const auto& v : turns) {
+        const QJsonObject t = v.toObject();
+        const QString role = t.value("role").toString();
+        text += (role == "user" ? QStringLiteral("你：")
+                                : QStringLiteral("机器人："));
+        text += t.value("text").toString();
+        text += QStringLiteral("\n\n");
+      }
+      if (assistant_log_ != nullptr &&
+          assistant_log_->toPlainText() != text.trimmed()) {
+        assistant_log_->setPlainText(text.trimmed());
+        assistant_log_->moveCursor(QTextCursor::End);
+      }
+    }
+  }
+}
+
+void MainWindow::RefreshAssistant() {
+  if (!assistant_enabled_) return;
+  if (assistant_sock_ == nullptr) StartAssistant();
+  if (assistant_sock_ != nullptr &&
+      assistant_sock_->state() != QLocalSocket::ConnectedState) {
+    assistant_sock_->abort();
+    assistant_sock_->connectToServer(assistant_control_socket_);
+    if (assistant_proc_ == nullptr && assistant_restarts_ < 3) {
+      StartAssistant();
+    }
+    return;
+  }
+  if (assistant_sock_ != nullptr &&
+      assistant_sock_->state() == QLocalSocket::ConnectedState) {
+    static bool logged = false;
+    if (!logged) { logged = true; qInfo() << "assistant polling"; }
+    assistant_restarts_ = 0;
+    SendAssistant({{"cmd", "status"}});
+  }
+}
+
+void MainWindow::PauseAssistant(const QString& reason) {
+  assistant_call_active_ = true;
+  if (assistant_toggle_ != nullptr) assistant_toggle_->setEnabled(false);
+  if (!assistant_enabled_) return;
+  SendAssistant({{"cmd", "pause"}, {"reason", reason}});
+  if (assistant_status_ != nullptr) {
+    assistant_status_->setText(QStringLiteral("状态：通话中已暂停"));
+  }
+}
+
+void MainWindow::ResumeAssistant() {
+  assistant_call_active_ = false;
+  if (assistant_toggle_ != nullptr) assistant_toggle_->setEnabled(true);
+  if (!assistant_enabled_) return;
+  SendAssistant({{"cmd", "resume"}});
+  if (assistant_status_ != nullptr) {
+    assistant_status_->setText(QStringLiteral("状态：恢复监听"));
+  }
+}
+
+void MainWindow::SetAssistantCallActive(bool active) {
+  if (active == assistant_call_active_) {
+    if (active) PauseAssistant(QStringLiteral("call"));
+    return;
+  }
+  if (active) {
+    PauseAssistant(QStringLiteral("call"));
+  } else {
+    ResumeAssistant();
+  }
 }
 
 void MainWindow::SendCommand(const QString& cmd, const QVariantMap& params) {
@@ -1034,6 +1344,13 @@ QJsonObject MainWindow::BuildStateJson() const {
   audio["stats"] = audio_stats;
   root["audio"] = audio;
 
+  QJsonObject assistant;
+  assistant["available"] = AssistantAvailable();
+  assistant["enabled"] = assistant_enabled_;
+  assistant["state"] = assistant_state_;
+  assistant["callActive"] = assistant_call_active_;
+  root["assistant"] = assistant;
+
   QJsonObject subtitle;
   subtitle["top"] = video_stage_ != nullptr ? video_stage_->TextCaption()
                                             : QString();
@@ -1199,6 +1516,14 @@ void MainWindow::RestoreSettings() {
   video_panel_->setLocalRenderEnabled(render_local);
   video_stage_->setRemoteRenderEnabled(render_remote);
   video_stage_->setLocalRenderEnabled(render_local);
+  if (assistant_toggle_ != nullptr) {
+    const bool on = settings.value("assistant/enabled", false).toBool();
+    assistant_toggle_->blockSignals(true);
+    assistant_toggle_->setChecked(on);
+    assistant_toggle_->blockSignals(false);
+    assistant_enabled_ = on;
+    if (on) QTimer::singleShot(0, this, &MainWindow::StartAssistant);
+  }
 }
 
 void MainWindow::SaveSettings() {
@@ -1268,6 +1593,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+  if (assistant_owned_) StopAssistant();
   if (robot_controller_ != nullptr) robot_controller_->EmergencyStop();
   if (robot_agent_ != nullptr) robot_agent_->Shutdown();
   SaveSettings();

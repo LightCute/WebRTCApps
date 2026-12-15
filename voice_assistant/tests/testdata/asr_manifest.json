@@ -1,0 +1,188 @@
+[
+  {
+    "id": "en_demo",
+    "file": "demo_test.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": true
+  },
+  {
+    "id": "en_demo_5s",
+    "file": "demo_5s.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes",
+    "mode": "cer",
+    "max_cer": 0.15,
+    "required": true
+  },
+  {
+    "id": "en_sherpa0",
+    "file": "sherpa_0.wav",
+    "language": "en",
+    "expected": "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE THE SQUALID QUARTER OF THE BROTHELS",
+    "mode": "prefix",
+    "required": true
+  },
+  {
+    "id": "en_sherpa8k",
+    "file": "sherpa_8k.wav",
+    "language": "en",
+    "expected": "YET THESE THOUGHTS AFFECTED HESTER PRYNNE LESS WITH HOPE THAN APPREHENSION",
+    "mode": "cer",
+    "max_cer": 0.3,
+    "required": true
+  },
+  {
+    "id": "zh_sensevoice",
+    "file": "sensevoice_0.wav",
+    "language": "zh",
+    "expected": "欢迎大家来体验达摩院推出的语音识别模型",
+    "mode": "nonempty",
+    "min_chars": 4,
+    "require_chinese": true,
+    "required": true
+  },
+  {
+    "id": "en_demo_44k_stereo",
+    "file": "demo_44k_stereo.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": true
+  },
+  {
+    "id": "en_demo_8k",
+    "file": "demo_8k.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": true
+  },
+  {
+    "id": "en_demo_minus10db",
+    "file": "demo_minus10db.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": true
+  },
+  {
+    "id": "en_demo_minus20db",
+    "file": "demo_minus20db.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": false
+  },
+  {
+    "id": "en_demo_plus6db",
+    "file": "demo_plus6db.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes, and we are glad to welcome his gospel.",
+    "mode": "prefix",
+    "required": false
+  },
+  {
+    "id": "en_demo_1s",
+    "file": "demo_1s.wav",
+    "language": "en",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "en_demo_21s",
+    "file": "demo_21s.wav",
+    "language": "en",
+    "expected": "Mr. Quilter is the apostle of the middle classes",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "en_sherpa1_long",
+    "file": "sherpa_1.wav",
+    "language": "en",
+    "expected": "GOD AS A DIRECT CONSEQUENCE OF THE SIN WHICH MAN THUS PUNISHED HAD GIVEN HER A LOVELY CHILD",
+    "mode": "prefix",
+    "required": false
+  },
+  {
+    "id": "en_mp3_20s",
+    "file": "carlos_0_20s.wav",
+    "language": "en",
+    "expected": "",
+    "mode": "nonempty",
+    "min_chars": 5,
+    "required": false
+  },
+  {
+    "id": "zh_elf_test",
+    "file": "elf_test.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "nonempty",
+    "min_chars": 1,
+    "require_chinese": true,
+    "required": false
+  },
+  {
+    "id": "zh_board_quiet",
+    "file": "mic_test.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "nonempty",
+    "min_chars": 1,
+    "require_chinese": true,
+    "required": false
+  },
+  {
+    "id": "zh_board_mic_20s",
+    "file": "board_mic_20s.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "zh_board_mic_20_40s",
+    "file": "board_mic_20_40s.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "zh_board_mic_6dbdown",
+    "file": "board_mic_6dbdown.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "zh_webrtc_test",
+    "file": "webrtc_test.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "zh_webrtc_test_rec",
+    "file": "webrtc_test_rec.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "any",
+    "required": false
+  },
+  {
+    "id": "zh_silence",
+    "file": "silence_5s.wav",
+    "language": "zh",
+    "expected": "",
+    "mode": "max_chars",
+    "max_chars": 8,
+    "required": false
+  }
+]

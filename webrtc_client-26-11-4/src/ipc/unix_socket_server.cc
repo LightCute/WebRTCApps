@@ -109,7 +109,7 @@ size_t UnixSocketServer::ClientCount() {
 void UnixSocketServer::SendLine(int fd, const std::string& line) {
   std::string msg = line + "\n";
   while (!msg.empty()) {
-    ssize_t n = write(fd, msg.data(), msg.size());
+    ssize_t n = send(fd, msg.data(), msg.size(), MSG_NOSIGNAL);
     if (n < 0) {
       if (errno == EINTR) continue;  // 被信号打断，重试
       break;                        // 其他错误（如对端已关），放弃
